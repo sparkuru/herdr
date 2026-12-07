@@ -1,3 +1,57 @@
+<!-- TRELLIS:START -->
+# Trellis Instructions
+
+These instructions are for AI assistants working in this project.
+
+This project is managed by Trellis. The working knowledge you need lives under `.trellis/`:
+
+- `.trellis/workflow.md` — development phases, when to create tasks, skill routing
+- `.trellis/spec/` — package- and layer-scoped coding guidelines (read before writing code in a given layer)
+- `.trellis/workspace/` — per-developer journals and session traces
+- `.trellis/tasks/` — active and archived tasks (PRDs, research, jsonl context)
+
+If a Trellis command is available on your platform (e.g. `/trellis:finish-work`, `/trellis:continue`), prefer it over manual steps. Not every platform exposes every command.
+
+If you're using Codex or another agent-capable tool, additional project-scoped helpers may live in:
+- `.agents/skills/` — reusable Trellis skills
+- `.codex/agents/` — optional custom subagents
+
+Managed by Trellis. Edits outside this block are preserved; edits inside may be overwritten by a future `trellis update`.
+
+<!-- TRELLIS:END -->
+
+# FORK DIY
+
+## Fork-owned decisions
+
+The intended fork layout is a policy for future integrations, not a claim that every deletion or addition is already committed:
+
+- Keep the upstream-tracked contents of root `.agents/`, `.githooks/`, `.github/`, `.pi/`, and `.zed/`, and root `README.zh-CN.md`, out of the fork. This does not authorize deleting ignored or untracked local files: Trellis may generate local skills under `.agents/` or platform settings under other excluded directories.
+- Keep `.trellis/`, the fork's root `readme.md`, and any fork-created `hako` or `dev.sh` as fork-owned. Their presence and behavior must be checked; a name listed here is not evidence that a file already exists.
+- Keep the upstream root `README.md` as `herdr-README.md`; the fork's root `readme.md` is a separate document. The exclusion of root `README.zh-CN.md` does not apply to files with the same name under `docs/`.
+- Preserve the fork additions to `AGENTS.md`, `.gitignore`, and `.gitattributes` when present. Merge useful upstream changes to these files instead of replacing either side wholesale. Keep the Trellis-managed block intact and update upstream `AGENTS.md` guidance below the fork section when it changes.
+
+## Project policy discovery
+
+At task start, after a substantial interruption, and before commit or archive, read `.trellis/mainline.md` and `.trellis/spec/trellis-plus/index.md`. For a new Trellis task, register the shared index and every applicable linked detail file in both implement and check contexts using `python3 ./.trellis/scripts/task.py add-context <task> <implement|check> <path> <reason>`; verify with `python3 ./.trellis/scripts/task.py validate <task>`. Main-session instructions do not themselves prove that a worker received those files.
+
+## Upstream updates
+
+When the user asks to update this fork from upstream:
+
+1. Inspect `git status`, remotes, the current branch and the actual dirty paths. Identify the canonical `herdrdev/herdr` upstream and the intended target; `origin` may be the fork. Fetch only as needed for the requested update, identify the common ancestor or last verified sync base, and inspect the incoming commits and path changes before choosing an integration method. If there is no reliable base, stop and report it.
+2. Preserve existing uncommitted work and unrelated fork changes. Resolve changes path by path; do not use a blanket ours/theirs strategy, reset, or broad clean to make the update appear clean. If a collision cannot be resolved without discarding user work, leave it for a decision.
+3. Keep the upstream-tracked paths excluded above absent from the resulting tracked fork, even when upstream adds them again. Distinguish tracked upstream content from local, ignored or untracked tool files; never recursively remove a whole directory just to enforce this rule. Keep `.trellis/`, the fork `readme.md`, and existing fork-owned tools intact.
+4. Transfer the upstream root `README.md` change to `herdr-README.md` using the previous upstream README as the merge base and resolve any fork edits explicitly. Never replace `readme.md`. On a case-insensitive filesystem, use temporary files or a case-sensitive isolated integration checkout so Git cannot materialize upstream `README.md` over the fork's `readme.md`; if neither is safe, stop. Review affected references and packaging inputs, including `Cargo.toml`, rather than assuming the rename is invisible to tooling.
+5. Review upstream changes to shared configuration, documentation and `AGENTS.md` against the fork's decisions. In particular, preserve the Trellis journal merge rule in `.gitattributes` when it exists, and preserve fork-specific ignore rules while accepting compatible upstream changes. Do not automatically run release workflows that expect the excluded upstream GitHub files or root README names.
+6. Verify the incoming range was accounted for, the intended tracked exclusions and fork-owned files remain correct, and the updated README and applicable build/documentation checks are consistent. Report conflicts, deliberately skipped upstream changes, failed checks and any pre-existing layout discrepancies. Do not push unless the user asks; follow the commit-message alignment rule below before any commit.
+
+---
+
+The original upstream `AGENTS.md` instructions follow. If they conflict with the fork-specific instructions above, follow the fork-specific instructions.
+
+---
+
 # herdr
 
 Terminal based agent runtime for coding agents.

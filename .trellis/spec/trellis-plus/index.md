@@ -1,0 +1,27 @@
+# Trellis Plus Project Policy
+
+- ownership: project-shared
+- source: project-authored
+- tracking: commit this file and its referenced project-owned detail files
+
+Read this index and `.trellis/mainline.md` when starting or resuming a task and before commit or archive. The original project rules and fork-specific upstream policy in `AGENTS.md` remain authoritative. Register this index and each applicable detail in both task context manifests; the loader does not automatically expand these Markdown links. The `AGENTS.md` discovery entry instructs the main session to do so; it does not itself prove worker injection.
+
+## Rules and loading
+
+| When | Read |
+| --- | --- |
+| Setting up Trellis on another checkout or revalidating an update | [Initialization and recovery](initialization.md) |
+| Every development or review task | [Development principles](development-principles.md) and [Development and validation](development.md) |
+| Rust, Herdr runtime, TUI or `ghostty-vt` changes | [Architecture and examples](architecture.md) |
+| Preparing a commit or task archive | [Commit and archive policy](commit-policy.md) |
+| Synchronizing upstream | The FORK DIY section in `AGENTS.md` |
+
+For context registration, run `python3 ./.trellis/scripts/task.py add-context <task> implement <path> <reason>` and repeat for `check`, for each applicable file. Run `python3 ./.trellis/scripts/task.py validate <task>` and `python3 ./.trellis/scripts/task.py list-context <task>`. These commands validate references, not whether an agent actually read them.
+
+## Continuity
+
+Use `.trellis/mainline.md` as a concise pointer to current requirements and evidence, not a second task system. At a relevant status or continuation request, inspect mainline, normal task records, Git state and check results read-only. Default to guided continuation: recommend the next evidenced task and wait for the user's choice. A paused initiative remains paused; serial continuation requires explicit bounded authorization and stops on unclear scope, a failed check, a dirty conflict or an unmet dependency. The main session owns task lifecycle decisions and workers only perform their assigned scope.
+
+## Third-party material
+
+The Trellis runtime and templates are third-party material with their own licensing; see `third_party/index.md`. Preserve their existing notices and keep project policy outside Trellis-managed files. After `trellis update`, recheck this index, the mainline, task context, installed template provenance and notice inventory; do not restore project additions into managed files.

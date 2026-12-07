@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Run Herdr development commands in rust:1.96.1-trixie without a host Rust
+# toolchain. The checkout is mounted at /app and caches stay in .devhome/.
+#
+# Usage:
+#   ./hako setup                    # install the pinned build tools once
+#   ./hako cargo build --locked
+#   ./hako just test-one ghostty
+#   ./hako just check
+#
+# Herdr is a terminal application: this wrapper does not publish ports or start
+# a service. HAKO_IMAGE can select an equivalent pre-provisioned Rust image.
+set -Eeuo pipefail
+
+readonly DEFAULT_IMAGE='rust:1.96.1-trixie'
+step_index=0
+
+usage() {
+    printf 'Usage: %s setup | <command> [args...]\n' "${0##*/}"
+    printf '%s\n' 'Run setup once to install Zig, just, nextest, Bun and Node into .devhome.'
+}
+
+log_step() {
+    local label=$1
+    shift
+
+    step_index=$((step_index + 1))
+    printf '#%s [hako %s]' "$step_index" "$label" >&2
+    printf ' %q' "$@" >&2
+    printf '\n' >&2
+}
+
+publish_identity_file() {
+    local candidate=$1 target=$2
+
+    chmod 644 "$candidate"
+    if [[ -L $target || -d $target ]]; then
+        rm -f -- "$candidate"
+        printf '[hako] invalid cached identity path: %s\n' "$target" >&2
+        return 1
+    fi
+    if ! ln -- "$candidate" "$target" 2>/dev/null; then
+        if [[ -L $target ]] || ! cmp -s -- "$candidate" "$target"; then
+            rm -f -- "$candidate"
+            printf '[hako] conflicting cached identity file: %s\n' "$target" >&2
+            return 1
+        fi
+    fi
+    rm -f -- "$candidate"
+}
+
+prepare_identity() {
+    local identity_dir=$1 user_id=$2 group_id=$3 candidate
+
+    candidate=$(mktemp "$identity_dir/.passwd.XXXXXXXX")
+    if [[ $user_id == 0 ]]; then
+        printf 'root:x:0:%s:root:/app/.devhome:/bin/bash\n' "$group_id" >"$candidate"
+    else
+        printf 'root:x:0:0:root:/root:/bin/bash\n' >"$candidate"
+        printf 'hako:x:%s:%s:hako:/app/.devhome:/bin/bash\n' "$user_id" "$group_id" >>"$candidate"
+    fi
+    publish_identity_file "$candidate" "$identity_dir/passwd-$user_id-$group_id"
+
+    candidate=$(mktemp "$identity_dir/.group.XXXXXXXX")
+    printf 'root:x:0:\n' >"$candidate"
+    if [[ $group_id != 0 ]]; then
+        printf 'hako:x:%s:\n' "$group_id" >>"$candidate"
+    fi
+    publish_identity_file "$candidate" "$identity_dir/group-$user_id-$group_id"
+}
+
+main() {
+    local repo_root image_name user_id group_id identity_dir
+    local -a tty_flags=() docker_command=()
+
+    if [[ $# -eq 0 ]]; then
+        usage >&2
+        return 2
+    fi
+    if [[ $1 == --help || $1 == -h ]]; then
+        usage
+        return 0
+    fi
+    command -v docker >/dev/null 2>&1 || {
+        printf '[hako] docker is required\n' >&2
+        return 127
+    }
+
+    if [[ $1 == setup ]]; then
+        if [[ $# -ne 1 ]]; then
+            printf '[hako] setup does not accept arguments\n' >&2
+            return 2
+        fi
+        set -- bash /app/scripts/hako-setup.sh
+    fi
+    repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+    image_name=${HAKO_IMAGE:-$DEFAULT_IMAGE}
+    user_id=$(id -u)
+    group_id=$(id -g)
+    identity_dir="$repo_root/.devhome/identity"
+    log_step internal mkdir -p "$identity_dir"
+    mkdir -p -- "$identity_dir"
+    log_step internal prepare_identity "$identity_dir" "$user_id" "$group_id"
+    prepare_identity "$identity_dir" "$user_id" "$group_id"
+    [[ ! -t 0 ]] || tty_flags+=(-i)
+    [[ ! -t 0 || ! -t 1 ]] || tty_flags+=(-t)
+
+    # The init process reaps orphaned pane children during lifecycle tests.
+    # Expand architecture, PATH and command arguments inside the container.
+    # shellcheck disable=SC2016
+    docker_command=(
+        docker run --rm --init "${tty_flags[@]}"
+        --user "$user_id:$group_id"
+        --env HOME=/app/.devhome
+        --env CARGO_HOME=/app/.devhome/cargo
+        --env RUSTUP_HOME=/app/.devhome/rustup
+        --volume "$repo_root:/app"
+        --volume "$identity_dir/passwd-$user_id-$group_id:/etc/passwd:ro"
+        --volume "$identity_dir/group-$user_id-$group_id:/etc/group:ro"
+        --workdir /app
+        --label "hako.repo=$repo_root"
+        --label "hako.scope=${HAKO_SCOPE:-manual}"
+        --label 'hako.service='
+        "$image_name"
+        bash -c 'arch=$(uname -m); export RUSTUP_HOME="$RUSTUP_HOME/$arch"; export PATH="/app/.devhome/tools/$arch/bin:$CARGO_HOME/bin:$PATH"; exec "$@"' hako "$@"
+    )
+    log_step run "${docker_command[@]}"
+    exec "${docker_command[@]}"
+}
+
+main "$@"

@@ -1,0 +1,36 @@
+# Trellis Mainline
+
+## Initiative
+
+- title: prepare the Herdr fork's Trellis workflow and upstream synchronization policy
+- objective: make fork-specific decisions discoverable and maintainable without overwriting upstream runtime or user work
+- owner decision: the user requested Trellis Plus initialization and a durable FORK DIY upstream policy on 2026-12-07
+- parent task: none; initialization evidence is in `.trellis/tasks/archive/2026-12/00-bootstrap-guidelines/`
+
+## Requirements and sources
+
+- `AGENTS.md`, FORK DIY: the fork layout, upstream integration and project policy discovery rules.
+- `readme.md`: fork origin and possible future ideas. Its unchecked feature ideas are proposals, not approved implementation scope or an ordered backlog.
+- `AGENTS.md`, universal project rules: released runtime, rendering, platform, API compatibility, testing, documentation and commit constraints.
+- Current acceptance: project-owned shared guidelines and task context are discoverable; upstream sync decisions preserve fork-owned work and excluded upstream paths; applicable setup and validation limitations are explicit.
+- Non-goals: product feature implementation, pushing, release actions, overwriting local Trellis runtime or reintroducing excluded upstream files.
+- UI/UX Pro Max initialization: explicitly declined for this bootstrap; continue normal terminal UI validation.
+
+## Continuation
+
+- mode: guided
+- serial authorization: none
+- next pulse: after archive or on a relevant user request
+
+## Ordered work
+
+| order | task | state | readiness and evidence |
+| --- | --- | --- | --- |
+| 1 | `.trellis/tasks/archive/2026-12/00-bootstrap-guidelines/` | completed | Linux build and checks passed; the user accepted recording Windows cross-checking as unverified for this archive. |
+
+## Evidence and decisions
+
+- Existing application and toolchain are described by `Cargo.toml`, `rust-toolchain.toml`, `flake.nix` and `justfile`; source references and validation limits are in `.trellis/spec/trellis-plus/`.
+- `hako` provides the verified Linux container development entry. The archived task records the checks and the user's acceptance of the missing Windows SDK check; `git log -- .trellis/tasks/archive/2026-12/00-bootstrap-guidelines/` identifies the archive commit once committed.
+- User-owned worktree changes and the initial fork layout must be reviewed individually; a stated deletion policy is not proof that a path is absent from Git.
+- Product priorities beyond initialization are not selected. A future feature requires an explicit user choice and its normal task lifecycle.
