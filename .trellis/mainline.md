@@ -33,4 +33,4 @@
 - Existing application and toolchain are described by `Cargo.toml`, `rust-toolchain.toml`, `flake.nix` and `justfile`; source references and validation limits are in `.trellis/spec/trellis-plus/`.
 - `hako` provides the verified Linux container development entry. The archived task records the checks and the user's acceptance of the missing Windows SDK check; `git log -- .trellis/tasks/archive/2026-12/00-bootstrap-guidelines/` identifies the archive commit once committed.
 - Fork exclusions remove the upstream-tracked paths listed in `AGENTS.md` while preserving ignored local Trellis skills and unrelated worktree data.
-- On 2026-12-08 the user selected automatic Space and Agent sidebar colors. Its implementation and verification evidence are tracked in `.trellis/tasks/12-08-space-auto-colors/`.
+- On 2026-12-08 the user accepted automatic Space and Agent sidebar colors. Its implementation and verification evidence are archived in `.trellis/tasks/archive/2026-12/12-08-space-auto-colors/`.
