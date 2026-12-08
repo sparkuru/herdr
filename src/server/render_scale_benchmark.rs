@@ -56,6 +56,17 @@ impl RenderPipeline {
         app.state.pane_scrollbars = true;
 
         let mut client = ClientShellState::new(ClientShellConfig::from_config(config));
+        // Transparent sidebars need a reported host background to exercise
+        // automatic workspace colors. Keep the benchmark independent of the
+        // terminal running it and match the default dark theme's panel.
+        client.handle_raw_events(vec![crate::raw_input::RawInputEvent::HostDefaultColor {
+            kind: crate::terminal_theme::DefaultColorKind::Background,
+            color: crate::terminal_theme::RgbColor {
+                r: 24,
+                g: 24,
+                b: 37,
+            },
+        }]);
         client.set_snapshot(Box::new(super::client_shell::snapshot(
             &app,
             "bench-boot",
@@ -606,6 +617,18 @@ fn print_surface_reuse_profiles() {
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "manual client-rendered pipeline scaling profile"]
 async fn render_scale_profile() {
+    {
+        let mut pipeline = RenderPipeline::new(workspaces(1));
+        pipeline.render_once();
+        let frame = pipeline
+            .client
+            .compose(COLS, ROWS)
+            .expect("benchmark pipeline should compose a complete frame");
+        assert!(
+            frame.cells.iter().any(|cell| cell.symbol == "▏"),
+            "benchmark must exercise automatic workspace colors"
+        );
+    }
     print_profiles("background workspaces (one pane each)", workspaces);
     print_snapshot_encoding_profiles("background workspaces", workspaces);
     print_profiles("active panes (one workspace)", active_panes);

@@ -134,12 +134,27 @@ pub(super) fn render_collapsed(
             let selected = state.selected_workspace_id.is_some_and(|target| {
                 target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
             });
+            let active = selected || (focused && state.selected_workspace_id.is_none());
             let selection_background = if palette.selection_bg == ratatui::style::Color::Reset {
                 palette.active_row_bg
             } else {
                 palette.selection_bg
             };
-            if selected {
+            let automatic_background = config
+                .auto_space_colors
+                .then(|| {
+                    super::space_colors::background(
+                        &endpoint.endpoint_id,
+                        &workspace.workspace_id,
+                        palette,
+                        config.space_color_host,
+                        active,
+                    )
+                })
+                .flatten();
+            if let Some(background) = automatic_background {
+                buffer.set_style(rect, Style::default().bg(background));
+            } else if selected {
                 buffer.set_style(rect, Style::default().bg(selection_background));
             } else if focused {
                 buffer.set_style(
@@ -166,7 +181,14 @@ pub(super) fn render_collapsed(
                 &number,
                 Style::default()
                     .fg(if focused && !stale {
-                        palette.text
+                        if active {
+                            super::space_colors::selected_foreground(
+                                palette.text,
+                                automatic_background,
+                            )
+                        } else {
+                            palette.text
+                        }
                     } else {
                         palette.overlay0
                     })
@@ -186,6 +208,16 @@ pub(super) fn render_collapsed(
                     })
                     .add_modifier(dim),
             );
+            if active && automatic_background.is_some() {
+                super::space_colors::draw_marker(
+                    buffer,
+                    rect,
+                    super::space_colors::accent_index(
+                        &endpoint.endpoint_id,
+                        &workspace.workspace_id,
+                    ),
+                );
+            }
             hits.workspaces.push(WorkspaceHit {
                 rect,
                 endpoint_id: endpoint.endpoint_id.clone(),
@@ -468,6 +500,24 @@ pub(super) fn render_expanded(
                 let selected = state.selected_workspace_id.is_some_and(|target| {
                     target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
                 });
+                let automatic_background = config
+                    .auto_space_colors
+                    .then(|| {
+                        super::space_colors::background(
+                            &endpoint.endpoint_id,
+                            &workspace.workspace_id,
+                            palette,
+                            config.space_color_host,
+                            selected
+                                || (endpoint_active
+                                    && workspace.focused
+                                    && state.selected_workspace_id.is_none()),
+                        )
+                    })
+                    .flatten();
+                if let Some(background) = automatic_background {
+                    buffer.set_style(rect, Style::default().bg(background));
+                }
                 super::sidebar::render_workspace_rows(
                     buffer,
                     nested,
@@ -475,10 +525,13 @@ pub(super) fn render_expanded(
                     config.status_indicators,
                     entry,
                     tokens,
-                    endpoint_active && workspace.focused,
-                    selected,
-                    state.selected_workspace_id.is_some(),
-                    false,
+                    super::sidebar::WorkspaceRowState {
+                        focused: endpoint_active && workspace.focused,
+                        selected,
+                        navigating: state.selected_workspace_id.is_some(),
+                        dragged: false,
+                        automatic_background,
+                    },
                     palette,
                 );
                 if endpoint.status != ClientEndpointStatus::Online {
@@ -497,6 +550,21 @@ pub(super) fn render_expanded(
                     collapsed_groups,
                     palette,
                 );
+                if automatic_background.is_some()
+                    && (selected
+                        || (endpoint_active
+                            && workspace.focused
+                            && state.selected_workspace_id.is_none()))
+                {
+                    super::space_colors::draw_marker(
+                        buffer,
+                        rect,
+                        super::space_colors::accent_index(
+                            &endpoint.endpoint_id,
+                            &workspace.workspace_id,
+                        ),
+                    );
+                }
                 hits.workspaces.push(WorkspaceHit {
                     rect,
                     endpoint_id: endpoint.endpoint_id.clone(),

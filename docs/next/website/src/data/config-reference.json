@@ -1061,6 +1061,12 @@
           ]
         },
         {
+          "key": "ui.sidebar.auto_space_colors",
+          "type": "boolean",
+          "default": "true",
+          "description": "Automatically color Space and Agent sidebar backgrounds by Space identity. Set to false to use the original sidebar backgrounds."
+        },
+        {
           "key": "ui.sidebar.agents.row_gap",
           "type": "integer",
           "default": "0",

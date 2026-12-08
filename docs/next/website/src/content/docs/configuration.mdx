@@ -359,6 +359,17 @@ status_indicators = "symbols"
 
 The symbols are static, so this option does not enable spinner animation.
 
+### Sidebar background colors
+
+Spaces and their Agents share an automatically assigned background color in both expanded and compact desktop sidebars. Colors are tied to workspace IDs, so sorting, grouping, or adding Agents does not change them. The background covers every content row in an entry, including a Space's branch line, while preserving unselected text colors, status indicators, and layout.
+
+On dark sidebars the colors subtly tint the existing background. With mouse capture enabled, hovering gently brightens the entry. The selected entry uses a brighter tint and, where a gutter is available, a thin workspace-colored marker on the left; its text may be lightened for contrast. Other Agents in that Space keep their normal background. Different Spaces can share a color. When the sidebar background cannot be determined, the original backgrounds remain in use. Automatic coloring is enabled by default. To restore the previous sidebar backgrounds:
+
+```toml
+[ui.sidebar]
+auto_space_colors = false
+```
+
 ### Sidebar row layouts
 
 The expanded desktop sidebar renders each inner array in `rows` as one line. These are the complete default layouts:

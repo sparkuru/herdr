@@ -49,6 +49,7 @@ pub(crate) fn render_collapsed_sidebar(
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
+    endpoint: &ClientEndpointId,
     selected_workspace_id: Option<&str>,
     hits: &mut ShellHitMap,
 ) {
@@ -70,17 +71,44 @@ pub(crate) fn render_collapsed_sidebar(
             1,
         );
         let selected = selected_workspace_id == Some(workspace.workspace_id.as_str());
-        if selected {
+        let active = selected || (workspace.focused && selected_workspace_id.is_none());
+        let automatic_background = config
+            .auto_space_colors
+            .then(|| {
+                super::super::space_colors::background(
+                    endpoint,
+                    &workspace.workspace_id,
+                    palette,
+                    config.space_color_host,
+                    active,
+                )
+            })
+            .flatten();
+        if let Some(background) = automatic_background {
+            buffer.set_style(rect, Style::default().bg(background));
+        } else if selected {
             buffer.set_style(rect, Style::default().bg(selection_background));
         } else if workspace.focused {
             buffer.set_style(rect, Style::default().bg(active_background));
         }
         let number_style = if selected {
             Style::default()
-                .fg(palette.overlay1)
-                .bg(selection_background)
+                .fg(super::super::space_colors::selected_foreground(
+                    palette.overlay1,
+                    automatic_background,
+                ))
+                .bg(automatic_background.unwrap_or(selection_background))
         } else if workspace.focused {
-            Style::default().fg(palette.text).bg(active_background)
+            Style::default()
+                .fg(if active {
+                    super::super::space_colors::selected_foreground(
+                        palette.text,
+                        automatic_background,
+                    )
+                } else {
+                    palette.text
+                })
+                .bg(automatic_background.unwrap_or(active_background))
         } else {
             Style::default().fg(palette.overlay0)
         };
@@ -101,6 +129,13 @@ pub(crate) fn render_collapsed_sidebar(
             status_icon(status, config.status_indicators),
             Style::default().fg(status_color(status, palette)),
         );
+        if active && automatic_background.is_some() {
+            super::super::space_colors::draw_marker(
+                buffer,
+                rect,
+                super::super::space_colors::accent_index(endpoint, &workspace.workspace_id),
+            );
+        }
         hits.workspaces.push(WorkspaceHit {
             rect,
             endpoint_id: ClientEndpointId::Local,
@@ -145,7 +180,21 @@ pub(crate) fn render_collapsed_sidebar(
             detail_content.width,
             1,
         );
-        if agent.focused {
+        let automatic_background = config
+            .auto_space_colors
+            .then(|| {
+                super::super::space_colors::background(
+                    endpoint,
+                    &agent.workspace_id,
+                    palette,
+                    config.space_color_host,
+                    agent.focused,
+                )
+            })
+            .flatten();
+        if let Some(background) = automatic_background {
+            buffer.set_style(rect, Style::default().bg(background));
+        } else if agent.focused {
             buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
         }
         put_text(
@@ -155,7 +204,7 @@ pub(crate) fn render_collapsed_sidebar(
             rect.width.min(2),
             &format!("{:<2}", index + 1),
             Style::default().fg(if agent.focused {
-                palette.text
+                super::super::space_colors::selected_foreground(palette.text, automatic_background)
             } else {
                 palette.overlay0
             }),
@@ -168,6 +217,13 @@ pub(crate) fn render_collapsed_sidebar(
             status_icon(agent.agent_status, config.status_indicators),
             Style::default().fg(status_color(agent.agent_status, palette)),
         );
+        if agent.focused && automatic_background.is_some() {
+            super::super::space_colors::draw_marker(
+                buffer,
+                rect,
+                super::super::space_colors::accent_index(endpoint, &agent.workspace_id),
+            );
+        }
         hits.agents.push((rect, pane_id));
     }
     hits.sidebar_toggle = if area.is_empty() || workspace_area.width == 0 {
@@ -314,6 +370,18 @@ pub(crate) fn render_sidebar(
             target.matches(state.active_endpoint_id, &workspace.workspace_id)
         });
         let dragged = state.dragged_workspace_id == Some(workspace.workspace_id.as_str());
+        let automatic_background = config
+            .auto_space_colors
+            .then(|| {
+                super::super::space_colors::background(
+                    state.active_endpoint_id,
+                    &workspace.workspace_id,
+                    palette,
+                    config.space_color_host,
+                    selected || (workspace.focused && state.selected_workspace_id.is_none()),
+                )
+            })
+            .flatten();
         if selected {
             buffer.set_style(rect, Style::default().bg(palette.selection_bg));
         } else if dragged {
@@ -328,10 +396,13 @@ pub(crate) fn render_sidebar(
             config.status_indicators,
             entry,
             rows,
-            workspace.focused,
-            selected,
-            state.selected_workspace_id.is_some(),
-            dragged,
+            WorkspaceRowState {
+                focused: workspace.focused,
+                selected,
+                navigating: state.selected_workspace_id.is_some(),
+                dragged,
+                automatic_background,
+            },
             palette,
         );
         let group_toggle = render_parent_group_toggle(
@@ -342,6 +413,18 @@ pub(crate) fn render_sidebar(
             state.collapsed_groups,
             palette,
         );
+        if automatic_background.is_some()
+            && (selected || (workspace.focused && state.selected_workspace_id.is_none()))
+        {
+            super::super::space_colors::draw_marker(
+                buffer,
+                rect,
+                super::super::space_colors::accent_index(
+                    state.active_endpoint_id,
+                    &workspace.workspace_id,
+                ),
+            );
+        }
         hits.workspaces.push(WorkspaceHit {
             rect,
             endpoint_id: ClientEndpointId::Local,
@@ -435,6 +518,7 @@ pub(crate) fn render_sidebar(
         detail_area,
         snapshot,
         config,
+        state.active_endpoint_id,
         state.agent_scroll,
         hits,
     );
@@ -689,6 +773,14 @@ pub(in crate::client::shell) fn workspace_rows(
     )
 }
 
+pub(in crate::client::shell) struct WorkspaceRowState {
+    pub focused: bool,
+    pub selected: bool,
+    pub navigating: bool,
+    pub dragged: bool,
+    pub automatic_background: Option<ratatui::style::Color>,
+}
+
 pub(in crate::client::shell) fn render_workspace_rows(
     buffer: &mut Buffer,
     area: Rect,
@@ -696,12 +788,16 @@ pub(in crate::client::shell) fn render_workspace_rows(
     indicators: crate::config::StatusIndicatorStyle,
     entry: &WorkspaceEntry,
     rows: Vec<Vec<crate::ui::ResolvedToken>>,
-    focused: bool,
-    selected: bool,
-    navigating: bool,
-    dragged: bool,
+    state: WorkspaceRowState,
     palette: &Palette,
 ) {
+    let WorkspaceRowState {
+        focused,
+        selected,
+        navigating,
+        dragged,
+        automatic_background,
+    } = state;
     for (row_index, row) in rows.iter().enumerate() {
         let y = area.y + row_index as u16;
         if y >= area.bottom() {
@@ -734,12 +830,18 @@ pub(in crate::client::shell) fn render_workspace_rows(
             x = x.saturating_add(3);
         }
         let highlighted = focused || dragged;
+        let foreground = if highlighted {
+            palette.text
+        } else {
+            palette.subtext0
+        };
+        let foreground = if selected || (focused && !navigating) {
+            super::super::space_colors::selected_foreground(foreground, automatic_background)
+        } else {
+            foreground
+        };
         let workspace_style = Style::default()
-            .fg(if highlighted {
-                palette.text
-            } else {
-                palette.subtext0
-            })
+            .fg(foreground)
             .add_modifier(if highlighted {
                 Modifier::BOLD
             } else {
@@ -769,7 +871,9 @@ pub(in crate::client::shell) fn render_workspace_rows(
         );
     }
 
-    let background = if selected {
+    let background = if automatic_background.is_some() {
+        automatic_background
+    } else if selected {
         Some(workspace_selection_background(palette))
     } else if dragged {
         Some(palette.surface1)

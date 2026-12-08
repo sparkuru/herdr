@@ -1,0 +1,9 @@
+{"file": ".trellis/mainline.md", "reason": "Project initiative and fork scope"}
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "Shared project policy index"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "Change boundaries and user-data preservation"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "Container workflow and validation requirements"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Client/server boundary and render scaling"}
+{"file": ".trellis/spec/guides/index.md", "reason": "Shared design and review guides"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Reuse and minimal changes"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Configuration and display consistency"}
+{"file": ".trellis/tasks/12-08-space-auto-colors/research/baseline.md", "reason": "User decisions and render baseline evidence"}

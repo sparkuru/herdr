@@ -97,6 +97,18 @@ impl ClientShellState {
                 &mut self.hits,
             );
         }
+        if self.config.auto_space_colors
+            && self.config.mouse_capture
+            && super::space_colors::background_available(
+                &self.config.palette,
+                self.config.space_color_host,
+            )
+            && self.overlay.is_none()
+            && self.chrome_drag.is_none()
+            && self.outer_focused != Some(false)
+        {
+            render::render_sidebar_hover(&mut buffer, &self.hits, self.sidebar_pointer);
+        }
         if !self.config.mouse_capture {
             self.hits = ShellHitMap::default();
         }
@@ -235,6 +247,18 @@ impl ClientShellState {
                 workspace_drop_indicator_row,
             },
         );
+        if self.config.auto_space_colors
+            && self.config.mouse_capture
+            && super::space_colors::background_available(
+                &self.config.palette,
+                self.config.space_color_host,
+            )
+            && self.overlay.is_none()
+            && self.chrome_drag.is_none()
+            && self.outer_focused != Some(false)
+        {
+            render::render_sidebar_hover(&mut buffer, &self.hits, self.sidebar_pointer);
+        }
         self.hits.panes = surface
             .panes
             .iter()

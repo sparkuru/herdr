@@ -14,6 +14,7 @@ pub(super) struct AgentRow {
     pub(super) pane_id: String,
     pub(super) status: crate::api::schema::AgentStatus,
     pub(super) focused: bool,
+    pub(super) space_color_index: Option<usize>,
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
 }
 
@@ -54,6 +55,7 @@ pub(super) fn render_agent_panel(
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
+    endpoint: &ClientEndpointId,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
@@ -67,7 +69,7 @@ pub(super) fn render_agent_panel(
         return;
     }
 
-    let rows = agent_rows(snapshot, config, None);
+    let rows = agent_rows(snapshot, config, None, endpoint);
     render_agent_list(
         buffer,
         area,
@@ -238,10 +240,11 @@ pub(super) fn agent_rows(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     machine: Option<&str>,
+    endpoint: &ClientEndpointId,
 ) -> Vec<AgentRow> {
     ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
         .into_iter()
-        .filter_map(|pane_id| agent_row(snapshot, &pane_id, config, machine))
+        .filter_map(|pane_id| agent_row(snapshot, &pane_id, config, machine, endpoint))
         .collect()
 }
 
@@ -250,6 +253,7 @@ pub(super) fn agent_row(
     pane_id: &str,
     config: &ClientShellConfig,
     machine: Option<&str>,
+    endpoint: &ClientEndpointId,
 ) -> Option<AgentRow> {
     let agent = snapshot
         .agents
@@ -314,6 +318,9 @@ pub(super) fn agent_row(
         pane_id: agent.pane_id.clone(),
         status: agent.agent_status,
         focused: agent.focused,
+        space_color_index: config
+            .auto_space_colors
+            .then(|| super::space_colors::accent_index(endpoint, &agent.workspace_id)),
         rows,
     })
 }
@@ -325,14 +332,27 @@ pub(super) fn render_agent_row(
     config: &ClientShellConfig,
 ) {
     let palette = &config.palette;
-    let row_style = if row.focused {
+    let automatic_background = row.space_color_index.and_then(|index| {
+        super::space_colors::background_for_index(
+            index,
+            palette,
+            config.space_color_host,
+            row.focused,
+        )
+    });
+    let row_style = if let Some(background) = automatic_background {
+        Style::default().bg(background)
+    } else if row.focused {
         Style::default().bg(palette.active_row_bg)
     } else {
         Style::default()
     };
     let name_style = if row.focused {
         Style::default()
-            .fg(palette.text)
+            .fg(super::space_colors::selected_foreground(
+                palette.text,
+                automatic_background,
+            ))
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default()
@@ -370,6 +390,11 @@ pub(super) fn render_agent_row(
             Rect::new(rect.x, rect.y + index as u16, rect.width, 1),
             buffer,
         );
+    }
+    if row.focused && automatic_background.is_some() {
+        if let Some(index) = row.space_color_index {
+            super::space_colors::draw_marker(buffer, rect, index);
+        }
     }
 }
 

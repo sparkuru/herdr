@@ -78,6 +78,7 @@ fn local_navigation_highlight_stays_visible_with_terminal_theme() {
     for compact in [false, true] {
         for selection_bg in [Color::Reset, Color::Rgb(70, 63, 93)] {
             let mut config = ClientShellConfig::from_config(&Config::default());
+            config.auto_space_colors = false;
             config.palette = Palette::terminal();
             config.palette.selection_bg = selection_bg;
             let expected_bg = if selection_bg == Color::Reset {
@@ -152,6 +153,13 @@ fn navigation_highlights_only_the_preview_and_activates_on_enter() {
         for terminal_theme in [false, true] {
             let (mut state, remote) = navigation_state(workspaces(2));
             state.sidebar_collapsed = compact;
+            state.config.space_color_host.appearance =
+                Some(crate::terminal_theme::HostAppearance::Dark);
+            state.config.space_color_host.background = Some(crate::terminal_theme::RgbColor {
+                r: 24,
+                g: 24,
+                b: 37,
+            });
             if terminal_theme {
                 state.config.palette = Palette::terminal();
             }
@@ -174,6 +182,42 @@ fn navigation_highlights_only_the_preview_and_activates_on_enter() {
                 let other = workspace_rect(&state, collision, "ws_2");
                 let focused = workspace_rect(&state, &ClientEndpointId::Local, "ws_1");
                 let palette = &state.config.palette;
+                if cols != 44 {
+                    assert_eq!(
+                        buffer[(selected.x + 2, selected.y)].bg,
+                        super::super::super::space_colors::background(
+                            endpoint,
+                            "ws_2",
+                            palette,
+                            state.config.space_color_host,
+                            true
+                        )
+                        .expect("known palette")
+                    );
+                    assert_eq!(
+                        buffer[(other.x + 2, other.y)].bg,
+                        super::super::super::space_colors::background(
+                            collision,
+                            "ws_2",
+                            palette,
+                            state.config.space_color_host,
+                            false
+                        )
+                        .expect("known palette")
+                    );
+                    assert_eq!(
+                        buffer[(focused.x + 2, focused.y)].bg,
+                        super::super::super::space_colors::background(
+                            &ClientEndpointId::Local,
+                            "ws_1",
+                            palette,
+                            state.config.space_color_host,
+                            false,
+                        )
+                        .expect("known palette")
+                    );
+                    continue;
+                }
                 let color = if cols == 44 {
                     palette.surface0
                 } else {
@@ -588,6 +632,12 @@ fn aggregate_navigation_reveals_overflow_and_preserves_order() {
 fn local_navigation_state(compact: bool) -> ClientShellState {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.config.palette = Palette::terminal();
+    state.config.space_color_host.appearance = Some(crate::terminal_theme::HostAppearance::Dark);
+    state.config.space_color_host.background = Some(crate::terminal_theme::RgbColor {
+        r: 24,
+        g: 24,
+        b: 37,
+    });
     state.sidebar_collapsed = compact;
     state.set_snapshot(Box::new(workspaces(3)));
     state.set_pane_surface(surface());
@@ -615,12 +665,21 @@ fn assert_local_highlight(state: &mut ClientShellState, selected_id: &str) {
     let buffer = state.compose(100, 28).unwrap().to_ratatui_buffer().unwrap();
     for workspace_id in ["ws_1", "ws_2", "ws_3"] {
         let rect = workspace_rect(state, &ClientEndpointId::Local, workspace_id);
-        assert_eq!(
-            (rect.x..rect.right())
-                .any(|x| buffer[(x, rect.y)].bg == state.config.palette.active_row_bg),
+        let expected = super::super::super::space_colors::background(
+            &ClientEndpointId::Local,
+            workspace_id,
+            &state.config.palette,
+            state.config.space_color_host,
             workspace_id == selected_id,
-            "expected only {selected_id} highlighted, checking {workspace_id}"
-        );
+        )
+        .expect("known palette");
+        for x in rect.x..rect.right() {
+            assert_eq!(
+                buffer[(x, rect.y)].bg,
+                expected,
+                "expected only {selected_id} highlighted, checking {workspace_id}"
+            );
+        }
     }
 }
 

@@ -69,7 +69,9 @@ fn host_appearance_prefers_explicit_reports_over_background_inference() {
             b: 255,
         },
     }]);
-    assert!(!ignored.repaint);
+    // The refreshed RGB background also restores automatic sidebar tints,
+    // even if the terminal's explicit appearance report differs.
+    assert!(ignored.repaint);
     assert_eq!(ignored.requests.len(), 1);
     assert_eq!(
         state.host_appearance,

@@ -74,6 +74,58 @@ fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
 }
 
 #[test]
+fn space_colors_match_agents_for_local_and_remote_endpoints() {
+    for compact in [false, true] {
+        let (mut state, remote_id) = state_with_remote();
+        state.config.space_color_host.appearance =
+            Some(crate::terminal_theme::HostAppearance::Dark);
+        state.config.space_color_host.background = Some(crate::terminal_theme::RgbColor {
+            r: 24,
+            g: 24,
+            b: 37,
+        });
+        let mut local = snapshot();
+        local.agents.push(agent("local", AgentStatus::Working, 1));
+        state.set_snapshot(Box::new(local));
+        let mut remote = snapshot();
+        remote.boot_id = "remote-boot".into();
+        remote.agents.push(agent("remote", AgentStatus::Working, 1));
+        state.set_endpoint_snapshot(&remote_id, Box::new(remote));
+        state.sidebar_collapsed = compact;
+
+        let buffer = state.compose(100, 40).unwrap().to_ratatui_buffer().unwrap();
+        let mut backgrounds = Vec::new();
+        for endpoint in [&ClientEndpointId::Local, &remote_id] {
+            let workspace = state
+                .hits
+                .workspaces
+                .iter()
+                .find(|hit| &hit.endpoint_id == endpoint && hit.workspace_id == "ws_1")
+                .unwrap()
+                .rect;
+            let agent = state
+                .hits
+                .endpoint_agents
+                .iter()
+                .find(|(_, id, pane)| id == endpoint && pane == "pane_1")
+                .unwrap()
+                .0;
+            let color = buffer[(workspace.x + u16::from(!compact) * 2, workspace.y)].bg;
+            assert_eq!(buffer[(agent.x, agent.y)].bg, color, "compact={compact}");
+            for rect in [workspace, agent] {
+                for y in rect.y..rect.bottom() {
+                    for x in rect.x..rect.right() {
+                        assert_eq!(buffer[(x, y)].bg, color, "compact={compact}, {x},{y}");
+                    }
+                }
+            }
+            backgrounds.push(color);
+        }
+        assert_ne!(backgrounds[0], backgrounds[1]);
+    }
+}
+
+#[test]
 fn workspace_navigation_waits_for_the_target_presentation_fence() {
     use crate::client::endpoint::{EndpointNegotiation, EndpointRegistry};
     use crate::client::endpoint_commands::EndpointCommands;
@@ -1392,6 +1444,12 @@ fn expanded_machine_sidebar_applies_space_row_gap_within_each_machine() {
 #[test]
 fn active_workspace_is_the_only_highlight_when_machine_is_expanded() {
     let (mut state, endpoint_id) = state_with_remote();
+    state.config.space_color_host.appearance = Some(crate::terminal_theme::HostAppearance::Dark);
+    state.config.space_color_host.background = Some(crate::terminal_theme::RgbColor {
+        r: 24,
+        g: 24,
+        b: 37,
+    });
     assert!(state.activate_endpoint_projection(&endpoint_id));
     let mut remote_surface = surface();
     remote_surface.boot_id = "remote-boot".into();
@@ -1419,7 +1477,14 @@ fn active_workspace_is_the_only_highlight_when_machine_is_expanded() {
     );
     assert_eq!(
         buffer[(workspace.x + 2, workspace.y)].bg,
-        state.config.palette.active_row_bg
+        super::super::space_colors::background(
+            &endpoint_id,
+            "ws_1",
+            &state.config.palette,
+            state.config.space_color_host,
+            true
+        )
+        .expect("known palette")
     );
 
     state.collapsed_endpoints.insert(endpoint_id.clone());

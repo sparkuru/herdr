@@ -683,6 +683,23 @@ impl ClientShellState {
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
+        let can_hover = self.config.auto_space_colors
+            && self.config.mouse_capture
+            && super::space_colors::background_available(
+                &self.config.palette,
+                self.config.space_color_host,
+            )
+            && self.overlay.is_none()
+            && self.chrome_drag.is_none()
+            && self.outer_focused != Some(false);
+        let previous = self
+            .sidebar_pointer
+            .and_then(|point| super::render::sidebar_hover_rect(&self.hits, point));
+        let next = can_hover
+            .then(|| super::render::sidebar_hover_rect(&self.hits, point))
+            .flatten();
+        outcome.repaint |= previous != next;
+        self.sidebar_pointer = can_hover.then_some(point);
         if self.mode == ClientShellMode::Navigate
             && self.workspace_preview_action_blocked()
             && self.overlay.is_none()

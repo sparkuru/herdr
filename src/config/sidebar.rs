@@ -475,11 +475,22 @@ impl Default for SpacesSidebarConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct SidebarConfig {
+    pub auto_space_colors: bool,
     pub agents: AgentsSidebarConfig,
     pub spaces: SpacesSidebarConfig,
+}
+
+impl Default for SidebarConfig {
+    fn default() -> Self {
+        Self {
+            auto_space_colors: true,
+            agents: AgentsSidebarConfig::default(),
+            spaces: SpacesSidebarConfig::default(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -489,6 +500,7 @@ mod tests {
     #[test]
     fn defaults_match_the_compact_agent_and_existing_space_layouts() {
         let config = SidebarConfig::default();
+        assert!(config.auto_space_colors);
         assert_eq!(
             config.agents.rows,
             vec![
@@ -511,6 +523,14 @@ mod tests {
             ]
         );
         assert_eq!(config.spaces.row_gap, 0);
+    }
+
+    #[test]
+    fn automatic_space_colors_can_be_disabled() {
+        let config: SidebarConfig = toml::from_str("auto_space_colors = false").unwrap();
+        assert!(!config.auto_space_colors);
+        let defaulted: SidebarConfig = toml::from_str("").unwrap();
+        assert!(defaulted.auto_space_colors);
     }
 
     #[test]

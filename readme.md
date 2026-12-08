@@ -9,7 +9,7 @@ original readme check [herdr-README](./herdr-README.md).
 ## features
 
 - fix
-  - [ ] spaces color auto enum, refer to [discussion](https://github.com/herdrdev/herdr/discussions/5426) and [pr](https://github.com/alstrup/herdr/pull/1).
+  - [x] spaces color auto enum, refer to [discussion](https://github.com/herdrdev/herdr/discussions/5426) and [pr](https://github.com/alstrup/herdr/pull/1).
   - [ ] ...
 - function
   - [ ] spaces/agents sessions recover mechanism.
@@ -22,8 +22,10 @@ original readme check [herdr-README](./herdr-README.md).
 # build
 git clone https://github.com/sparkuru/herdr.git herdr
 cd herdr
-cargo build --release
+./hako just build
 ```
+
+
 
 ## license
 

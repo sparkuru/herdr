@@ -12,7 +12,17 @@ pub(super) fn render_collapsed(
     let rows = agent_rows(endpoints, active_endpoint_id, config);
     for (index, row) in rows.into_iter().take(area.height as usize).enumerate() {
         let rect = Rect::new(area.x, area.y + index as u16, area.width, 1);
-        if row.agent.focused {
+        let automatic_background = row.agent.space_color_index.and_then(|index| {
+            super::space_colors::background_for_index(
+                index,
+                &config.palette,
+                config.space_color_host,
+                row.agent.focused,
+            )
+        });
+        if let Some(background) = automatic_background {
+            buffer.set_style(rect, Style::default().bg(background));
+        } else if row.agent.focused {
             buffer.set_style(rect, Style::default().bg(config.palette.active_row_bg));
         }
         let initial = row.machine_label.chars().next().unwrap_or('?');
@@ -37,6 +47,11 @@ pub(super) fn render_collapsed(
                     Modifier::empty()
                 }),
         );
+        if row.agent.focused && automatic_background.is_some() {
+            if let Some(index) = row.agent.space_color_index {
+                super::space_colors::draw_marker(buffer, rect, index);
+            }
+        }
         hits.endpoint_agents
             .push((rect, row.endpoint_id, row.agent.pane_id));
     }
@@ -147,6 +162,7 @@ fn agent_rows(
                             &agent.pane_id,
                             config,
                             Some(&endpoint.label),
+                            &endpoint.endpoint_id,
                         )
                     })
                     .map(|agent| ((endpoint.endpoint_id.clone(), agent.pane_id.clone()), agent))

@@ -13,11 +13,27 @@
 set -Eeuo pipefail
 
 readonly DEFAULT_IMAGE='rust:1.96.1-trixie'
+
+# Resource defaults can be edited here or overridden through HAKO_* variables.
+readonly HAKO_CPUS=${HAKO_CPUS:-2}
+readonly HAKO_MEMORY=${HAKO_MEMORY:-4g}
+# Docker's combined memory-and-swap limit defaults to no additional swap.
+readonly HAKO_MEMORY_SWAP=${HAKO_MEMORY_SWAP:-$HAKO_MEMORY}
+readonly HAKO_PIDS_LIMIT=${HAKO_PIDS_LIMIT:-256}
+readonly HAKO_CARGO_JOBS=${HAKO_CARGO_JOBS:-1}
+readonly HAKO_TEST_THREADS=${HAKO_TEST_THREADS:-1}
+readonly HAKO_RAYON_THREADS=${HAKO_RAYON_THREADS:-2}
+
 step_index=0
 
 usage() {
     printf 'Usage: %s setup | <command> [args...]\n' "${0##*/}"
     printf '%s\n' 'Run setup once to install Zig, just, nextest, Bun and Node into .devhome.'
+    printf 'Limits: %s CPUs, %s memory, %s memory+swap, %s PIDs.\n' \
+        "$HAKO_CPUS" "$HAKO_MEMORY" "$HAKO_MEMORY_SWAP" "$HAKO_PIDS_LIMIT"
+    printf 'Workers: Cargo %s, tests %s, Rayon %s.\n' \
+        "$HAKO_CARGO_JOBS" "$HAKO_TEST_THREADS" "$HAKO_RAYON_THREADS"
+    printf '%s\n' 'Override limits using the HAKO_* variables at the top of this script.'
 }
 
 log_step() {
@@ -110,10 +126,18 @@ main() {
     # shellcheck disable=SC2016
     docker_command=(
         docker run --rm --init "${tty_flags[@]}"
+        --cpus "$HAKO_CPUS"
+        --memory "$HAKO_MEMORY"
+        --memory-swap "$HAKO_MEMORY_SWAP"
+        --pids-limit "$HAKO_PIDS_LIMIT"
         --user "$user_id:$group_id"
         --env HOME=/app/.devhome
         --env CARGO_HOME=/app/.devhome/cargo
         --env RUSTUP_HOME=/app/.devhome/rustup
+        --env "CARGO_BUILD_JOBS=$HAKO_CARGO_JOBS"
+        --env "NEXTEST_TEST_THREADS=$HAKO_TEST_THREADS"
+        --env "RUST_TEST_THREADS=$HAKO_TEST_THREADS"
+        --env "RAYON_NUM_THREADS=$HAKO_RAYON_THREADS"
         --volume "$repo_root:/app"
         --volume "$identity_dir/passwd-$user_id-$group_id:/etc/passwd:ro"
         --volume "$identity_dir/group-$user_id-$group_id:/etc/group:ro"

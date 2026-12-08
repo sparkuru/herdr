@@ -327,6 +327,9 @@ impl ClientShellState {
                 }
                 RawInputEvent::OuterFocusLost => {
                     outcome.repaint |= self.clear_link_hover();
+                    outcome.repaint |= self.sidebar_pointer.take().is_some_and(|point| {
+                        super::render::sidebar_hover_rect(&self.hits, point).is_some()
+                    });
                     self.outer_focused = Some(false);
                     self.release_input_leases(&mut outcome);
                     outcome
@@ -334,12 +337,18 @@ impl ClientShellState {
                         .push(ClientMessage::ClientShellFocus { focused: false });
                 }
                 RawInputEvent::HostColorSchemeChanged(appearance) => {
+                    if self.host_appearance != Some(appearance) {
+                        self.sidebar_host_background_stale = true;
+                    }
                     self.host_appearance = Some(appearance);
                     self.host_appearance_explicit = true;
                     outcome.query_host_theme = true;
                     host_palette_changed = true;
                 }
                 RawInputEvent::HostDefaultColor { kind, color } => {
+                    if kind == crate::terminal_theme::DefaultColorKind::Background {
+                        self.sidebar_host_background_stale = false;
+                    }
                     if kind == crate::terminal_theme::DefaultColorKind::Background
                         && self.host_theme.background != Some(color)
                     {

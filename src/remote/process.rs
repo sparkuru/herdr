@@ -338,7 +338,8 @@ pub(in crate::remote) mod tests {
                 thread::sleep(POLL_INTERVAL);
             }
             if mode.starts_with("bridge-") && mode != "bridge-preamble" {
-                println!("herdr-remote-output-ready:1");
+                // Remote commands put the marker on a fresh line after startup output.
+                println!("\nherdr-remote-output-ready:1");
             }
             if mode == "bridge-output" {
                 io::stdout()

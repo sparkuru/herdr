@@ -28,6 +28,32 @@ pub(in crate::client::shell) fn render_sidebar_background(
     }
 }
 
+pub(super) fn sidebar_hover_rect(hits: &ShellHitMap, point: (u16, u16)) -> Option<Rect> {
+    hits.workspaces
+        .iter()
+        .map(|hit| hit.rect)
+        .chain(hits.agents.iter().map(|(rect, _)| *rect))
+        .chain(hits.endpoint_agents.iter().map(|(rect, _, _)| *rect))
+        .find(|rect| super::contains(*rect, point))
+}
+
+pub(super) fn render_sidebar_hover(
+    buffer: &mut Buffer,
+    hits: &ShellHitMap,
+    point: Option<(u16, u16)>,
+) {
+    let Some(rect) = point.and_then(|point| sidebar_hover_rect(hits, point)) else {
+        return;
+    };
+    for y in rect.y..rect.bottom() {
+        for x in rect.x..rect.right() {
+            if let Some(cell) = buffer.cell_mut((x, y)) {
+                cell.set_bg(super::space_colors::hover_background(cell.bg));
+            }
+        }
+    }
+}
+
 pub(super) fn render_mode_bar(
     buffer: &mut Buffer,
     pane_area: Rect,
@@ -293,6 +319,7 @@ pub(super) fn render_shell(
                 layout.sidebar,
                 snapshot,
                 config,
+                state.active_endpoint_id,
                 state
                     .selected_workspace_id
                     .map(|target| target.workspace_id.as_str()),
