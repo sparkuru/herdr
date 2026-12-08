@@ -32,5 +32,5 @@
 
 - Existing application and toolchain are described by `Cargo.toml`, `rust-toolchain.toml`, `flake.nix` and `justfile`; source references and validation limits are in `.trellis/spec/trellis-plus/`.
 - `hako` provides the verified Linux container development entry. The archived task records the checks and the user's acceptance of the missing Windows SDK check; `git log -- .trellis/tasks/archive/2026-12/00-bootstrap-guidelines/` identifies the archive commit once committed.
-- User-owned worktree changes and the initial fork layout must be reviewed individually; a stated deletion policy is not proof that a path is absent from Git.
+- Fork exclusions remove the upstream-tracked paths listed in `AGENTS.md` while preserving ignored local Trellis skills and unrelated worktree data.
 - Product priorities beyond initialization are not selected. A future feature requires an explicit user choice and its normal task lifecycle.

@@ -1,15 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
 const load = (name: string): any =>
   Bun.YAML.parse(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8"));
-const preview = load("preview");
-const release = load("release");
-const adminGate = release.jobs["validate-release-source"].steps[0];
+// The fork intentionally excludes upstream GitHub workflows.
+const hasWorkflows = existsSync(new URL("../.github/workflows/", import.meta.url));
+const preview = hasWorkflows ? load("preview") : null;
+const release = hasWorkflows ? load("release") : null;
+const adminGate = release?.jobs["validate-release-source"].steps[0];
 
-describe("official publishing workflow boundaries", () => {
+describe.skipIf(!hasWorkflows)("official publishing workflow boundaries", () => {
   test("publishing is tag-only while normal PR CI remains enabled", () => {
     expect(preview.on).toEqual({ push: { tags: ["preview-*"] } });
     expect(release.on).toEqual({ push: { tags: ["v*"] } });

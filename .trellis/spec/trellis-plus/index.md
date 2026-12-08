@@ -22,6 +22,8 @@ For context registration, run `python3 ./.trellis/scripts/task.py add-context <t
 
 Use `.trellis/mainline.md` as a concise pointer to current requirements and evidence, not a second task system. At a relevant status or continuation request, inspect mainline, normal task records, Git state and check results read-only. Default to guided continuation: recommend the next evidenced task and wait for the user's choice. A paused initiative remains paused; serial continuation requires explicit bounded authorization and stops on unclear scope, a failed check, a dirty conflict or an unmet dependency. The main session owns task lifecycle decisions and workers only perform their assigned scope.
 
+Developer journals under `.trellis/workspace/` are project records, not personal platform configuration. After recording a session, keep the developer's index and the developer row in `.trellis/workspace/index.md` consistent; exclude `.trellis/.developer` and runtime pointers from Git. Check commit authorization before allowing the journal command to auto-commit.
+
 ## Third-party material
 
 The Trellis runtime and templates are third-party material with their own licensing; see `third_party/index.md`. Preserve their existing notices and keep project policy outside Trellis-managed files. After `trellis update`, recheck this index, the mainline, task context, installed template provenance and notice inventory; do not restore project additions into managed files.

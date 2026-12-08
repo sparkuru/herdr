@@ -74,6 +74,7 @@ check:
 
 # Install repo-local git hooks
 install-hooks:
+    @{{python}} -c "from pathlib import Path; import sys; missing = [str(p) for p in (Path('.githooks/pre-commit'), Path('.githooks/commit-msg')) if not p.is_file()]; sys.exit('Hooks unavailable: ' + ', '.join(missing)) if missing else None"
     git config core.hooksPath .githooks
     chmod +x .githooks/pre-commit
     chmod +x .githooks/commit-msg

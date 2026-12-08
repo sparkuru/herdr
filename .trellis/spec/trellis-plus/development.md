@@ -10,7 +10,7 @@ The full Unix `just check` additionally requires the Windows MSVC cross-toolchai
 
 ## Project checks
 
-- Use `just test-one <filter>` for a focused existing Rust test; `just test` runs the Rust suite and maintenance checks. The recipes are defined in `justfile`.
+- Use `just test-one <filter>` for a focused existing Rust test; `just test` runs the Rust suite and maintenance checks. The recipes are defined in `justfile`. The upstream GitHub workflow tests explicitly skip when this fork's excluded `.github/workflows/` directory is absent; a present but incomplete directory remains an error.
 - `just check` is the project-wide pre-commit gate unless the user explicitly accepts narrower validation; on Unix it includes formatting, Clippy, nextest, maintenance checks, Windows cross lint and docs contracts. Report missing Rust, Zig, Bun, SDK, network or platform prerequisites rather than claiming success.
 - For documentation-only or policy edits, use relevant link/context checks and `git diff --check`; do not imply application tests ran. If preparing a commit, the project's `just check` rule still applies unless narrower validation is explicitly accepted.
 - For TUI changes, verify the affected terminal interaction, state and relevant dimensions using existing tests and an isolated Herdr session when live behavior is needed. This is a native terminal UI; browser Playwright is not a substitute. The user declined project-local UI/UX Pro Max initialization during this bootstrap; normal UI validation remains required.

@@ -27,7 +27,7 @@ workspace/
 
 | Developer | Last Active | Sessions | Active File |
 |-----------|-------------|----------|-------------|
-| (none yet) | - | - | - |
+| [sparkuru](sparkuru/index.md) | 2026-12-07 | 1 | [journal-1.md](sparkuru/journal-1.md) |
 
 ---
 
