@@ -68,7 +68,7 @@ herdr server stop
 herdr
 ```
 
-Stopping a server exits its pane processes. Named sessions use `herdr session stop <name>`. See [Install Herdr](/docs/install/#update) for updater, package-manager, and live-handoff behavior.
+Stopping a server exits its pane processes. Named sessions use `herdr session stop <name>`. See [Install Herdr](/docs/install/#update) for manual updates and [Session state and restore](/docs/session-state/#live-handoff) for remote handoff.
 
 ## Keychain-backed tools fail inside Herdr on macOS
 
@@ -97,7 +97,7 @@ If a newly started server still has this problem, check `herdr-server.log` for `
 
 ## The `herdr` command is not found
 
-Restart the terminal so it reloads its environment, then confirm the Herdr install directory is on `PATH`. For package-manager installs, use that package manager to update Herdr and expose it on `PATH`. See [Install Herdr](/docs/install/#verify).
+Restart the terminal so it reloads its environment, then confirm the directory containing the fork executable is on `PATH`. See [Install Herdr](/docs/install/#verify).
 
 ## A direct keybinding does nothing
 

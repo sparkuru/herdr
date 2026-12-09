@@ -13,6 +13,7 @@ Read this index and `.trellis/mainline.md` when starting or resuming a task and 
 | Setting up Trellis on another checkout or revalidating an update | [Initialization and recovery](initialization.md) |
 | Every development or review task | [Development principles](development-principles.md) and [Development and validation](development.md) |
 | Rust, Herdr runtime, TUI or `ghostty-vt` changes | [Architecture and examples](architecture.md) |
+| Fork releases, application updates or remote bootstrap | [Fork release and update contract](fork-release.md) |
 | Preparing a commit or task archive | [Commit and archive policy](commit-policy.md) |
 | Synchronizing upstream | The FORK DIY section in `AGENTS.md` |
 

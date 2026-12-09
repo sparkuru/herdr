@@ -25,7 +25,7 @@ ssh workbox
 
 `workbox` 可以是 SSH 配置中的主机名，也可以使用 `ssh://you@server:2222` 这样的目标。
 
-多机器连接支持 Linux、macOS 和 Windows 客户端，连接目标可以是 x86_64 或 aarch64 的 Linux/macOS 服务器，也可以是 x86_64 的 Windows 服务器。交互式设置可在确认后安装或更新完整的远程软件包；后台重连只查找已安装的软件包。有关 SSH 配置、认证和自定义二进制文件，请参阅[通过 SSH 远程连接](/zh-cn/docs/persistence-remote/)。
+多机器连接支持 Linux、macOS 和 Windows 客户端，连接目标可以是 x86_64 或 aarch64 的 Linux/macOS 服务器，也可以是 x86_64 的 Windows 服务器。交互式设置可在确认后安装合适的本地分叉二进制文件或明确指定的软件包；后台重连只查找已安装的软件包。有关 SSH 配置、认证和自定义二进制文件，请参阅[通过 SSH 远程连接](/zh-cn/docs/persistence-remote/)。
 
 ## 添加机器
 
@@ -35,7 +35,7 @@ ssh workbox
 herdr machine add workbox
 ```
 
-在交互式终端中，Herdr 会发现运行中的会话：只有一个会话运行时自动选择；有多个时，可用 Up/Down 选择并按 Enter 确认。按 Esc 或 Ctrl+C 取消。查询成功但没有运行中的会话时，设置使用 `default`。未找到 Herdr 安装时，设置会提议为 `default` 安装。如果已安装的二进制文件无法报告会话，设置会报告错误；可传入 `--remote-session <name>` 明确选择会话。
+在交互式终端中，Herdr 会发现运行中的会话：只有一个会话运行时自动选择；有多个时，可用 Up/Down 选择并按 Enter 确认。按 Esc 或 Ctrl+C 取消。查询成功但没有运行中的会话时，设置使用 `default`。未找到 Herdr 时，存在符合条件的本地分叉二进制文件或 `HERDR_REMOTE_BINARY` 可在确认后安装；否则请先在目标主机手动安装分叉。如果已安装的二进制文件无法报告会话，设置会报告错误；可传入 `--remote-session <name>` 明确选择会话。
 
 默认会话在侧边栏中显示为 `workbox`，即去掉所有 `user@` 前缀的 SSH 主机名。添加 `--label "Build machine"` 可选择其他名称。一个机器配置只对应一个远程会话，不会汇总该主机的所有会话。非交互式命令使用 `default`，除非提供 `--remote-session`。
 

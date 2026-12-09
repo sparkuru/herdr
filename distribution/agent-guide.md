@@ -1,6 +1,6 @@
 # Herdr agent guide
 
-Use this guide to help a human understand, set up, or troubleshoot Herdr. It covers Herdr's concept model, setup path, and diagnosis recipes. Canonical documentation lives at https://herdr.dev/docs/. Point the human there for more detail, and verify any command you are unsure about against those pages instead of guessing.
+Use this guide to help a human understand, set up, or troubleshoot this Herdr fork. It covers Herdr's concept model, setup path, and diagnosis recipes. Installation and updates differ from upstream; use the fork release guide below for those workflows. The upstream documentation at https://herdr.dev/docs/ can explain general behavior, but verify commands against this fork's `--help` before recommending them.
 
 If you are running *inside* a Herdr pane (the environment variable `HERDR_ENV=1` is set), Herdr also ships a skill file that teaches you to control Herdr through the `herdr` CLI: https://raw.githubusercontent.com/herdrdev/herdr/master/skills/herdr/SKILL.md. That file teaches you to operate Herdr; this one teaches you to guide a human.
 
@@ -25,28 +25,9 @@ Full concepts page: https://herdr.dev/docs/concepts/
 
 ## Install
 
-Linux and macOS:
+Download a package from the [fork releases](https://github.com/sparkuru/herdr/releases) when available, or build from this repository using the [fork release guide](https://github.com/sparkuru/herdr/blob/master/docs/fork-release.md). Verify the checksum before extraction. On Windows, keep `herdr.exe` together with the package's `conpty/` directory. Check the installed version with `herdr --version`.
 
-```bash
-curl -fsSL https://herdr.dev/install.sh | sh
-herdr
-```
-
-Windows PowerShell:
-
-```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://herdr.dev/install.ps1 | iex"
-herdr
-```
-
-If endpoint security blocks that fileless PowerShell command, use Command Prompt:
-
-```cmd
-curl.exe -fsSLo install.cmd https://herdr.dev/install.cmd && install.cmd && del install.cmd
-herdr
-```
-
-Homebrew, mise, and Nix installs, verification, and manual downloads: https://herdr.dev/docs/install/. Direct installs use the stable channel by default and update with `herdr update`; preview is opt-in. Package-manager installs update through that package manager. Check the version with `herdr --version`.
+This fork does not update the Herdr application automatically. To upgrade, build a newer fork revision or download and verify a newer fork release, then replace the installed files manually. The upstream installer and upstream package-manager packages install a different build.
 
 ## First-run walkthrough
 
@@ -81,7 +62,7 @@ Once the human is set up, offer to install it for your coding agent so future se
 - Config file: `~/.config/herdr/config.toml` on Linux and macOS; `%APPDATA%\herdr\config.toml` on Windows. Herdr works without one.
 - Print the full default config: `herdr --default-config`.
 - Apply edits to a running server: `herdr server reload-config` (or the global menu → reload config).
-- Main areas: `[keys]` keybindings, `[theme]` themes, `[ui]` sidebar and UI behavior, `[terminal]` shell defaults, `[update]` channel.
+- Main areas: `[keys]` keybindings, `[theme]` themes, `[ui]` sidebar and UI behavior, `[terminal]` shell defaults, `[update]` agent detection manifest checks. Legacy application update settings are accepted but ignored.
 - Full reference: https://herdr.dev/docs/configuration/
 
 ## Diagnosis recipes

@@ -703,7 +703,16 @@ fn current_version() -> String {
 }
 
 fn current_channel() -> &'static str {
-    crate::build_info::channel()
+    // The bundled Windows installer accepts only its upstream channel names,
+    // even when it is installing an explicitly supplied local fork package.
+    installer_channel(crate::build_info::channel())
+}
+
+fn installer_channel(channel: &str) -> &'static str {
+    match channel {
+        "preview" => "preview",
+        _ => "stable",
+    }
 }
 
 struct InstallSource {
@@ -1541,6 +1550,13 @@ fn prepare_discovered_remote_herdr(
         }
     }
 
+    if override_binary.is_none()
+        && !local_binary_can_seed_remote(&remote_herdr.platform)
+        && !remote_release_download_enabled()
+    {
+        return Err(missing_fork_install_source(&remote_herdr.platform));
+    }
+
     let mut stop_after_install_approved = false;
     if let Some(status_probe_herdr) = candidates.first().or_else(|| {
         remote_binary_exists(ssh, &remote_herdr)
@@ -1624,6 +1640,10 @@ fn prepare_windows_remote_herdr(
                 });
             }
         }
+    }
+
+    if override_package.is_none() && !remote_release_download_enabled() {
+        return Err(missing_fork_install_source(&remote_herdr.platform));
     }
 
     let stop_after_install_approved = if let Some(candidate) = candidates.first() {
@@ -2108,12 +2128,29 @@ fn install_source_description_for(
         "the current local herdr binary".to_string()
     } else {
         format!(
-            "the {} {} asset for {}",
-            current_version(),
-            current_channel(),
+            "a manually supplied fork release for {}",
             platform.asset_key()
         )
     }
+}
+
+fn remote_release_download_enabled() -> bool {
+    false
+}
+
+fn missing_fork_install_source(platform: &RemotePlatform) -> io::Error {
+    let artifact = if platform.is_windows() {
+        "a complete Windows fork ZIP including ConPTY"
+    } else {
+        "a fork executable for the remote platform"
+    };
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        format!(
+            "no suitable fork binary for {}; install Herdr on the remote host or set {REMOTE_BINARY_ENV_VAR} to {artifact}",
+            platform.asset_key()
+        ),
+    )
 }
 
 fn resolve_install_source(
@@ -2124,13 +2161,16 @@ fn resolve_install_source(
         return Ok(InstallSource::persistent(path));
     }
 
-    if *platform == RemotePlatform::local() {
+    if !platform.is_windows() && *platform == RemotePlatform::local() {
         let path = std::env::current_exe()?;
         if !crate::update::is_package_manager_managed_exe_path(&path) {
             return Ok(InstallSource::persistent(path));
         }
     }
 
+    if !remote_release_download_enabled() {
+        return Err(missing_fork_install_source(platform));
+    }
     download_release_asset(platform)
 }
 
@@ -2679,6 +2719,9 @@ fn remote_shell_resolves_managed_install(stdout: &str) -> bool {
 }
 
 fn download_release_asset(platform: &RemotePlatform) -> io::Result<InstallSource> {
+    if !remote_release_download_enabled() {
+        return Err(missing_fork_install_source(platform));
+    }
     let asset_key = platform.asset_key();
     let asset = remote_release_asset(&asset_key)?;
 
@@ -6098,18 +6141,49 @@ function Get-Process {
     }
 
     #[test]
-    fn install_source_description_uses_release_asset_when_local_binary_cannot_seed_remote() {
+    fn install_source_description_asks_for_fork_asset_when_local_binary_cannot_seed_remote() {
         let platform = RemotePlatform::local();
 
         assert_eq!(
             install_source_description_for(&platform, None, false),
             format!(
-                "the {} {} asset for {}",
-                current_version(),
-                current_channel(),
+                "a manually supplied fork release for {}",
                 platform.asset_key()
             )
         );
+    }
+
+    #[test]
+    fn missing_cross_platform_sources_fail_with_manual_fork_guidance() {
+        for platform in [
+            RemotePlatform {
+                os: "windows",
+                arch: "x86_64",
+            },
+            RemotePlatform {
+                os: "linux",
+                arch: "unsupported-test-arch",
+            },
+        ] {
+            let error = match resolve_install_source(&platform, None) {
+                Err(error) => error,
+                Ok(_) => panic!("unexpected install source"),
+            };
+            let message = error.to_string();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert!(message.contains("HERDR_REMOTE_BINARY"));
+            assert!(message.contains("fork"));
+            if platform.is_windows() {
+                assert!(message.contains("ConPTY"));
+            }
+        }
+    }
+
+    #[test]
+    fn windows_local_package_uses_supported_installer_channel_for_fork_builds() {
+        assert_eq!(installer_channel("fork"), "stable");
+        assert_eq!(installer_channel("stable"), "stable");
+        assert_eq!(installer_channel("preview"), "preview");
     }
 
     #[test]

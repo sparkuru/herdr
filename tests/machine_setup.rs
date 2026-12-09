@@ -382,8 +382,13 @@ fn machine_setup_accepts_a_native_windows_probe_without_a_posix_probe() {
     let order: Vec<&str> = result.command_order.lines().collect();
     assert_eq!(order.first().copied(), Some("windows"), "{}", result.output);
     assert!(!order.contains(&"posix-probe"), "{}", result.output);
+    assert!(!result.success, "{}", result.output);
+    assert_eq!(result.prompts, 0, "{}", result.output);
+    assert!(result.actions.is_empty(), "{}", result.output);
     assert!(
-        result.output.contains("installation cancelled"),
+        result.output.contains("HERDR_REMOTE_BINARY")
+            && result.output.contains("Windows fork ZIP")
+            && result.output.contains("ConPTY"),
         "{}",
         result.output
     );

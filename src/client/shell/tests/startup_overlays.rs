@@ -1,102 +1,58 @@
 use super::*;
 
+// Exercise the retained endpoint-v1 overlay mechanics independently of the
+// fork's snapshot filtering, which makes these notes unreachable in normal use.
+fn inject_legacy_release_notes_for_render_test(
+    state: &mut ClientShellState,
+    endpoint_snapshot: ClientShellSnapshot,
+) {
+    let notes = endpoint_snapshot.release_notes.clone();
+    let available = endpoint_snapshot.latest_release_notes_available;
+    state.set_snapshot(Box::new(endpoint_snapshot));
+    let snapshot = state.snapshot.as_deref_mut().expect("snapshot");
+    snapshot.release_notes = notes;
+    snapshot.latest_release_notes_available = available;
+}
+
 #[test]
-fn endpoint_product_announcement_is_client_rendered_modal_and_dismissed_by_identity() {
+fn old_server_product_announcement_is_not_shown() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let mut endpoint_snapshot = snapshot();
     endpoint_snapshot.product_announcement =
         Some(crate::protocol::ClientShellProductAnnouncement {
             version: "0.8.2".into(),
-            id: "client-shell".into(),
-            title: "A client-owned announcement".into(),
-            body: (0..40)
-                .map(|index| format!("- announcement line {index}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
+            id: "upstream".into(),
+            title: "Old upstream announcement".into(),
+            body: "An announcement from an older server".into(),
             preview: false,
         });
+    endpoint_snapshot.integration_updates_available = true;
     state.set_snapshot(Box::new(endpoint_snapshot.clone()));
     state.set_pane_surface(surface_with_popup());
 
-    let frame = state.compose(106, 30).expect("announcement frame");
+    let frame = state.compose(106, 30).expect("client frame");
     let text = frame
         .cells
-        .chunks(frame.width as usize)
-        .map(|row| {
-            row.iter()
-                .map(|cell| cell.symbol.as_str())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(text.contains("A client-owned announcement"));
-    assert!(text.contains("product announcement · v0.8.2"));
-    assert!(!state.hits.product_announcement_scrollbar.is_empty());
-
-    let popup_key = state.handle_input_bytes(b"x");
-    assert!(popup_key.requests.is_empty());
-    let popup_paste = state.handle_raw_events(vec![RawInputEvent::Paste("secret".into())]);
-    assert!(popup_paste.requests.is_empty());
-
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        column: 0,
-        row: 0,
-        modifiers: KeyModifiers::NONE,
-    })]);
-    state.handle_input_bytes(b"\x1b[6~");
-    assert!(matches!(
-        state.overlay,
-        Some(ClientShellOverlay::ProductAnnouncement(
-            crate::app::state::ProductAnnouncementState { scroll: 11, .. }
-        ))
-    ));
-    let repeated = state.handle_raw_events(vec![RawInputEvent::Key(
-        crate::input::TerminalKey::new(KeyCode::PageDown, KeyModifiers::empty())
-            .with_kind(crossterm::event::KeyEventKind::Repeat),
-    )]);
-    assert!(repeated.actions.is_empty());
-    assert!(matches!(
-        state.overlay,
-        Some(ClientShellOverlay::ProductAnnouncement(
-            crate::app::state::ProductAnnouncementState { scroll: 11, .. }
-        ))
-    ));
-
-    let dismissed = state.handle_input_bytes(b"\r");
+        .iter()
+        .map(|cell| cell.symbol.as_str())
+        .collect::<String>();
+    assert!(!text.contains("Old upstream announcement"));
     assert!(state.overlay.is_none());
-    assert!(matches!(
-        &dismissed.actions[..],
-        [ClientShellAction::Endpoint { request, .. }]
-            if matches!(
-                &request.method,
-                crate::api::schema::Method::ProductAnnouncementDismiss(params)
-                    if params.version == "0.8.2" && params.id == "client-shell"
-            )
-    ));
+    let current = state.snapshot.as_ref().expect("snapshot");
+    assert!(current.product_announcement.is_none());
+    assert!(current.integration_updates_available);
 
-    state.set_snapshot(Box::new(endpoint_snapshot.clone()));
-    assert!(state.overlay.is_none(), "same announcement stays dismissed");
     endpoint_snapshot
         .product_announcement
         .as_mut()
         .expect("announcement")
-        .id = "new-announcement".into();
-    state.set_snapshot(Box::new(endpoint_snapshot.clone()));
-    assert!(matches!(
-        state.overlay,
-        Some(ClientShellOverlay::ProductAnnouncement(_))
-    ));
-    state.chrome_drag = Some(ClientChromeDrag::ProductAnnouncementScrollbar { grab_row_offset: 0 });
-    endpoint_snapshot.product_announcement = None;
+        .id = "new-upstream-announcement".into();
     state.set_snapshot(Box::new(endpoint_snapshot));
     assert!(state.overlay.is_none());
-    assert!(state.chrome_drag.is_none());
-    assert!(state.dismissed_product_announcement.is_none());
 }
 
 #[test]
-fn failed_product_announcement_dismiss_reopens_authoritative_snapshot() {
+fn failed_stale_product_announcement_dismiss_does_not_reopen() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let mut endpoint_snapshot = snapshot();
     endpoint_snapshot.product_announcement =
@@ -107,7 +63,14 @@ fn failed_product_announcement_dismiss_reopens_authoritative_snapshot() {
             body: "announcement".into(),
             preview: false,
         });
+    let announcement = endpoint_snapshot
+        .product_announcement
+        .clone()
+        .expect("announcement");
     state.set_snapshot(Box::new(endpoint_snapshot));
+    state.overlay = Some(ClientShellOverlay::ProductAnnouncement(
+        product_announcement_state(&announcement),
+    ));
     let dismissed = state.handle_input_bytes(b"\r");
     let request_id = match &dismissed.actions[..] {
         [ClientShellAction::Endpoint { request, .. }] => request.id.clone(),
@@ -124,38 +87,31 @@ fn failed_product_announcement_dismiss_reopens_authoritative_snapshot() {
     );
     assert!(repaint);
     assert!(actions.is_empty());
-    assert!(matches!(
-        state.overlay,
-        Some(ClientShellOverlay::ProductAnnouncement(_))
-    ));
+    assert!(state.overlay.is_none());
     assert!(state.dismissed_product_announcement.is_none());
 }
 
 #[test]
-fn release_notes_reconcile_and_failed_dismiss_reopens_authoritative_snapshot() {
+fn failed_stale_release_notes_dismiss_does_not_reopen() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let mut endpoint_snapshot = snapshot();
     endpoint_snapshot.latest_release_notes_available = true;
     endpoint_snapshot.release_notes = Some(crate::protocol::ClientShellReleaseNotes {
         version: "0.8.3".into(),
         body: "first notes".into(),
-        preview: true,
+        preview: false,
     });
+    let notes = endpoint_snapshot
+        .release_notes
+        .clone()
+        .expect("release notes");
     state.set_snapshot(Box::new(endpoint_snapshot.clone()));
     state.open_release_notes();
+    assert!(state.overlay.is_none());
 
-    endpoint_snapshot.release_notes = Some(crate::protocol::ClientShellReleaseNotes {
-        version: "0.8.4".into(),
-        body: "second notes".into(),
-        preview: true,
-    });
-    state.set_snapshot(Box::new(endpoint_snapshot.clone()));
-    assert!(matches!(
-        state.overlay,
-        Some(ClientShellOverlay::ReleaseNotes(
-            crate::app::state::ReleaseNotesState { ref version, .. }
-        )) if version == "0.8.4"
-    ));
+    state.overlay = Some(ClientShellOverlay::ReleaseNotes(release_notes_state(
+        &notes,
+    )));
 
     let dismissed = state.handle_input_bytes(b"\r");
     let request_id = match &dismissed.actions[..] {
@@ -165,7 +121,7 @@ fn release_notes_reconcile_and_failed_dismiss_reopens_authoritative_snapshot() {
     endpoint_snapshot.release_notes = Some(crate::protocol::ClientShellReleaseNotes {
         version: "0.8.5".into(),
         body: "current notes".into(),
-        preview: true,
+        preview: false,
     });
     state.set_snapshot(Box::new(endpoint_snapshot));
 
@@ -179,12 +135,7 @@ fn release_notes_reconcile_and_failed_dismiss_reopens_authoritative_snapshot() {
     );
     assert!(repaint);
     assert!(actions.is_empty());
-    assert!(matches!(
-        state.overlay,
-        Some(ClientShellOverlay::ReleaseNotes(
-            crate::app::state::ReleaseNotesState { ref version, .. }
-        )) if version == "0.8.5"
-    ));
+    assert!(state.overlay.is_none());
 }
 
 #[test]
@@ -202,7 +153,14 @@ fn product_announcement_mouse_is_modal_and_closes_only_from_its_button() {
                 .join("\n"),
             preview: false,
         });
+    let announcement = endpoint_snapshot
+        .product_announcement
+        .clone()
+        .expect("announcement");
     state.set_snapshot(Box::new(endpoint_snapshot));
+    state.overlay = Some(ClientShellOverlay::ProductAnnouncement(
+        product_announcement_state(&announcement),
+    ));
     state.set_pane_surface(surface_with_popup());
     state.compose(106, 30).expect("announcement frame");
 
@@ -660,10 +618,9 @@ fn live_client_config_keeps_sound_diagnostics() {
 }
 
 #[test]
-fn update_ready_menu_opens_client_owned_release_notes_and_dismisses_by_version() {
+fn legacy_release_notes_overlay_renders_and_dismisses_when_manually_injected() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let mut endpoint_snapshot = snapshot();
-    endpoint_snapshot.update_available = Some("0.8.3".into());
     endpoint_snapshot.latest_release_notes_available = true;
     endpoint_snapshot.release_notes = Some(crate::protocol::ClientShellReleaseNotes {
         version: "0.8.3".into(),
@@ -671,31 +628,15 @@ fn update_ready_menu_opens_client_owned_release_notes_and_dismisses_by_version()
             .map(|index| format!("- release line {index}"))
             .collect::<Vec<_>>()
             .join("\n"),
-        preview: true,
+        preview: false,
     });
-    state.set_snapshot(Box::new(endpoint_snapshot.clone()));
+    inject_legacy_release_notes_for_render_test(&mut state, endpoint_snapshot.clone());
     state.set_pane_surface(surface());
-    let shell = state.compose(106, 30).expect("shell frame");
-    assert_eq!(state.hits.global_launcher.width, 8);
-    let launcher = state.hits.global_launcher;
-    let shell_buffer = shell.to_ratatui_buffer().expect("shell buffer");
-    let badge_x = launcher.right().saturating_sub(6);
-    assert_eq!(
-        shell_buffer[(badge_x, launcher.y)].fg,
-        state.config.palette.accent
-    );
-    assert_eq!(
-        shell_buffer[(badge_x + 2, launcher.y)].fg,
-        state.config.palette.overlay0
-    );
+    state.compose(106, 30).expect("shell frame");
+    assert_eq!(state.hits.global_launcher.width, 6);
 
     state.sidebar_collapsed = true;
-    let collapsed = state.compose(106, 30).expect("collapsed update shell");
-    let collapsed_buffer = collapsed.to_ratatui_buffer().expect("collapsed buffer");
-    assert_eq!(
-        collapsed_buffer[(state.hits.sidebar_toggle.x, state.hits.sidebar_toggle.y)].fg,
-        state.config.palette.accent
-    );
+    state.compose(106, 30).expect("collapsed shell");
     state.sidebar_collapsed = false;
     state.mode = ClientShellMode::Navigate;
     let navigate = state.compose(106, 30).expect("navigate update status");
@@ -704,7 +645,7 @@ fn update_ready_menu_opens_client_owned_release_notes_and_dismisses_by_version()
         .iter()
         .map(|cell| cell.symbol.as_str())
         .collect::<String>();
-    assert!(navigate_text.contains("update ready"));
+    assert!(!navigate_text.contains("update ready"));
     state.mode = ClientShellMode::Prefix;
     let prefix = state
         .compose(106, 30)
@@ -729,18 +670,8 @@ fn update_ready_menu_opens_client_owned_release_notes_and_dismisses_by_version()
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("● update ready"));
-    let update_row = state.hits.global_menu_rows[3].0;
-    assert_eq!(update_row.width, 16);
-    let menu_buffer = menu.to_ratatui_buffer().expect("menu buffer");
-    assert_eq!(
-        menu_buffer[(update_row.x + 1, update_row.y)].fg,
-        state.config.palette.accent
-    );
-    assert_eq!(
-        menu_buffer[(update_row.x + 3, update_row.y)].fg,
-        state.config.palette.text
-    );
+    assert!(text.contains("what's new"));
+    assert!(!text.contains("update ready"));
     state.activate_global_menu_item(3, &mut ClientShellInput::default());
     let notes = state.compose(106, 30).expect("release notes");
     let bottom_row_start = usize::from(notes.width) * usize::from(notes.height - 1);
@@ -760,8 +691,8 @@ fn update_ready_menu_opens_client_owned_release_notes_and_dismisses_by_version()
         .collect::<Vec<_>>()
         .join("\n");
     assert!(text.contains("v0.8.3"));
-    assert!(text.contains("update ready"));
-    assert!(text.contains("detach, run herdr update"));
+    assert!(!text.contains("update ready"));
+    assert!(!text.contains("detach, run herdr update"));
     assert!(!state.hits.release_notes_scrollbar.is_empty());
     let outer = crate::ui::centered_popup_rect(
         Rect::new(0, 0, 106, 30),
@@ -885,7 +816,7 @@ fn update_ready_menu_opens_client_owned_release_notes_and_dismisses_by_version()
         .as_mut()
         .expect("release notes")
         .preview = false;
-    state.set_snapshot(Box::new(endpoint_snapshot));
+    inject_legacy_release_notes_for_render_test(&mut state, endpoint_snapshot);
     let mut installed_surface = surface();
     installed_surface.boot_id = "boot-2".into();
     installed_surface.projection_revision = 2;
@@ -904,10 +835,9 @@ fn update_ready_menu_opens_client_owned_release_notes_and_dismisses_by_version()
 }
 
 #[test]
-fn coalesced_release_notes_open_and_scroll_uses_current_geometry() {
+fn legacy_coalesced_release_notes_open_and_scroll_uses_current_geometry() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let mut endpoint_snapshot = snapshot();
-    endpoint_snapshot.update_available = Some("0.8.3".into());
     endpoint_snapshot.latest_release_notes_available = true;
     endpoint_snapshot.release_notes = Some(crate::protocol::ClientShellReleaseNotes {
         version: "0.8.3".into(),
@@ -915,9 +845,9 @@ fn coalesced_release_notes_open_and_scroll_uses_current_geometry() {
             .map(|index| format!("- release line {index}"))
             .collect::<Vec<_>>()
             .join("\n"),
-        preview: true,
+        preview: false,
     });
-    state.set_snapshot(Box::new(endpoint_snapshot));
+    inject_legacy_release_notes_for_render_test(&mut state, endpoint_snapshot);
     state.set_pane_surface(surface());
     state.compose(106, 30).expect("initial shell");
     state.overlay = Some(ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay {
@@ -944,21 +874,20 @@ fn coalesced_release_notes_open_and_scroll_uses_current_geometry() {
 }
 
 #[test]
-fn coalesced_release_notes_open_and_mouse_uses_current_geometry() {
+fn legacy_coalesced_release_notes_open_and_mouse_uses_current_geometry() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let body = (0..40)
         .map(|index| format!("- release line {index}"))
         .collect::<Vec<_>>()
         .join("\n");
     let mut endpoint_snapshot = snapshot();
-    endpoint_snapshot.update_available = Some("0.8.3".into());
     endpoint_snapshot.latest_release_notes_available = true;
     endpoint_snapshot.release_notes = Some(crate::protocol::ClientShellReleaseNotes {
         version: "0.8.3".into(),
         body: body.clone(),
-        preview: true,
+        preview: false,
     });
-    state.set_snapshot(Box::new(endpoint_snapshot));
+    inject_legacy_release_notes_for_render_test(&mut state, endpoint_snapshot);
     state.set_pane_surface(surface());
     state.compose(106, 30).expect("initial shell");
 
@@ -974,7 +903,7 @@ fn coalesced_release_notes_open_and_mouse_uses_current_geometry() {
         version: "0.8.3".into(),
         body,
         scroll: 0,
-        preview: true,
+        preview: false,
     };
     let metrics = crate::ui::release_notes_scroll_metrics(
         &notes,
@@ -1089,7 +1018,7 @@ fn outdated_integration_badges_launcher_settings_and_settings_tab() {
 }
 
 #[test]
-fn combined_update_and_integration_attention_preserves_both_badges() {
+fn remote_update_attention_is_hidden_but_integration_attention_remains() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let mut endpoint_snapshot = snapshot();
     endpoint_snapshot.update_available = Some("0.8.3".into());
@@ -1112,9 +1041,9 @@ fn combined_update_and_integration_attention_preserves_both_badges() {
         .iter()
         .map(|cell| cell.symbol.as_str())
         .collect::<String>();
-    let settings = text.find("● settings").expect("settings badge");
-    let update = text.find("● update ready").expect("update badge");
-    assert!(settings < update);
+    assert!(text.contains("● settings"));
+    assert!(!text.contains("update ready"));
+    assert!(!text.contains("what's new"));
 
     state.overlay = None;
     state.mode = ClientShellMode::Navigate;
@@ -1124,31 +1053,41 @@ fn combined_update_and_integration_attention_preserves_both_badges() {
         .iter()
         .map(|cell| cell.symbol.as_str())
         .collect::<String>();
-    assert!(navigate_text.contains("update ready"));
+    assert!(!navigate_text.contains("update ready"));
 }
 
 #[test]
-fn current_release_notes_use_whats_new_without_attention_badge() {
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    let mut endpoint_snapshot = snapshot();
-    endpoint_snapshot.latest_release_notes_available = true;
-    endpoint_snapshot.release_notes = Some(crate::protocol::ClientShellReleaseNotes {
-        version: "0.8.2".into(),
-        body: "### Changed\n- Client shell".into(),
-        preview: false,
-    });
-    state.set_snapshot(Box::new(endpoint_snapshot));
-    state.set_pane_surface(surface());
-    state.compose(106, 30).expect("shell frame");
-    assert_eq!(state.hits.global_launcher.width, 6);
-    state.toggle_global_menu();
-    let menu = state.compose(106, 30).expect("what's new menu");
-    let text = menu
-        .cells
-        .iter()
-        .map(|cell| cell.symbol.as_str())
-        .collect::<String>();
-    assert!(text.contains("what's new"));
+fn old_server_current_and_preview_release_notes_are_not_shown() {
+    for preview in [false, true] {
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut endpoint_snapshot = snapshot();
+        endpoint_snapshot.latest_release_notes_available = true;
+        endpoint_snapshot.integration_updates_available = true;
+        endpoint_snapshot.release_notes = Some(crate::protocol::ClientShellReleaseNotes {
+            version: "0.8.2".into(),
+            body: "### Changed\n- Client shell".into(),
+            preview,
+        });
+        state.set_snapshot(Box::new(endpoint_snapshot));
+        let current = state.snapshot.as_ref().expect("snapshot");
+        assert!(current.release_notes.is_none());
+        assert!(!current.latest_release_notes_available);
+        assert!(current.integration_updates_available);
+        state.open_release_notes();
+        assert!(state.overlay.is_none());
+        state.set_pane_surface(surface());
+        state.compose(106, 30).expect("shell frame");
+        state.toggle_global_menu();
+        let menu = state.compose(106, 30).expect("global menu");
+        let text = menu
+            .cells
+            .iter()
+            .map(|cell| cell.symbol.as_str())
+            .collect::<String>();
+        assert!(text.contains("settings"));
+        assert!(!text.contains("what's new"));
+        assert!(!text.contains("update ready"));
+    }
 }
 
 #[test]

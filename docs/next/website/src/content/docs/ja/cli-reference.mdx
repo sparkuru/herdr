@@ -15,19 +15,15 @@ API を呼び出すコマンドでは、引数の解析、`--help`、シェル�
 herdr                         # デフォルトセッションを起動またはアタッチ
 herdr --remote workbox        # SSH 越しにアタッチ (ローカルのキーバインドを使用)
 herdr --default-config        # デフォルト設定を表示
-herdr update                  # 設定済みチャンネルからダウンロードしてインストール
 herdr completion zsh          # zsh 補完スクリプトを生成
-herdr channel show            # stable または preview を表示
-herdr channel set preview     # プレビュービルドにオプトイン
-herdr channel set stable      # 直接インストールを安定版に戻す
 herdr --version               # バージョンを表示
 ```
 
-起動と更新の任意オプション:
+起動の任意オプション:
 
 - デフォルトではなく名前付きセッションを使う場合は `--session <name>` を追加します。
 - リモート接続でサーバーのキーバインドを使う場合は `--remote-keybindings server` を追加します。
-- 実験的なライブハンドオフには、`herdr --remote` または `herdr update` で明示的な `--handoff` が必要です。通常のセットアップや接続には使いません。[更新](/ja/docs/install/)を参照してください。
+- 実験的なライブハンドオフには、`herdr --remote` で明示的な `--handoff` が必要です。通常のセットアップや接続には使いません。[セッション状態と復元](/ja/docs/session-state/)を参照してください。
 
 ステータスコマンド:
 

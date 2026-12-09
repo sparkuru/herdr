@@ -19,7 +19,7 @@ pub(super) fn command() -> Command {
                 .value_parser(["local", "server"])
                 .help("Choose local or server keybindings for remote attach"),
         )
-        .arg(flag("handoff").help("Opt into live handoff for update or remote attach"))
+        .arg(flag("handoff").help("Opt into live handoff for remote attach"))
         .arg(flag("default-config").help("Print default configuration and exit"))
         .arg(flag("skill").help("Print the agent skill file and exit"))
         .arg(
@@ -30,10 +30,10 @@ pub(super) fn command() -> Command {
                 .help("Print version and exit"),
         )
         .subcommand(completion::command())
-        .subcommand(update_command())
+        .subcommand(update_command().hide(true))
         .subcommand(status_command())
         .subcommand(config_command())
-        .subcommand(channel_command())
+        .subcommand(channel_command().hide(true))
         .subcommand(machine::command())
         .subcommand(server_command())
         .subcommand(api_command())

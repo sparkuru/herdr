@@ -71,7 +71,9 @@ fn load_stored_from_path(path: &Path) -> Option<StoredReleaseNotes> {
 }
 
 pub fn load_latest() -> Option<ReleaseNotes> {
-    load_latest_from_path(&pending_path(), &crate::build_info::version())
+    // Runtime build identifiers include the fork commit, while release ordering
+    // follows the upstream package version.
+    load_latest_from_path(&pending_path(), crate::build_info::BASE_VERSION)
 }
 
 fn load_latest_from_path(path: &Path, current_version: &str) -> Option<ReleaseNotes> {
@@ -104,7 +106,7 @@ fn release_notes_from_stored(
 }
 
 pub fn mark_current_version_seen() -> std::io::Result<()> {
-    mark_current_version_seen_at(&pending_path(), &crate::build_info::version())
+    mark_current_version_seen_at(&pending_path(), crate::build_info::BASE_VERSION)
 }
 
 fn mark_current_version_seen_at(path: &Path, current_version: &str) -> std::io::Result<()> {

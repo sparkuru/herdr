@@ -160,6 +160,9 @@ mod tests {
     fn completions_hide_private_commands_arguments_and_values() {
         let mut root = crate::cli::spec::command();
         root.build();
+        let projected = super::completion_command(&root);
+        assert!(projected.find_subcommand("update").is_none());
+        assert!(projected.find_subcommand("channel").is_none());
         let family = |name: &str| root.find_subcommand(name).expect("family");
         let plugin = family("plugin");
         let open = plugin

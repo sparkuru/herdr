@@ -15,19 +15,15 @@ API-backed commands use the same argument definitions for parsing, `--help`, and
 herdr                         # launch or attach to the default session
 herdr --remote workbox        # attach through SSH, using local keybindings
 herdr --default-config        # print default config
-herdr update                  # download and install from the configured channel
 herdr completion zsh          # generate a zsh completion script
-herdr channel show            # print stable or preview
-herdr channel set preview     # opt into preview builds
-herdr channel set stable      # return a direct install to stable
 herdr --version               # print version
 ```
 
-Optional launch and update settings:
+Optional launch settings:
 
 - Add `--session <name>` to use a named session instead of the default.
 - Add `--remote-keybindings server` to remote attach to use server keybindings instead of local ones.
-- Experimental live handoff requires explicit `--handoff` on `herdr --remote` or `herdr update`. It is not the normal setup or connection path; see [Updates](/docs/install/#update).
+- Experimental live handoff requires explicit `--handoff` on `herdr --remote`. It is not the normal setup or connection path; see [Session state and restore](/docs/session-state/#live-handoff).
 
 Status commands:
 

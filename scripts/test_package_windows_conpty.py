@@ -111,6 +111,92 @@ class WindowsConptyPackageTests(unittest.TestCase):
             )
             sleep.assert_called_once_with(1)
 
+    def test_interrupted_package_download_does_not_poison_cache(self) -> None:
+        class InterruptedResponse(io.BytesIO):
+            def read(self, size: int = -1) -> bytes:
+                chunk = super().read(size)
+                if chunk:
+                    return chunk
+                raise OSError("interrupted download")
+
+        payload = b"complete package"
+        metadata = {
+            "url": "https://example.invalid/conpty.nupkg",
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "conpty.nupkg"
+            with mock.patch.object(
+                package.urllib.request, "urlopen", return_value=InterruptedResponse(b"partial")
+            ):
+                with self.assertRaisesRegex(OSError, "interrupted download"):
+                    package.acquire_package(metadata, destination)
+            self.assertFalse(destination.exists())
+            self.assertEqual(list(root.iterdir()), [])
+
+            with mock.patch.object(
+                package.urllib.request, "urlopen", return_value=io.BytesIO(payload)
+            ):
+                package.acquire_package(metadata, destination)
+            self.assertEqual(destination.read_bytes(), payload)
+            self.assertEqual(list(root.iterdir()), [destination])
+
+    def test_bad_download_is_not_published(self) -> None:
+        metadata = {
+            "url": "https://example.invalid/conpty.nupkg",
+            "sha256": hashlib.sha256(b"expected").hexdigest(),
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "conpty.nupkg"
+            with mock.patch.object(
+                package.urllib.request, "urlopen", return_value=io.BytesIO(b"wrong")
+            ):
+                with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                    package.acquire_package(metadata, destination)
+            self.assertEqual(list(root.iterdir()), [])
+
+    def test_existing_bad_cache_is_preserved_without_download(self) -> None:
+        metadata = {
+            "url": "https://example.invalid/conpty.nupkg",
+            "sha256": hashlib.sha256(b"expected").hexdigest(),
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "conpty.nupkg"
+            destination.write_bytes(b"user file")
+            with mock.patch.object(package.urllib.request, "urlopen") as urlopen:
+                with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                    package.acquire_package(metadata, destination)
+            urlopen.assert_not_called()
+            self.assertEqual(destination.read_bytes(), b"user file")
+
+    def test_cache_created_by_another_process_is_not_replaced(self) -> None:
+        payload = b"downloaded package"
+        metadata = {
+            "url": "https://example.invalid/conpty.nupkg",
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "conpty.nupkg"
+            real_link = os.link
+
+            def concurrent_link(source: Path, target: Path) -> None:
+                target.write_bytes(b"other process")
+                real_link(source, target)
+
+            with (
+                mock.patch.object(
+                    package.urllib.request, "urlopen", return_value=io.BytesIO(payload)
+                ),
+                mock.patch.object(package.os, "link", side_effect=concurrent_link),
+            ):
+                with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                    package.acquire_package(metadata, destination)
+            self.assertEqual(destination.read_bytes(), b"other process")
+            self.assertEqual(list(root.iterdir()), [destination])
+
     def test_stage_and_archive_validate_exact_package(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -456,8 +456,8 @@
         {
           "key": "update.channel",
           "type": "enum",
-          "default": "\"stable\" (\"preview\" for Windows preview builds)",
-          "description": "Update channel used by background version checks and herdr update. Stable Windows builds default to stable; existing Windows preview installs stay on preview until explicitly switched. Homebrew, mise, and Nix installs ignore the preview channel.",
+          "default": "\"stable\"",
+          "description": "Legacy setting accepted for configuration compatibility. This fork does not use application update channels or install Herdr updates.",
           "values": [
             "stable",
             "preview"
@@ -467,7 +467,7 @@
           "key": "update.version_check",
           "type": "boolean",
           "default": "true",
-          "description": "Check herdr.dev for new Herdr versions in the background."
+          "description": "Legacy setting accepted for configuration compatibility. Application version checks are disabled regardless of this value; manifest_check remains independent."
         },
         {
           "key": "update.manifest_check",

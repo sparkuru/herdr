@@ -1044,3 +1044,19 @@ fn terminal_control_scroll_command_maps_to_attach_scroll() {
     assert_eq!(direction, AttachScrollDirection::Up);
     assert_eq!(lines, 3);
 }
+#[test]
+fn old_server_update_toast_is_not_forwarded_to_terminal() {
+    let mut shown = false;
+    super::notifications::handle_notify_with_notifiers(
+        crate::protocol::NotifyKind::Toast,
+        "v0.9.6 available",
+        Some("detach, run `herdr update`, then run Herdr again to reconnect"),
+        &crate::config::SoundConfig::default(),
+        |_, _| {
+            shown = true;
+            Ok(true)
+        },
+        |_, _| Ok(true),
+    );
+    assert!(!shown);
+}

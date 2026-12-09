@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn navigate_update_status_uses_released_desktop_and_mobile_placement() {
+fn remote_update_status_is_hidden_on_desktop_and_mobile() {
     let mut config = ClientShellConfig::from_config(&Config::default());
     config.tab_bar_position = crate::config::TabBarPositionConfig::Bottom;
     config.hide_tab_bar_when_single_tab = false;
@@ -21,7 +21,7 @@ fn navigate_update_status_uses_released_desktop_and_mobile_placement() {
             .map(|cell| cell.symbol.as_str())
             .collect::<String>()
     };
-    assert!(row_text(&bottom, 29).contains("update ready"));
+    assert!(!row_text(&bottom, 29).contains("update ready"));
     assert!(!row_text(&bottom, 28).contains("update ready"));
     assert!(state.hits.tabs.is_empty());
     assert!(state.hits.new_tab.is_empty());
@@ -45,7 +45,7 @@ fn navigate_update_status_uses_released_desktop_and_mobile_placement() {
         deadline: std::time::Instant::now(),
     });
     let top = state.compose(106, 30).expect("top-tab update shell");
-    assert!(row_text(&top, 29).contains("update ready"));
+    assert!(!row_text(&top, 29).contains("update ready"));
 
     let mobile = state.compose(44, 30).expect("mobile update shell");
     let mobile_text = mobile
@@ -53,7 +53,7 @@ fn navigate_update_status_uses_released_desktop_and_mobile_placement() {
         .iter()
         .map(|cell| cell.symbol.as_str())
         .collect::<String>();
-    assert!(mobile_text.contains("update ready"));
+    assert!(!mobile_text.contains("update ready"));
 }
 
 #[test]
@@ -492,34 +492,71 @@ fn mobile_switcher_create_and_menu_rows_reuse_client_actions() {
 }
 
 #[test]
-fn mobile_menu_keeps_inert_notes_open_and_cancel_without_workspace_in_navigate() {
+fn mobile_menu_hides_stale_release_notes_and_preserves_detach() {
+    for update_available in [false, true] {
+        let config = ClientShellConfig::from_config(&Config::default());
+        let mut projected = snapshot();
+        projected.latest_release_notes_available = true;
+        projected.update_available = update_available.then(|| "0.8.3".into());
+        projected.release_notes = None;
+        let mut state = ClientShellState::new(config);
+        state.set_snapshot(Box::new(projected));
+        state.set_pane_surface(surface());
+        state.mode = ClientShellMode::Navigate;
+        let frame = state.compose(44, 20).expect("mobile switcher");
+        let text = frame
+            .cells
+            .iter()
+            .map(|cell| cell.symbol.as_str())
+            .collect::<String>();
+        assert!(!text.contains("what's new"));
+        assert!(!text.contains("update ready"));
+        assert!(text.contains("detach"));
+
+        let items = super::super::global_menu::global_menu_items(
+            state.snapshot.as_deref().expect("active snapshot"),
+        );
+        assert!(items.iter().all(|(_, action)| !matches!(
+            action,
+            super::super::global_menu::ClientGlobalMenuAction::WhatsNew
+        )));
+        let detach_index = items
+            .iter()
+            .position(|(_, action)| {
+                matches!(
+                    action,
+                    super::super::global_menu::ClientGlobalMenuAction::Binding(
+                        crate::input::KeybindAction::Detach
+                    )
+                )
+            })
+            .expect("detach action");
+        let detach = state
+            .hits
+            .mobile_targets
+            .iter()
+            .find_map(|(rect, target)| {
+                matches!(target, ClientMobileTarget::Menu(index) if *index == detach_index)
+                    .then_some(*rect)
+            })
+            .expect("detach hit");
+        let outcome =
+            state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: detach.x,
+                row: detach.y,
+                modifiers: KeyModifiers::empty(),
+            })]);
+        assert!(outcome.detach);
+        assert_eq!(state.mode, ClientShellMode::Terminal);
+        assert!(state.overlay.is_none());
+    }
+}
+
+#[test]
+fn cancel_new_workspace_without_workspace_stays_in_navigate() {
     let mut source_config = Config::default();
     source_config.ui.prompt_new_workspace_name = true;
-    let config = ClientShellConfig::from_config(&source_config);
-    let mut projected = snapshot();
-    projected.latest_release_notes_available = true;
-    projected.release_notes = None;
-    let mut state = ClientShellState::new(config);
-    state.set_snapshot(Box::new(projected));
-    state.set_pane_surface(surface());
-    state.mode = ClientShellMode::Navigate;
-    state.compose(44, 20).expect("mobile switcher");
-    let inert_notes = state
-        .hits
-        .mobile_targets
-        .iter()
-        .find_map(|(rect, target)| matches!(target, ClientMobileTarget::Menu(3)).then_some(*rect))
-        .expect("what's new row");
-    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: inert_notes.x,
-        row: inert_notes.y,
-        modifiers: KeyModifiers::empty(),
-    })]);
-    assert_eq!(state.mode, ClientShellMode::Navigate);
-    assert!(state.overlay.is_none());
-    assert!(!state.mobile_switcher_suspended);
-
     let mut empty = snapshot();
     empty.focused_workspace_id = None;
     empty.focused_tab_id = None;

@@ -102,6 +102,15 @@ impl ClientShellState {
         event: SemanticNotification,
         now: std::time::Instant,
     ) -> (Vec<ClientShellNotificationEffect>, bool) {
+        // Old servers use this shared notification kind for application updates
+        // as well as agent and configuration changes; filter only the former.
+        if event.kind == SemanticNotificationKind::UpdateInstalled
+            && event.pane_id.is_none()
+            && event.title.starts_with("Herdr v")
+            && event.title.ends_with(" available")
+        {
+            return (Vec::new(), false);
+        }
         let delay = if event.kind == SemanticNotificationKind::Custom {
             0
         } else {

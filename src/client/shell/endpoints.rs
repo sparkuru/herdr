@@ -567,6 +567,7 @@ impl ClientShellState {
         {
             return;
         }
+        super::state::suppress_upstream_update_presentation(&mut snapshot);
         let boot_changed = self.endpoints[index]
             .snapshot
             .as_deref()

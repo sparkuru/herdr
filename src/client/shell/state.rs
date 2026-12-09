@@ -5,6 +5,19 @@ pub(super) const NEW_TAB_WIDTH: u16 = 3;
 pub(super) const WORKSPACE_HEADER_ROWS: u16 = 2;
 const ENDPOINT_ERROR_TIMEOUT_SECS: u64 = 5;
 
+pub(super) fn suppress_upstream_update_presentation(snapshot: &mut ClientShellSnapshot) {
+    // Endpoint v1 keeps these fields on the wire, including for older servers.
+    // Normalize both cached and directly projected snapshots so local agent
+    // acknowledgements cannot restore an upstream update prompt.
+    if !crate::update::self_update_enabled() {
+        snapshot.product_announcement = None;
+        snapshot.update_available = None;
+        snapshot.latest_release_notes_available = false;
+        snapshot.release_notes = None;
+        snapshot.update_install_command.clear();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClientShellKeybindingSource {
     Local,
@@ -1309,6 +1322,7 @@ impl ClientShellState {
         mut snapshot: Box<ClientShellSnapshot>,
         generation: Option<u64>,
     ) {
+        suppress_upstream_update_presentation(&mut snapshot);
         snapshot
             .commands
             .retain(|command| command.action != crate::protocol::ClientShellCommandAction::Unknown);

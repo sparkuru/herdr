@@ -214,24 +214,45 @@ def validate_nuspec(archive: zipfile.ZipFile, package: dict[str, Any]) -> None:
 
 def acquire_package(package: dict[str, Any], package_path: Path) -> None:
     package_path.parent.mkdir(parents=True, exist_ok=True)
-    if not package_path.exists():
-        for attempt in range(3):
-            try:
-                with urllib.request.urlopen(
-                    package["url"], timeout=DOWNLOAD_TIMEOUT_SECONDS
-                ) as response, package_path.open("wb") as output:
-                    shutil.copyfileobj(response, output)
-                break
-            except urllib.error.HTTPError as error:
-                if error.code < 500 or attempt == 2:
-                    raise
-                error.close()
-                time.sleep(2**attempt)
+    if not os.path.lexists(package_path):
+        _download_package(package, package_path)
+    _verify_package_hash(package, package_path)
+
+
+def _verify_package_hash(package: dict[str, Any], package_path: Path) -> None:
     actual = sha256_file(package_path)
     if actual != package["sha256"]:
         raise ValueError(
             f"ConPTY package hash mismatch: expected {package['sha256']}, got {actual}"
         )
+
+
+def _download_package(package: dict[str, Any], package_path: Path) -> None:
+    for attempt in range(3):
+        descriptor, name = tempfile.mkstemp(
+            prefix=f".{package_path.name}.", suffix=".download", dir=package_path.parent
+        )
+        temporary_path = Path(name)
+        try:
+            with os.fdopen(descriptor, "wb") as output, urllib.request.urlopen(
+                package["url"], timeout=DOWNLOAD_TIMEOUT_SECONDS
+            ) as response:
+                shutil.copyfileobj(response, output)
+            _verify_package_hash(package, temporary_path)
+            try:
+                # An exclusive hard link publishes without replacing a cache
+                # file created by another process during this download.
+                os.link(temporary_path, package_path)
+            except FileExistsError:
+                pass
+            return
+        except urllib.error.HTTPError as error:
+            if error.code < 500 or attempt == 2:
+                raise
+            error.close()
+            time.sleep(2**attempt)
+        finally:
+            temporary_path.unlink()
 
 
 def marker_data(metadata: dict[str, Any], architecture: str) -> bytes:

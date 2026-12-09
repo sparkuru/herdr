@@ -15,19 +15,15 @@ Herdr 的 CLI 通过与集成和智能体相同的本地 socket API 与运行中
 herdr                         # 启动或连接默认会话
 herdr --remote workbox        # 通过 SSH 连接,使用本地按键绑定
 herdr --default-config        # 打印默认配置
-herdr update                  # 从配置的通道下载并安装
 herdr completion zsh          # 生成 zsh 补全脚本
-herdr channel show            # 打印 stable 或 preview
-herdr channel set preview     # 启用预览构建
-herdr channel set stable      # 把直接安装切回稳定版
 herdr --version               # 打印版本
 ```
 
-可选的启动和更新设置：
+可选的启动设置：
 
 - 需要命名会话而非默认会话时，添加 `--session <name>`。
 - 远程连接要使用服务器按键绑定而非本地绑定时，添加 `--remote-keybindings server`。
-- 实验性实时交接需要在 `herdr --remote` 或 `herdr update` 中明确添加 `--handoff`，不是正常设置或连接流程；参见[更新](/zh-cn/docs/install/)。
+- 实验性实时交接需要在 `herdr --remote` 中明确添加 `--handoff`，不是正常设置或连接流程；参见[会话状态与恢复](/zh-cn/docs/session-state/)。
 
 状态命令:
 

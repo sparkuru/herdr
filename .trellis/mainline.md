@@ -7,6 +7,10 @@
 - owner decision: the user requested Trellis Plus initialization and a durable FORK DIY upstream policy on 2026-12-07
 - parent task: none; initialization evidence is in `.trellis/tasks/archive/2026-12/00-bootstrap-guidelines/`
 
+## Current user-requested task
+
+- `.trellis/tasks/12-08-fork-release-no-self-update/`: prepare upstream-versioned fork releases and disable application self-update; task artifacts track scope, implementation and verification.
+
 ## Requirements and sources
 
 - `AGENTS.md`, FORK DIY: the fork layout, upstream integration and project policy discovery rules.

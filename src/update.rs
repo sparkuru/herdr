@@ -2180,7 +2180,17 @@ fn preserve_preview_channel_for_install(
 }
 
 /// Manual self-update command (`herdr update`).
+pub(crate) const SELF_UPDATE_DISABLED_MESSAGE: &str =
+    "Herdr self-update is disabled in this fork; build it locally or download a release from the fork repository";
+
+pub(crate) fn self_update_enabled() -> bool {
+    false
+}
+
 pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
+    if !self_update_enabled() {
+        return Err(SELF_UPDATE_DISABLED_MESSAGE.into());
+    }
     let channel = UpdateChannel::configured();
 
     if is_homebrew_managed_install() {
@@ -2425,6 +2435,9 @@ fn print_outdated_integration_notice_with_updated_binary(updated_exe: &Path) {
 /// Background update check: only surface availability and release notes.
 /// Runs in a background thread at startup.
 pub fn auto_update(events: tokio::sync::mpsc::Sender<crate::events::AppEvent>) {
+    if !self_update_enabled() {
+        return;
+    }
     crate::logging::update_check_started();
     if let Ok(version) = env::var(FAKE_UPDATE_VERSION_ENV) {
         let version = version.trim();
@@ -2801,6 +2814,15 @@ mod tests {
     };
     use std::sync::{Mutex, OnceLock};
     use std::thread;
+
+    #[test]
+    fn fork_self_update_entry_points_are_disabled() {
+        let error = self_update(SelfUpdateOptions::default()).unwrap_err();
+        assert_eq!(error, SELF_UPDATE_DISABLED_MESSAGE);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        auto_update(tx);
+        assert!(rx.try_recv().is_err());
+    }
 
     fn saved_machine(
         label: &str,

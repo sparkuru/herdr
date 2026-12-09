@@ -32,8 +32,11 @@ if ($localPackageValueCount -notin @(0, 4)) {
     throw "Local package mode requires path, format, identity, and SHA-256."
 }
 $useLocalPackage = $localPackageValueCount -eq 4
-if ($useLocalPackage -and $LocalPackageFormat -notin @("zip", "exe")) {
-    throw "Local Herdr package has unsupported format '$LocalPackageFormat'."
+if (-not $useLocalPackage) {
+    throw "This fork does not install upstream Herdr binaries. Build in Git Bash with ./hako release or download a fork release from https://github.com/sparkuru/herdr/releases."
+}
+if ($LocalPackageFormat -ne "zip") {
+    throw "Local Herdr package must be a complete Windows ZIP including ConPTY."
 }
 
 function Write-Step {
@@ -195,107 +198,6 @@ public static extern System.IntPtr SendMessageTimeout(
     ) | Out-Null
 }
 
-function Get-ManifestAsset {
-    param(
-        [object]$Manifest,
-        [string]$Target
-    )
-
-    $property = $Manifest.assets.PSObject.Properties[$Target]
-    if ($null -eq $property) {
-        throw "Release manifest does not include a binary for $Target."
-    }
-
-    $sha256 = $null
-    $shaMapProperty = $Manifest.PSObject.Properties["sha256"]
-    if ($null -ne $shaMapProperty -and $null -ne $shaMapProperty.Value) {
-        $targetShaProperty = $shaMapProperty.Value.PSObject.Properties[$Target]
-        if ($null -ne $targetShaProperty -and -not [string]::IsNullOrWhiteSpace([string]$targetShaProperty.Value)) {
-            $sha256 = [string]$targetShaProperty.Value
-        }
-    }
-
-    $asset = $property.Value
-    if ($asset -is [string]) {
-        $url = [string]$asset
-        return [PSCustomObject]@{
-            Url = $url
-            Sha256 = $sha256
-            Format = if ($url.EndsWith(".zip", [System.StringComparison]::OrdinalIgnoreCase)) { "zip" } else { "exe" }
-        }
-    }
-
-    $urlProperty = $asset.PSObject.Properties["url"]
-    if ($null -eq $urlProperty -or [string]::IsNullOrWhiteSpace([string]$urlProperty.Value)) {
-        throw "Release manifest asset $Target is missing a URL."
-    }
-
-    $url = [string]$urlProperty.Value
-    $formatProperty = $asset.PSObject.Properties["format"]
-    $format = if ($null -eq $formatProperty -or [string]::IsNullOrWhiteSpace([string]$formatProperty.Value)) {
-        if ($url.EndsWith(".zip", [System.StringComparison]::OrdinalIgnoreCase)) { "zip" } else { "exe" }
-    } else {
-        [string]$formatProperty.Value
-    }
-    if ($format -notin @("zip", "exe")) {
-        throw "Release manifest asset $Target has unsupported format '$format'."
-    }
-    $shaProperty = $asset.PSObject.Properties["sha256"]
-    if ($null -ne $shaProperty -and -not [string]::IsNullOrWhiteSpace([string]$shaProperty.Value)) {
-        $sha256 = [string]$shaProperty.Value
-    }
-
-    return [PSCustomObject]@{
-        Url = $url
-        Sha256 = $sha256
-        Format = $format
-    }
-}
-
-function Invoke-CurlDownload {
-    param(
-        [string]$Uri,
-        [string]$Destination
-    )
-
-    $parsedUri = $null
-    if (-not [System.Uri]::TryCreate($Uri, [System.UriKind]::Absolute, [ref]$parsedUri) -or
-        $parsedUri.Scheme -notin @("http", "https")) {
-        throw "Herdr download URL must use HTTP or HTTPS: $Uri"
-    }
-
-    $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($null -eq $curl) {
-        throw "Herdr installation requires curl.exe, which is included with supported Windows versions."
-    }
-
-    $arguments = @(
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--connect-timeout", "30",
-        "--speed-limit", "1024",
-        "--speed-time", "30"
-    )
-    if ($parsedUri.Scheme -eq "https") {
-        $arguments += @("--proto", "=https", "--tlsv1.2")
-    }
-    $arguments += @("--output", $Destination, "--", $Uri)
-
-    $curlOutput = & $curl.Source @arguments 2>&1
-    $curlExitCode = $LASTEXITCODE
-    if ($curlExitCode -ne 0) {
-        $detail = ($curlOutput | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
-        $message = "Failed to download $Uri (curl exit code $curlExitCode)."
-        if (-not [string]::IsNullOrWhiteSpace($detail)) {
-            $message += " $detail"
-        }
-        throw $message
-    }
-}
-
 function ConvertTo-ManifestObject {
     param([object]$Manifest)
 
@@ -310,18 +212,6 @@ function ConvertTo-ManifestObject {
     }
 
     return $json | ConvertFrom-Json
-}
-
-function Get-RemoteManifest {
-    param([string]$Uri)
-
-    $manifestPath = Join-Path ([System.IO.Path]::GetTempPath()) ("herdr-manifest-" + [System.Guid]::NewGuid().ToString("N") + ".json")
-    try {
-        Invoke-CurlDownload -Uri $Uri -Destination $manifestPath
-        return ConvertTo-ManifestObject -Manifest ([System.IO.File]::ReadAllText($manifestPath))
-    } finally {
-        Remove-Item -LiteralPath $manifestPath -Force -ErrorAction SilentlyContinue
-    }
 }
 
 function Test-FileDigest {
@@ -345,7 +235,7 @@ function Test-FileDigest {
         $sha256.Dispose()
     }
     if ($actual -ne $ExpectedDigest.ToLowerInvariant()) {
-        throw "Downloaded Herdr checksum did not match. Expected $ExpectedDigest but got $actual."
+        throw "Herdr checksum did not match. Expected $ExpectedDigest but got $actual."
     }
 }
 
@@ -367,6 +257,24 @@ function Test-RegularDirectory {
     }
     $item = Get-Item -LiteralPath $Path -Force
     return -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+}
+
+function Test-InstalledPackageDigest {
+    param(
+        [string]$ReleaseDir,
+        [string]$ExpectedDigest
+    )
+
+    $markerPath = Join-Path $ReleaseDir ".herdr-package-sha256"
+    if (-not (Test-RegularFile -Path $markerPath)) {
+        return $false
+    }
+    try {
+        $installedDigest = [System.IO.File]::ReadAllText($markerPath, [System.Text.Encoding]::ASCII)
+        return $installedDigest -ceq $ExpectedDigest.ToLowerInvariant()
+    } catch {
+        return $false
+    }
 }
 
 function Test-HerdrReleaseComplete {
@@ -666,25 +574,6 @@ function Remove-OldReleases {
     }
 }
 
-function Resolve-HerdrVersion {
-    param(
-        [object]$Manifest,
-        [string]$SelectedChannel
-    )
-
-    if ($SelectedChannel -eq "preview") {
-        if ([string]::IsNullOrWhiteSpace([string]$Manifest.base_version) -or [string]::IsNullOrWhiteSpace([string]$Manifest.build_id)) {
-            throw "Preview manifest is missing base_version or build_id."
-        }
-        return "$($Manifest.base_version)-preview.$($Manifest.build_id)"
-    }
-
-    if ([string]::IsNullOrWhiteSpace([string]$Manifest.version)) {
-        throw "Stable manifest is missing version."
-    }
-    return [string]$Manifest.version
-}
-
 if ($env:OS -ne "Windows_NT") {
     Write-Error "install.ps1 supports Windows only. Use install.sh on Linux or macOS."
     exit 1
@@ -698,11 +587,9 @@ if (-not [Environment]::Is64BitOperatingSystem) {
 $architecture = [System.Runtime.InteropServices.RuntimeInformation,mscorlib]::OSArchitecture.ToString()
 switch ($architecture) {
     "X64" {
-        $target = "windows-x86_64"
         $targetTriple = "x86_64-pc-windows-msvc"
     }
     "Arm64" {
-        $target = "windows-x86_64"
         $targetTriple = "x86_64-pc-windows-msvc"
         Write-Step "Windows ARM64 detected; installing the x86_64 build under Windows emulation."
     }
@@ -711,6 +598,8 @@ switch ($architecture) {
         exit 1
     }
 }
+
+Test-FileDigest -Path $LocalPackagePath -ExpectedDigest $LocalPackageSha256
 
 $herdrHome = if ([string]::IsNullOrWhiteSpace($env:HERDR_HOME)) {
     Join-Path $env:USERPROFILE ".herdr"
@@ -740,10 +629,10 @@ try {
 }
 
 $commandHerdr = Get-HerdrCommandSource
-$channelHerdr = $commandHerdr
-if ([string]::IsNullOrWhiteSpace($channelHerdr)) { $channelHerdr = Get-HerdrMigrationFallback -CurrentDir $currentDir }
+$detectedHerdr = $commandHerdr
+if ([string]::IsNullOrWhiteSpace($detectedHerdr)) { $detectedHerdr = Get-HerdrMigrationFallback -CurrentDir $currentDir }
 $existingHerdrKind = Get-HerdrExecutableKind `
-    -Path $channelHerdr `
+    -Path $detectedHerdr `
     -ReleasesDir $releasesDir `
     -CurrentDir $currentDir `
     -VisibleBinDir $visibleBinDir
@@ -752,160 +641,90 @@ if (-not [string]::IsNullOrWhiteSpace($commandHerdr) -and $null -eq $existingHer
     Write-WarningStep "PATH order decides which Herdr runs. This installer will put the active versioned release first for future and current PowerShell sessions."
 }
 
-if ($useLocalPackage) {
-    $versionIdentity = $LocalPackageIdentity
-    $asset = [PSCustomObject]@{
-        Sha256 = $LocalPackageSha256
-        Format = $LocalPackageFormat
-    }
-} else {
-    if (-not $channelWasExplicit) {
-        if (-not [string]::IsNullOrWhiteSpace($channelHerdr) -and $null -eq $existingHerdrKind) {
-            throw "Refusing to run unrecognized Herdr command at $channelHerdr to detect its update channel. Rerun with -Channel stable or -Channel preview."
-        }
-        if (-not [string]::IsNullOrWhiteSpace($channelHerdr)) {
-            $detectedChannel = [string](& $channelHerdr channel show 2>$null | Select-Object -Last 1)
-            $detectedChannel = $detectedChannel.Trim()
-            if ($LASTEXITCODE -ne 0 -or $detectedChannel -notin @("stable", "preview")) {
-                throw "Could not determine the existing Herdr update channel. Rerun with -Channel stable or -Channel preview."
-            }
-            $Channel = $detectedChannel
-            Write-Step "Preserving existing Herdr $Channel channel"
-        } elseif (-not [string]::IsNullOrWhiteSpace($ManifestUrl) -and $ManifestUrl -match "/preview\.json$") {
-            $Channel = "preview"
-        } else {
-            $Channel = "stable"
-        }
-    }
-
-    if ([string]::IsNullOrWhiteSpace($ManifestUrl)) {
-        $ManifestUrl = if ($Channel -eq "preview") {
-            "https://herdr.dev/preview.json"
-        } else {
-            "https://herdr.dev/latest.json"
-        }
-    }
-
-    Write-Step "Fetching Herdr $Channel manifest"
-    $manifest = Get-RemoteManifest -Uri $ManifestUrl
-    $manifestChannelProperty = $manifest.PSObject.Properties["channel"]
-    if (-not $channelWasExplicit -and $null -ne $manifestChannelProperty -and [string]$manifestChannelProperty.Value -eq "preview") {
-        $Channel = "preview"
-    }
-    $assetsProperty = $manifest.PSObject.Properties["assets"]
-    $assetProperty = if ($null -eq $assetsProperty) {
-        $null
-    } else {
-        $assetsProperty.Value.PSObject.Properties[$target]
-    }
-    if ($null -eq $assetProperty -and
-        -not $channelWasExplicit -and
-        $Channel -eq "stable" -and
-        $ManifestUrl -match "/latest\.json$") {
-        Write-WarningStep "The stable manifest does not include Windows yet; using preview during the stable-channel rollout."
-        $Channel = "preview"
-        $ManifestUrl = $ManifestUrl.Substring(0, $ManifestUrl.Length - "latest.json".Length) + "preview.json"
-        Write-Step "Fetching Herdr preview manifest"
-        $manifest = Get-RemoteManifest -Uri $ManifestUrl
-    }
-    $asset = Get-ManifestAsset -Manifest $manifest -Target $target
-    if (-not [string]::IsNullOrWhiteSpace($ExpectedBuildId) -and [string]$manifest.build_id -ne $ExpectedBuildId) {
-        throw "Preview manifest changed while updating. Expected build $ExpectedBuildId but found $($manifest.build_id). Run herdr update again."
-    }
-    $versionIdentity = Resolve-HerdrVersion -Manifest $manifest -SelectedChannel $Channel
-}
+$versionIdentity = $LocalPackageIdentity
 $safeVersionIdentity = $versionIdentity -replace '[^0-9A-Za-z._-]', '-'
 $releaseName = "$safeVersionIdentity-$targetTriple"
 $releaseDir = Join-Path $releasesDir $releaseName
 
 Write-Step "Installing Herdr $versionIdentity for $targetTriple"
-$tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("herdr-install-" + [System.Guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+$userPathChanged = Invoke-WithInstallLock -LockPath $lockPath -Script {
+    Remove-StaleInstallArtifacts -ReleasesDir $releasesDir
 
-$userPathChanged = $false
-try {
-    $userPathChanged = Invoke-WithInstallLock -LockPath $lockPath -Script {
-        Remove-StaleInstallArtifacts -ReleasesDir $releasesDir
-
-        if (-not (Test-HerdrReleaseComplete -ReleaseDir $releaseDir -Format $asset.Format)) {
-            $downloadPath = if ($useLocalPackage) {
-                $LocalPackagePath
-            } else {
-                Join-Path $tempDir "herdr-download.$($asset.Format)"
-            }
-            $stagingDir = Join-Path $releasesDir ".staging.$releaseName.$PID"
-            if (-not $useLocalPackage) {
-                Write-Step "Downloading Herdr"
-                Invoke-CurlDownload -Uri $asset.Url -Destination $downloadPath
-            }
-            Test-FileDigest -Path $downloadPath -ExpectedDigest $asset.Sha256
-
-            if ($asset.Format -eq "zip") {
-                Expand-Archive -LiteralPath $downloadPath -DestinationPath $stagingDir
-            } else {
-                New-Item -ItemType Directory -Force -Path $stagingDir | Out-Null
-                Copy-Item -LiteralPath $downloadPath -Destination (Join-Path $stagingDir "herdr.exe")
-            }
-            if (-not (Test-HerdrReleaseComplete -ReleaseDir $stagingDir -Format $asset.Format)) {
-                throw "Downloaded Herdr package is incomplete or failed ConPTY verification."
-            }
-            $stagedHerdr = Join-Path $stagingDir "herdr.exe"
-            & $stagedHerdr --version *> $null
-            if ($LASTEXITCODE -ne 0) {
-                throw "Downloaded Herdr command failed verification: $stagedHerdr --version"
-            }
-            $backupDir = $null
-            if (Test-Path -LiteralPath $releaseDir) {
-                $backupDir = Join-Path $releasesDir ".backup.$releaseName.$([System.Guid]::NewGuid().ToString('N'))"
-                [System.IO.Directory]::Move($releaseDir, $backupDir)
-            }
-            try {
-                Move-DirectoryWithRetry -Source $stagingDir -Destination $releaseDir
-            } catch {
-                if ($null -ne $backupDir -and -not (Test-Path -LiteralPath $releaseDir)) {
-                    [System.IO.Directory]::Move($backupDir, $releaseDir)
-                }
-                Write-WarningStep "Windows could not activate the downloaded release. Another process may have a package file open, such as antivirus or indexing. No incomplete release was activated. Run herdr update again."
-                throw
-            }
+    if (-not (Test-HerdrReleaseComplete -ReleaseDir $releaseDir -Format $LocalPackageFormat) -or
+        -not (Test-InstalledPackageDigest -ReleaseDir $releaseDir -ExpectedDigest $LocalPackageSha256)) {
+        $stagingDir = Join-Path $releasesDir ".staging.$releaseName.$PID"
+        $packageTempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("herdr-package-" + [System.Guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $packageTempDir | Out-Null
+        try {
+            $verifiedPackagePath = Join-Path $packageTempDir "package.zip"
+            Copy-Item -LiteralPath $LocalPackagePath -Destination $verifiedPackagePath
+            Test-FileDigest -Path $verifiedPackagePath -ExpectedDigest $LocalPackageSha256
+            Expand-Archive -LiteralPath $verifiedPackagePath -DestinationPath $stagingDir
+        } finally {
+            Remove-Item -LiteralPath $packageTempDir -Recurse -Force -ErrorAction SilentlyContinue
         }
-
-        $releaseHerdr = Join-Path $releaseDir "herdr.exe"
-        & $releaseHerdr --version *> $null
+        $digestMarkerPath = Join-Path $stagingDir ".herdr-package-sha256"
+        if (Test-Path -LiteralPath $digestMarkerPath) {
+            throw "Local Herdr package contains the reserved installer digest marker."
+        }
+        if (-not (Test-HerdrReleaseComplete -ReleaseDir $stagingDir -Format $LocalPackageFormat)) {
+            throw "Local Herdr package is incomplete or failed ConPTY verification."
+        }
+        $stagedHerdr = Join-Path $stagingDir "herdr.exe"
+        & $stagedHerdr --version *> $null
         if ($LASTEXITCODE -ne 0) {
-            throw "Installed Herdr command failed verification: $releaseHerdr --version"
+            throw "Local Herdr command failed verification: $stagedHerdr --version"
         }
-        Get-ChildItem -LiteralPath $releasesDir -Force -Directory -Filter ".backup.$releaseName.*" -ErrorAction SilentlyContinue |
-            ForEach-Object { Remove-DirectoryWithRetry -Path $_.FullName }
-
-        Set-ManagedJunction -LinkPath $currentDir -TargetPath $releaseDir -ManagedTargetPrefix $releasesDir
-        Set-ManagedJunction -LinkPath $visibleBinDir -TargetPath $releaseDir -ManagedTargetPrefix $standaloneRoot -AllowLegacyHerdrBinMigration $allowLegacyVisibleBinMigration
-
-        $ownedPathEntries = @($visibleBinDir, $currentDir)
-        $userEnvironmentKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
-        if ($null -eq $userEnvironmentKey) {
-            throw "Unable to open the current user's environment registry key."
+        [System.IO.File]::WriteAllText($digestMarkerPath, $LocalPackageSha256.ToLowerInvariant(), [System.Text.Encoding]::ASCII)
+        $backupDir = $null
+        if (Test-Path -LiteralPath $releaseDir) {
+            $backupDir = Join-Path $releasesDir ".backup.$releaseName.$([System.Guid]::NewGuid().ToString('N'))"
+            [System.IO.Directory]::Move($releaseDir, $backupDir)
         }
         try {
-            $pathChanged = Update-PathRegistryEntry `
-                -EnvironmentKey $userEnvironmentKey `
-                -Entry $releaseDir `
-                -OwnedEntriesToRemove $ownedPathEntries `
-                -OwnedEntryParentToRemove $releasesDir
-        } finally {
-            $userEnvironmentKey.Dispose()
+            Move-DirectoryWithRetry -Source $stagingDir -Destination $releaseDir
+        } catch {
+            if ($null -ne $backupDir -and -not (Test-Path -LiteralPath $releaseDir)) {
+                [System.IO.Directory]::Move($backupDir, $releaseDir)
+            }
+            Write-WarningStep "Windows could not activate the local release. Another process may have a package file open, such as antivirus or indexing. No incomplete release was activated. Retry the installation."
+            throw
         }
+    }
 
-        $env:Path = Prepend-PathEntry `
-            -PathValue $env:Path `
+    $releaseHerdr = Join-Path $releaseDir "herdr.exe"
+    & $releaseHerdr --version *> $null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Installed Herdr command failed verification: $releaseHerdr --version"
+    }
+    Get-ChildItem -LiteralPath $releasesDir -Force -Directory -Filter ".backup.$releaseName.*" -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-DirectoryWithRetry -Path $_.FullName }
+
+    Set-ManagedJunction -LinkPath $currentDir -TargetPath $releaseDir -ManagedTargetPrefix $releasesDir
+    Set-ManagedJunction -LinkPath $visibleBinDir -TargetPath $releaseDir -ManagedTargetPrefix $standaloneRoot -AllowLegacyHerdrBinMigration $allowLegacyVisibleBinMigration
+
+    $ownedPathEntries = @($visibleBinDir, $currentDir)
+    $userEnvironmentKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+    if ($null -eq $userEnvironmentKey) {
+        throw "Unable to open the current user's environment registry key."
+    }
+    try {
+        $pathChanged = Update-PathRegistryEntry `
+            -EnvironmentKey $userEnvironmentKey `
             -Entry $releaseDir `
             -OwnedEntriesToRemove $ownedPathEntries `
             -OwnedEntryParentToRemove $releasesDir
-        Remove-OldReleases -ReleasesDir $releasesDir -CurrentReleaseDir $releaseDir -Keep $Retain
-        return $pathChanged
+    } finally {
+        $userEnvironmentKey.Dispose()
     }
-} finally {
-    Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+
+    $env:Path = Prepend-PathEntry `
+        -PathValue $env:Path `
+        -Entry $releaseDir `
+        -OwnedEntriesToRemove $ownedPathEntries `
+        -OwnedEntryParentToRemove $releasesDir
+    Remove-OldReleases -ReleasesDir $releasesDir -CurrentReleaseDir $releaseDir -Keep $Retain
+    return $pathChanged
 }
 
 if ($userPathChanged) {

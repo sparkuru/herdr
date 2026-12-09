@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "Shared fork policy and task context"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "Release and application development principles"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "Toolchains and validation requirements"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Rust, TUI, runtime and compatibility boundaries"}
+{"file": ".trellis/spec/guides/index.md", "reason": "Shared design guidance"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "CLI, client, server and release boundaries"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "Fork release identity, disabled updater, and remote bootstrap contracts"}

@@ -7,23 +7,9 @@ Windows 原生支持已正式发布。
 
 Windows 上的 Herdr 使用 ConPTY 和 Windows 的进程/运行时行为,而不是 Herdr 最初围绕构建的 Unix PTY 模型。大多数核心工作流已受支持,但部分能力与 Linux/macOS 不同或取决于平台。随着这些剩余差距逐步缩小,Windows 可能会收到更多平台专用修复。
 
-使用 PowerShell 在 Windows 上原生安装 Herdr:
+从[分叉 releases](https://github.com/sparkuru/herdr/releases) 下载 Windows x86_64 软件包，或按照[发布指南](https://github.com/sparkuru/herdr/blob/master/docs/fork-release.md)构建。验证校验和，并将 `herdr.exe` 与解压得到的 `conpty/` 目录放在一起。将解压目录加入 PATH，或从该目录运行可执行文件。
 
-```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://herdr.dev/install.ps1 | iex"
-```
-
-如果端点安全软件阻止该无文件 PowerShell 命令，请打开命令提示符并运行：
-
-```cmd
-curl.exe -fsSLo install.cmd https://herdr.dev/install.cmd && install.cmd && del install.cmd
-```
-
-Windows 构建同时通过稳定版和预览版更新通道提供。新安装默认使用稳定版,常规使用也建议选择稳定版。现有预览安装会继续留在预览通道,直到你运行 `herdr channel set stable`。如果旧预览构建拒绝该命令,请先在预览通道运行一次 `herdr update`,再重试。预览版会提供来自 `master` 的更新、测试较少的修复,也可能出现回归;只有在接受这一取舍时,才应通过 `herdr channel set preview` 主动启用。
-
-安装器将发布版本保存在 `%USERPROFILE%\.herdr\packages\standalone\releases` 下,把当前带版本号的发布目录加入 PATH,将 `%LOCALAPPDATA%\Programs\Herdr\bin` 保留为稳定的兼容别名,并保留少量旧版本,以免运行中的进程阻塞更新。
-
-对于内部测试,`HERDR_MANIFEST_URL` 可以让安装器指向自定义清单,而不是 Herdr 的稳定或预览清单。使用自定义预览清单时还应设置 `HERDR_CHANNEL=preview`。
+这个分叉不会自动安装应用更新。更新时请构建或下载新的分叉软件包，解压到新目录并更新 PATH。旧进程仍在使用原文件时，请保留旧目录。
 
 ## Windows 支持
 
@@ -32,7 +18,7 @@ Windows 构建同时通过稳定版和预览版更新通道提供。新安装默
 | 本地持久会话 | 已支持 |
 | 通过 ConPTY 的原生窗格 | 已支持 |
 | Windows Terminal / PowerShell 应用连接 | 已支持 |
-| 连接 Linux/macOS/Windows 主机的 `herdr --remote` 和已保存 SSH 机器 | 已支持；交互式连接和机器设置可在确认后安装或更新 Windows 软件包，后台重连只查找已安装的软件包 |
+| 连接 Linux/macOS/Windows 主机的 `herdr --remote` 和已保存 SSH 机器 | 已支持；交互式设置可在确认后安装明确指定的 Windows 分叉软件包，后台重连只查找已安装的软件包 |
 | 远程剪贴板图像和图像文件拖放 | 已支持 |
 | `cmd.exe` 窗格 | 已支持 |
 | 原生键盘和鼠标输入 | 已支持 |
@@ -145,9 +131,9 @@ Herdr 的窗格文本复制在 Windows 上可用。在窗格内拖选文本即�
 herdr --remote workbox
 ```
 
-目标主机可以运行 Linux、macOS 或 Windows。Windows 主机会复用 `PATH` 或当前有效的托管版本中的兼容软件包。交互式连接和保存机器设置会在安装或更新完整软件包前询问；后台重连只查找已安装的软件包，不会提示安装或更新。Herdr 使用已安装的 Windows OpenSSH 客户端和你的 SSH 配置。Windows OpenSSH 不使用 Herdr 的 Unix control socket 连接复用,因此建议通过 Windows `ssh-agent` 使用密钥认证,避免远程设置期间重复提示。
+目标主机可以运行 Linux、macOS 或 Windows。Windows 主机会复用 `PATH` 或当前有效的托管版本中的兼容软件包。交互式连接和保存机器设置会在安装完整软件包前询问；如果尚未安装，请通过 `HERDR_REMOTE_BINARY` 指定分叉的 Windows ZIP。后台重连只查找已安装的软件包，不会提示安装或更新。Herdr 使用已安装的 Windows OpenSSH 客户端和你的 SSH 配置。Windows OpenSSH 不使用 Herdr 的 Unix control socket 连接复用,因此建议通过 Windows `ssh-agent` 使用密钥认证,避免远程设置期间重复提示。
 
-Windows 更新通过 Windows 安装器进行,并更新当前带版本号的发布路径。新终端和重新连接的 SSH 会话会获得该路径;在其中启动 Herdr 即可使用更新后的客户端。兼容的运行中服务器会让窗格继续运行。只有需要新版本的服务器端改动时,才稍后重启服务器。实时交接仅限 Unix。
+更新分叉时请将新的 Windows 软件包安装到独立目录，并更新 PATH。兼容的运行中服务器会保留其窗格；只有需要服务端改动时才需要重启服务器，停止服务器也会停止窗格。实时交接仅支持 Unix。
 
 ## 报告 Windows 问题
 

@@ -9,13 +9,10 @@ $ErrorActionPreference = "Stop"
 $installerPath = (Resolve-Path -LiteralPath "$PSScriptRoot\..\distribution\install.ps1").Path
 $bootstrapPath = (Resolve-Path -LiteralPath "$PSScriptRoot\..\distribution\install.cmd").Path
 $bootstrapContent = Get-Content -LiteralPath $bootstrapPath -Raw
-foreach ($forbiddenCommand in @("Invoke-RestMethod", "Invoke-WebRequest", "Invoke-Expression", "iex")) {
-    if ($bootstrapContent -match "(?i)\b$forbiddenCommand\b") {
+foreach ($forbiddenCommand in @("curl.exe", "Invoke-RestMethod", "Invoke-WebRequest", "Invoke-Expression", "iex")) {
+    if ($bootstrapContent -match "(?i)\b$([regex]::Escape($forbiddenCommand))\b") {
         throw "CMD bootstrap uses forbidden PowerShell network execution: $forbiddenCommand"
     }
-}
-if ($bootstrapContent -notmatch "(?i)\bcurl\.exe\b") {
-    throw "CMD bootstrap does not download through curl.exe"
 }
 $parseErrors = $null
 $tokens = $null
@@ -34,7 +31,7 @@ $forbiddenPowerShellCommands = @(
     ) |
         ForEach-Object { $_.GetCommandName() } |
         Where-Object {
-            $_ -in @("Invoke-RestMethod", "Invoke-WebRequest", "Invoke-Expression", "irm", "iwr", "iex")
+            $_ -in @("curl.exe", "Invoke-RestMethod", "Invoke-WebRequest", "Invoke-Expression", "irm", "iwr", "iex")
         }
 )
 if ($forbiddenPowerShellCommands.Count -ne 0) {
@@ -107,55 +104,18 @@ try {
 
 $archive = (Resolve-Path -LiteralPath $ArchivePath).Path
 $root = Join-Path $env:RUNNER_TEMP ("herdr-installer-test-" + [Guid]::NewGuid().ToString("N"))
-$webRoot = Join-Path $root "web"
 $herdrHome = Join-Path $root "home"
 $installDir = Join-Path $root "bin"
-New-Item -ItemType Directory -Force -Path $webRoot | Out-Null
-Copy-Item -LiteralPath $archive -Destination (Join-Path $webRoot "herdr-windows-x86_64.zip")
-Copy-Item -LiteralPath $installerPath -Destination (Join-Path $webRoot "install.ps1")
+New-Item -ItemType Directory -Force -Path $root | Out-Null
 $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
 
 $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
 $listener.Start()
 $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
-$listener.Stop()
-$previewManifest = @{
-    channel = "preview"
-    base_version = "0.0.0"
-    build_id = "installer-test"
-    assets = @{
-        "windows-x86_64" = @{
-            url = "http://127.0.0.1:$port/herdr-windows-x86_64.zip"
-            sha256 = $hash
-            format = "zip"
-        }
-    }
-} | ConvertTo-Json -Depth 5
-$legacyStableManifest = @{
-    version = "0.0.0"
-    assets = @{}
-} | ConvertTo-Json -Depth 5
-$stableManifest = @{
-    version = "0.0.1"
-    assets = @{
-        "windows-x86_64" = "http://127.0.0.1:$port/herdr-windows-x86_64.zip"
-    }
-    sha256 = @{
-        "windows-x86_64" = $hash
-    }
-} | ConvertTo-Json -Depth 5
-$previewManifestPath = Join-Path $webRoot "preview.json"
-$stableManifestPath = Join-Path $webRoot "latest.json"
-$customPreviewManifestPath = Join-Path $webRoot "candidate.json"
-$customPreviewManifest = $previewManifest | ConvertFrom-Json
-$customPreviewManifest.PSObject.Properties.Remove("channel")
-$previewManifest | Out-File -LiteralPath $previewManifestPath -Encoding utf8
-$legacyStableManifest | Out-File -LiteralPath $stableManifestPath -Encoding utf8
-$customPreviewManifest | ConvertTo-Json -Depth 5 | Out-File -LiteralPath $customPreviewManifestPath -Encoding utf8
-
-$server = $null
+$manifestUrl = "http://127.0.0.1:$port/latest.json"
 $oldHerdrHome = $env:HERDR_HOME
 $oldInstallerUrl = $env:HERDR_INSTALLER_URL
+$oldChannel = $env:HERDR_CHANNEL
 $oldProcessPath = $env:Path
 $registryOptions = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
 $realUserEnvironmentKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
@@ -175,98 +135,91 @@ $realUserPathKind = if ($realUserPathExisted) {
 }
 $realUserEnvironmentKey.Dispose()
 try {
-    $server = Start-Process python -ArgumentList @("-m", "http.server", "$port", "--bind", "127.0.0.1", "--directory", $webRoot) -PassThru -WindowStyle Hidden
-    $env:HERDR_HOME = Join-Path $root "unused\..\home"
-    $previewManifestUrl = "http://127.0.0.1:$port/preview.json"
-    $stableManifestUrl = "http://127.0.0.1:$port/latest.json"
-    for ($attempt = 0; $attempt -lt 20; $attempt++) {
-        try {
-            Invoke-WebRequest -Uri $stableManifestUrl -UseBasicParsing | Out-Null
-            break
-        } catch {
-            if ($attempt -eq 19) { throw }
-            Start-Sleep -Milliseconds 100
+    $blockedHome = Join-Path $root "blocked-home"
+    $blockedBin = Join-Path $root "blocked-bin"
+    New-Item -ItemType Directory -Force -Path $blockedBin | Out-Null
+    $existingHerdr = Join-Path $blockedBin "herdr.exe"
+    [System.IO.File]::WriteAllBytes($existingHerdr, [byte[]](1, 2, 3))
+    $env:HERDR_HOME = $blockedHome
+    $env:HERDR_INSTALLER_URL = $manifestUrl
+    $env:HERDR_CHANNEL = "stable"
+
+    $blocked = $false
+    try {
+        & $installerPath -Channel stable -ManifestUrl $manifestUrl -InstallDir $blockedBin
+    } catch {
+        if ($_.Exception.Message -notlike "This fork does not install upstream Herdr binaries.*") {
+            throw
         }
+        $blocked = $true
+    }
+    if (-not $blocked) { throw "PowerShell installer accepted an upstream download" }
+    & $bootstrapPath -ManifestUrl $manifestUrl -InstallDir $blockedBin
+    if ($LASTEXITCODE -eq 0) { throw "CMD installer accepted an upstream download" }
+    if ($listener.Pending()) { throw "installer attempted to download a manifest or bootstrap" }
+    if (Test-Path -LiteralPath $blockedHome) { throw "blocked installer created an installation home" }
+    if (([System.IO.File]::ReadAllBytes($existingHerdr) -join ',') -cne '1,2,3') {
+        throw "blocked installer modified an existing executable"
+    }
+    $realUserEnvironmentKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment")
+    try {
+        $blockedPath = $realUserEnvironmentKey.GetValue("Path", $null, $registryOptions)
+        if ($blockedPath -cne $realUserPath -or $env:Path -cne $oldProcessPath) {
+            throw "blocked installer modified PATH"
+        }
+    } finally {
+        $realUserEnvironmentKey.Dispose()
     }
 
-    $freshStableHome = Join-Path $root "fresh-stable-home"
-    $freshStableBin = Join-Path $root "fresh-stable-bin"
-    $stableManifest | Out-File -LiteralPath $stableManifestPath -Encoding utf8
-    $env:HERDR_HOME = $freshStableHome
-    $env:HERDR_INSTALLER_URL = "http://127.0.0.1:$port/install.ps1"
+    $env:HERDR_HOME = $herdrHome
     $env:Path = $oldProcessPath
-    & $bootstrapPath `
-        -ManifestUrl $stableManifestUrl `
-        -InstallDir $freshStableBin
-    if ($LASTEXITCODE -ne 0) {
-        throw "CMD bootstrap failed with exit code $LASTEXITCODE"
-    }
-    $env:HERDR_INSTALLER_URL = $oldInstallerUrl
-    $freshStableRelease = Get-ChildItem -LiteralPath (Join-Path $freshStableHome "packages\standalone\releases") -Directory |
-        Where-Object { $_.Name.StartsWith("0.0.1-") } |
-        Select-Object -First 1
-    if ($null -eq $freshStableRelease) {
-        throw "fresh installer did not default to the stable Windows package"
-    }
-
-    $legacyStableManifest | Out-File -LiteralPath $stableManifestPath -Encoding utf8
-    $env:HERDR_HOME = Join-Path $root "unused\..\home"
-    $env:Path = $oldProcessPath
-    & $installerPath `
-        -ManifestUrl $stableManifestUrl `
-        -InstallDir $installDir `
-        -ExpectedBuildId "installer-test"
-
-    # Keep the existing positional web-installer contract, including Retain in slot five.
-    & $installerPath "preview" $previewManifestUrl $installDir "installer-test" 3
-
-    $localInstallDir = Join-Path $root "local-bin"
-    $env:HERDR_HOME = Join-Path $root "local-home"
     $partialLocalModeRejected = $false
     try {
-        & $installerPath `
-            -InstallDir $localInstallDir `
-            -LocalPackagePath $archive
+        & $installerPath -InstallDir $installDir -LocalPackagePath $archive
     } catch {
-        if ($_.Exception.Message -notlike "Local package mode requires*") {
-            throw
-        }
+        if ($_.Exception.Message -notlike "Local package mode requires*") { throw }
         $partialLocalModeRejected = $true
     }
-    if (-not $partialLocalModeRejected) {
-        throw "installer accepted partial local-package inputs"
-    }
+    if (-not $partialLocalModeRejected) { throw "installer accepted partial local-package inputs" }
 
+    $localArgs = @{
+        ManifestUrl = $manifestUrl
+        InstallDir = $installDir
+        LocalPackagePath = $archive
+        LocalPackageFormat = "zip"
+        LocalPackageIdentity = "0.0.0-fork.installer-test"
+        LocalPackageSha256 = $hash
+    }
+    $invalidArgs = $localArgs.Clone()
+    $invalidArgs.LocalPackageFormat = "exe"
+    $invalidFormatRejected = $false
+    try { & $installerPath @invalidArgs } catch {
+        if ($_.Exception.Message -notlike "Local Herdr package must be a complete Windows ZIP*") { throw }
+        $invalidFormatRejected = $true
+    }
+    if (-not $invalidFormatRejected) { throw "installer accepted an incomplete executable-only package" }
+
+    $invalidArgs = $localArgs.Clone()
+    $invalidArgs.LocalPackageSha256 = "0" * 64
     $badLocalChecksumRejected = $false
-    try {
-        & $installerPath `
-            -ManifestUrl "$previewManifestUrl/unused" `
-            -InstallDir $localInstallDir `
-            -LocalPackagePath $archive `
-            -LocalPackageFormat "zip" `
-            -LocalPackageIdentity "0.0.0-preview.local-package" `
-            -LocalPackageSha256 ("0" * 64)
-    } catch {
-        if ($_.Exception.Message -notlike "Downloaded Herdr checksum did not match.*") {
-            throw
-        }
+    try { & $installerPath @invalidArgs } catch {
+        if ($_.Exception.Message -notlike "Herdr checksum did not match.*") { throw }
         $badLocalChecksumRejected = $true
     }
-    if (-not $badLocalChecksumRejected) {
-        throw "installer accepted a local package with the wrong checksum"
-    }
+    if (-not $badLocalChecksumRejected) { throw "installer accepted the wrong local package checksum" }
+    if (Test-Path -LiteralPath $herdrHome) { throw "invalid local package modified the installation home" }
 
-    & $installerPath `
-        -ManifestUrl "$previewManifestUrl/unused" `
-        -InstallDir $localInstallDir `
-        -LocalPackagePath $archive `
-        -LocalPackageFormat "zip" `
-        -LocalPackageIdentity "0.0.0-preview.local-package" `
-        -LocalPackageSha256 $hash
-    if (-not (Test-Path -LiteralPath (Join-Path $localInstallDir "herdr.exe") -PathType Leaf)) {
+    & $installerPath @localArgs
+    if (-not (Test-Path -LiteralPath (Join-Path $installDir "herdr.exe") -PathType Leaf)) {
         throw "installer did not activate the verified local package"
     }
-    $env:HERDR_HOME = $herdrHome
+    $badCachedChecksumRejected = $false
+    try { & $installerPath @invalidArgs } catch {
+        if ($_.Exception.Message -notlike "Herdr checksum did not match.*") { throw }
+        $badCachedChecksumRejected = $true
+    }
+    if (-not $badCachedChecksumRejected) { throw "installer skipped checksum verification for an existing release" }
+    if ($listener.Pending()) { throw "local package installation attempted a network download" }
 
     $required = @(
         "herdr.exe",
@@ -291,64 +244,81 @@ try {
         throw "installer did not create a versioned release"
     }
 
-    $pathWithoutHerdr = @(
-        $env:Path.Split(";", [System.StringSplitOptions]::RemoveEmptyEntries) |
-            Where-Object {
-                -not (Test-Path -LiteralPath (Join-Path $_ "herdr.exe") -PathType Leaf) -and
-                -not (Test-Path -LiteralPath (Join-Path $_ "herdr.cmd") -PathType Leaf)
-            }
-    ) -join ";"
-    $env:Path = $pathWithoutHerdr
-    if ($null -ne (Get-Command herdr -ErrorAction SilentlyContinue)) {
-        throw "test PATH still resolves Herdr before current-junction migration discovery"
+    $digestMarker = Join-Path $releaseDir.FullName ".herdr-package-sha256"
+    if ([System.IO.File]::ReadAllText($digestMarker) -cne $hash) {
+        throw "installer did not record the full local package digest"
     }
-    $oldConfigPath = $env:HERDR_CONFIG_PATH
-    try {
-        $env:HERDR_CONFIG_PATH = Join-Path $root "preview-config.toml"
-        "[update]`nchannel = `"preview`"" | Out-File -LiteralPath $env:HERDR_CONFIG_PATH -Encoding ascii
-        & $installerPath `
-            -ManifestUrl "http://127.0.0.1:$port/candidate.json" `
-            -InstallDir $installDir `
-            -ExpectedBuildId "installer-test"
-    } finally {
-        if ($null -eq $oldConfigPath) {
-            Remove-Item Env:HERDR_CONFIG_PATH -ErrorAction SilentlyContinue
-        } else {
-            $env:HERDR_CONFIG_PATH = $oldConfigPath
-        }
+    $originalExecutableHash = (Get-FileHash -Algorithm SHA256 (Join-Path $installDir "herdr.exe")).Hash
+    $packageTree = Join-Path $root "repacked-package"
+    Expand-Archive -LiteralPath $archive -DestinationPath $packageTree
+    $alternateExe = Join-Path $packageTree "herdr.exe"
+    $exeStream = [System.IO.File]::Open($alternateExe, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write)
+    try { $exeStream.WriteByte(42) } finally { $exeStream.Dispose() }
+    $alternateExecutableHash = (Get-FileHash -Algorithm SHA256 $alternateExe).Hash
+    if ($alternateExecutableHash -ceq $originalExecutableHash) {
+        throw "alternate executable fixture did not change"
     }
-    if ($null -eq (Get-ChildItem -LiteralPath $releasesDir -Directory |
-        Where-Object { $_.Name.StartsWith("0.0.0-preview.installer-test-") } |
-        Select-Object -First 1)) {
-        throw "installer did not discover the preview channel through the current junction"
+    $alternateArchive = Join-Path $root "alternate.zip"
+    $packageEntries = @(Get-ChildItem -LiteralPath $packageTree -Force | ForEach-Object { $_.FullName })
+    Compress-Archive -LiteralPath $packageEntries -DestinationPath $alternateArchive
+    $alternateHash = (Get-FileHash -Algorithm SHA256 $alternateArchive).Hash.ToLowerInvariant()
+    if ($alternateHash -ceq $hash) { throw "alternate archive fixture did not change" }
+    $alternateArgs = $localArgs.Clone()
+    $alternateArgs.LocalPackagePath = $alternateArchive
+    $alternateArgs.LocalPackageSha256 = $alternateHash.ToUpperInvariant()
+    & $installerPath @alternateArgs
+    if ((Get-FileHash -Algorithm SHA256 (Join-Path $installDir "herdr.exe")).Hash -cne $alternateExecutableHash) {
+        throw "installer reused a different package with the same identity"
+    }
+    if ([System.IO.File]::ReadAllText($digestMarker) -cne $alternateHash) {
+        throw "installer did not bind the activated release to the full alternate package digest"
+    }
+
+    $reservedMarker = Join-Path $packageTree ".herdr-package-sha256"
+    [System.IO.File]::WriteAllText($reservedMarker, $hash)
+    $reservedArchive = Join-Path $root "reserved-marker.zip"
+    $packageEntries = @(Get-ChildItem -LiteralPath $packageTree -Force | ForEach-Object { $_.FullName })
+    Compress-Archive -LiteralPath $packageEntries -DestinationPath $reservedArchive
+    $reservedArgs = $localArgs.Clone()
+    $reservedArgs.LocalPackagePath = $reservedArchive
+    $reservedArgs.LocalPackageSha256 = (Get-FileHash -Algorithm SHA256 $reservedArchive).Hash
+    $reservedRejected = $false
+    try { & $installerPath @reservedArgs } catch {
+        if ($_.Exception.Message -notlike "Local Herdr package contains the reserved installer digest marker.*") { throw }
+        $reservedRejected = $true
+    }
+    if (-not $reservedRejected) { throw "installer accepted a package-provided digest marker" }
+    if ((Get-FileHash -Algorithm SHA256 (Join-Path $installDir "herdr.exe")).Hash -cne $alternateExecutableHash) {
+        throw "rejected package replaced the active executable"
+    }
+    if ([System.IO.File]::ReadAllText($digestMarker) -cne $alternateHash) {
+        throw "rejected package changed the active release digest"
+    }
+
+    & $installerPath @localArgs
+    if ((Get-FileHash -Algorithm SHA256 (Join-Path $installDir "herdr.exe")).Hash -cne $originalExecutableHash) {
+        throw "installer did not reactivate the original package for the same identity"
+    }
+    Remove-Item -LiteralPath $digestMarker -Force
+    [System.IO.File]::WriteAllText((Join-Path $releaseDir.FullName "legacy-fixture"), "legacy")
+    & $installerPath @localArgs
+    if (Test-Path -LiteralPath (Join-Path $releaseDir.FullName "legacy-fixture")) {
+        throw "installer reused a legacy release without a package digest"
+    }
+    if ([System.IO.File]::ReadAllText($digestMarker) -cne $hash) {
+        throw "installer did not record the digest while migrating a legacy release"
     }
 
     Remove-Item -LiteralPath (Join-Path $releaseDir.FullName "conpty\conpty.dll") -Force
-
-    $badManifest = $previewManifest | ConvertFrom-Json
-    $badManifest.assets."windows-x86_64".url = "http://127.0.0.1:$port/missing.zip"
-    $badManifest | ConvertTo-Json -Depth 5 | Out-File -LiteralPath $previewManifestPath -Encoding utf8
-    $downloadFailed = $false
-    try {
-        & "$PSScriptRoot\..\distribution\install.ps1" `
-            -Channel preview `
-            -ManifestUrl $previewManifestUrl `
-            -InstallDir $installDir `
-            -ExpectedBuildId "installer-test"
-    } catch {
-        if ($_.Exception.Message -notmatch "(?i)(404|not found)") {
-            throw
-        }
-        $downloadFailed = $true
-    }
-    if (-not $downloadFailed) {
-        throw "installer repair unexpectedly accepted a missing archive"
-    }
+    $missingArgs = $localArgs.Clone()
+    $missingArgs.LocalPackagePath = Join-Path $root "missing.zip"
+    $missingPackageRejected = $false
+    try { & $installerPath @missingArgs } catch { $missingPackageRejected = $true }
+    if (-not $missingPackageRejected) { throw "installer accepted a missing local package" }
     if (-not (Test-Path -LiteralPath (Join-Path $releaseDir.FullName "herdr.exe") -PathType Leaf)) {
         throw "failed repair removed the existing release"
     }
 
-    $previewManifest | Out-File -LiteralPath $previewManifestPath -Encoding utf8
     $stagedConpty = Join-Path $releasesDir ".staging.$($releaseDir.Name).$PID\conpty\conpty.dll"
 
     $transientLockState = @{ Handle = $null; Acquired = $false; Released = $false }
@@ -383,11 +353,7 @@ try {
     }.GetNewClosure()
     $transientLockBreakpoint = Set-PSBreakpoint -Script $installerPath -Variable "backupDir" -Mode Write -Action $lockStagedFileTransiently
     try {
-        & $installerPath `
-            -Channel preview `
-            -ManifestUrl $previewManifestUrl `
-            -InstallDir $installDir `
-            -ExpectedBuildId "installer-test"
+        & $installerPath @localArgs
         if (-not $transientLockState.Acquired) {
             throw "installer did not acquire the transient staged-file lock"
         }
@@ -424,11 +390,7 @@ try {
     try {
         $swapFailed = $false
         try {
-            & $installerPath `
-                -Channel preview `
-                -ManifestUrl $previewManifestUrl `
-                -InstallDir $installDir `
-                -ExpectedBuildId "installer-test"
+            & $installerPath @localArgs
         } catch {
             $swapFailed = $true
         }
@@ -456,11 +418,7 @@ try {
         }
     }
 
-    & "$PSScriptRoot\..\distribution\install.ps1" `
-        -Channel preview `
-        -ManifestUrl $previewManifestUrl `
-        -InstallDir $installDir `
-        -ExpectedBuildId "installer-test"
+    & $installerPath @localArgs
     if (-not (Test-Path -LiteralPath (Join-Path $installDir "conpty\conpty.dll") -PathType Leaf)) {
         throw "installer did not repair an incomplete release"
     }
@@ -469,31 +427,10 @@ try {
     $junctionTarget = Join-Path $root "junction-target"
     Move-Item -LiteralPath $x64HostDir -Destination $junctionTarget
     New-Item -ItemType Junction -Path $x64HostDir -Target $junctionTarget | Out-Null
-    & "$PSScriptRoot\..\distribution\install.ps1" `
-        -Channel preview `
-        -ManifestUrl $previewManifestUrl `
-        -InstallDir $installDir `
-        -ExpectedBuildId "installer-test"
+    & $installerPath @localArgs
     $repairedHostDir = Get-Item -LiteralPath (Join-Path $installDir "conpty\x64") -Force
     if ($repairedHostDir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         throw "installer accepted a reparse-point ConPTY directory"
-    }
-
-    $rejected = $false
-    try {
-        & "$PSScriptRoot\..\distribution\install.ps1" `
-            -Channel preview `
-            -ManifestUrl $previewManifestUrl `
-            -InstallDir $installDir `
-            -ExpectedBuildId "different-build"
-    } catch {
-        if ($_.Exception.Message -notlike "Preview manifest changed while updating.*") {
-            throw
-        }
-        $rejected = $true
-    }
-    if (-not $rejected) {
-        throw "installer accepted a manifest that did not match the updater-selected build"
     }
 
     $currentDir = Join-Path $herdrHome "packages\standalone\current"
@@ -512,22 +449,20 @@ try {
     }
     $env:Path = $pathBeforeStable
 
-    $stableManifest | Out-File -LiteralPath $stableManifestPath -Encoding utf8
-    & "$PSScriptRoot\..\distribution\install.ps1" `
-        -Channel stable `
-        -ManifestUrl $stableManifestUrl `
-        -InstallDir $installDir `
-        -Retain 1
-    $stableReleaseDir = Get-ChildItem -LiteralPath (Join-Path $herdrHome "packages\standalone\releases") -Directory |
+    $nextLocalArgs = $localArgs.Clone()
+    $nextLocalArgs.LocalPackageIdentity = "0.0.1-fork.installer-test"
+    $nextLocalArgs["Retain"] = 1
+    & $installerPath @nextLocalArgs
+    $nextReleaseDir = Get-ChildItem -LiteralPath (Join-Path $herdrHome "packages\standalone\releases") -Directory |
         Where-Object { $_.Name.StartsWith("0.0.1-") } |
         Select-Object -First 1
-    if ($null -eq $stableReleaseDir) {
-        throw "installer did not install the stable Windows package"
+    if ($null -eq $nextReleaseDir) {
+        throw "installer did not install the next local Windows package"
     }
     if (Test-Path -LiteralPath $releaseDir.FullName) {
-        throw "installer did not prune the old concrete preview release"
+        throw "installer did not prune the old concrete release"
     }
-    $expectedPath = "$($stableReleaseDir.FullName);$unrelatedPathOne;$nestedReleasePath;$similarReleasePath;$unrelatedPathTwo"
+    $expectedPath = "$($nextReleaseDir.FullName);$unrelatedPathOne;$nestedReleasePath;$similarReleasePath;$unrelatedPathTwo"
     $realUserEnvironmentKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment")
     try {
         $actualPath = $realUserEnvironmentKey.GetValue("Path", $null, $registryOptions)
@@ -542,12 +477,12 @@ try {
     }
     $pathDirectory = Get-Item -LiteralPath ($env:Path.Split(";")[0]) -Force
     if (($pathDirectory.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        -not $pathDirectory.FullName.Equals($stableReleaseDir.FullName, [System.StringComparison]::OrdinalIgnoreCase)) {
+        -not $pathDirectory.FullName.Equals($nextReleaseDir.FullName, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "installer PATH does not start with the active concrete release directory"
     }
     $resolvedHerdr = Get-Command herdr -CommandType Application -ErrorAction Stop
     if (-not $resolvedHerdr.Source.Equals(
-        (Join-Path $stableReleaseDir.FullName "herdr.exe"),
+        (Join-Path $nextReleaseDir.FullName "herdr.exe"),
         [System.StringComparison]::OrdinalIgnoreCase
     )) {
         throw "installed command does not resolve through the active concrete release"
@@ -559,13 +494,13 @@ try {
     foreach ($junction in @($installDir, $currentDir)) {
         $junctionItem = Get-Item -LiteralPath $junction -Force
         if (-not ($junctionItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            -not ([string]$junctionItem.Target).Equals($stableReleaseDir.FullName, [System.StringComparison]::OrdinalIgnoreCase)) {
+            -not ([string]$junctionItem.Target).Equals($nextReleaseDir.FullName, [System.StringComparison]::OrdinalIgnoreCase)) {
             throw "installer did not preserve compatibility junction $junction"
         }
     }
     foreach ($relative in $required) {
         if (-not (Test-Path -LiteralPath (Join-Path $installDir $relative) -PathType Leaf)) {
-            throw "stable installer did not activate required file $relative"
+            throw "local installer did not activate required file $relative"
         }
     }
 
@@ -586,45 +521,23 @@ exit /b 1
     $preserveBin = Join-Path $root "preserve-bin"
     $env:HERDR_HOME = $preserveHome
     $env:Path = "$fakeBin;$oldProcessPath"
-    $unrecognizedCommandRejected = $false
-    try {
-        & "$PSScriptRoot\..\distribution\install.ps1" `
-            -ManifestUrl "http://127.0.0.1:$port/candidate.json" `
-            -InstallDir $preserveBin `
-            -ExpectedBuildId "installer-test"
-    } catch {
-        if ($_.Exception.Message -notlike "Refusing to run unrecognized Herdr command*") {
-            throw
-        }
-        $unrecognizedCommandRejected = $true
-    }
-    if (-not $unrecognizedCommandRejected) {
-        throw "installer accepted implicit channel detection through an unrecognized command"
-    }
-    if (Test-Path -LiteralPath $fakeInvocationMarker) {
-        throw "installer invoked an unrecognized command during implicit channel detection"
-    }
-
-    & "$PSScriptRoot\..\distribution\install.ps1" `
-        -Channel stable `
-        -ManifestUrl $stableManifestUrl `
-        -InstallDir $preserveBin
-    $explicitStable = Get-ChildItem -LiteralPath (Join-Path $preserveHome "packages\standalone\releases") -Directory |
-        Where-Object { $_.Name.StartsWith("0.0.1-") } |
+    $preserveArgs = $localArgs.Clone()
+    $preserveArgs.InstallDir = $preserveBin
+    $preserveArgs.LocalPackageIdentity = "0.0.2-fork.installer-test"
+    & $installerPath @preserveArgs
+    $installedRelease = Get-ChildItem -LiteralPath (Join-Path $preserveHome "packages\standalone\releases") -Directory |
+        Where-Object { $_.Name.StartsWith("0.0.2-fork.installer-test-") } |
         Select-Object -First 1
-    if ($null -eq $explicitStable) {
-        throw "explicit stable channel did not install past the unrecognized command"
-    }
-    if (Test-Path -LiteralPath $fakeInvocationMarker) {
-        throw "installer invoked an unrecognized command despite an explicit channel"
-    }
+    if ($null -eq $installedRelease) { throw "local package installation failed with an unrelated Herdr command on PATH" }
+    if (Test-Path -LiteralPath $fakeInvocationMarker) { throw "installer invoked an unrecognized Herdr command" }
+    if ($listener.Pending()) { throw "installer attempted a network download" }
+
 } finally {
     $env:HERDR_HOME = $oldHerdrHome
     $env:HERDR_INSTALLER_URL = $oldInstallerUrl
+    $env:HERDR_CHANNEL = $oldChannel
     $env:Path = $oldProcessPath
-    if ($null -ne $server -and -not $server.HasExited) {
-        Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
-    }
+    $listener.Stop()
     $realUserEnvironmentKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
     try {
         if ($realUserPathExisted) {

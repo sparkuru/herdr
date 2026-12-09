@@ -11,8 +11,8 @@ Herdr uses several state paths for different situations.
 | --- | --- | --- | --- | --- |
 | Detach and reattach | Yes | Yes | Yes, from the live terminal | Yes, because the process never stopped |
 | Server restart | No | Yes | Only with pane screen history | Only with native agent session restore |
-| Update without `--handoff` | Compatible servers keep running; restart-required servers may need stop/restart | Yes after restart | Only with pane screen history | Only with native agent session restore |
-| Update with `--handoff` | Best effort for supported running servers | Yes | Yes, from the live terminal if handoff succeeds | Yes, because the process keeps running if handoff succeeds |
+| Manual executable replacement | Compatible servers keep running; restart-required servers may need stop/restart | Yes after restart | Only with pane screen history | Only with native agent session restore |
+| Remote setup with `--handoff` | Best effort for supported running servers | Yes | Yes, from the live terminal if handoff succeeds | Yes, because the process keeps running if handoff succeeds |
 
 ## Live persistence
 
@@ -116,7 +116,7 @@ If native agent session restore applies to a pane, Herdr resumes the agent sessi
 
 ## Live handoff
 
-Live handoff is for update and remote attach flows that need to replace a running Herdr server. It asks the old server to transfer live panes to the new server, so pane processes can keep running across the server replacement.
+Live handoff is for remote attach setup that needs to replace a running Herdr server. It asks the old server to transfer live panes to the new server, so pane processes can keep running across the server replacement.
 
 Unlike snapshot restore, pane history replay, and native agent session restore, handoff tries to keep the current processes alive rather than reconstructing state after the old server stops.
 
@@ -127,10 +127,7 @@ Updated Unix servers can send more than 64 panes in one handoff by transferring 
 Live handoff is experimental and opt-in:
 
 ```bash
-herdr update --handoff
 herdr --remote workbox --handoff
 ```
 
-Plain `herdr update` installs the new client and keeps endpoint-generation-1 servers running. Plain `herdr --remote workbox` also keeps a compatible remote server running across version differences. A stop is required only for the one-time upgrade from a pre-generation-1 server; use `--handoff` when you explicitly want to replace a supported running server without losing its pane processes.
-
-`herdr update --handoff` only applies to installs managed by Herdr's own updater. Homebrew, mise, and Nix installs are updated through their package managers, so `herdr update` is disabled there and cannot perform live handoff.
+Replacing the local executable manually does not stop a compatible running server. Plain `herdr --remote workbox` also keeps a compatible remote server running across version differences. Use `--handoff` when remote setup needs to replace a supported running server without losing its pane processes.

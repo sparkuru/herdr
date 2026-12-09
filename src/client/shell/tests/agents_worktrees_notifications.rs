@@ -1528,6 +1528,45 @@ fn worktree_remove_escalates_recoverable_failure_to_force_confirmation() {
 }
 
 #[test]
+fn old_server_app_update_notification_is_filtered_but_manifest_notifications_remain() {
+    let mut config = ClientShellConfig::from_config(&Config::default());
+    config.toast_delivery = crate::config::ToastDelivery::Herdr;
+    config.toast_delay_seconds = 0;
+    let mut state = ClientShellState::new(config);
+    let now = std::time::Instant::now();
+    let app_update = SemanticNotification {
+        kind: SemanticNotificationKind::UpdateInstalled,
+        title: "Herdr v0.9.6 available".into(),
+        body: Some("detach, run herdr update".into()),
+        sound: None,
+        agent: None,
+        workspace_id: None,
+        tab_id: None,
+        pane_id: None,
+        position: None,
+    };
+    let (effects, repaint) = state.receive_notification(&ClientEndpointId::Local, app_update, now);
+    assert!(effects.is_empty());
+    assert!(!repaint);
+    assert!(state.visible_notification.is_none());
+
+    let manifest_update = SemanticNotification {
+        kind: SemanticNotificationKind::UpdateInstalled,
+        title: "agent detection updated".into(),
+        body: Some("codex".into()),
+        sound: None,
+        agent: None,
+        workspace_id: None,
+        tab_id: None,
+        pane_id: None,
+        position: None,
+    };
+    let (_, repaint) = state.receive_notification(&ClientEndpointId::Local, manifest_update, now);
+    assert!(repaint);
+    assert!(state.visible_notification.is_some());
+}
+
+#[test]
 fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
     let mut config = ClientShellConfig::from_config(&Config::default());
     config.toast_delivery = crate::config::ToastDelivery::Herdr;

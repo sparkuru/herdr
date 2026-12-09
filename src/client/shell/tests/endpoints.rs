@@ -2076,6 +2076,147 @@ fn unselected_endpoint_completion_projects_done_client_side() {
 }
 
 #[test]
+fn acknowledging_legacy_endpoint_agent_does_not_restore_upstream_updates() {
+    fn assert_fork_presentation(snapshot: &ClientShellSnapshot) {
+        assert!(snapshot.product_announcement.is_none());
+        assert!(snapshot.update_available.is_none());
+        assert!(snapshot.update_install_command.is_empty());
+        assert!(!snapshot.latest_release_notes_available);
+        assert!(snapshot.release_notes.is_none());
+        assert!(snapshot.integration_updates_available);
+    }
+
+    for acknowledge_on_focus in [false, true] {
+        let (mut state, endpoint_id) = state_with_remote();
+        let mut working = snapshot();
+        working.boot_id = "remote-boot".into();
+        working.revision = 2;
+        working.agents = vec![agent("remote agent", AgentStatus::Working, 2)];
+        state.cache_endpoint_snapshot_inactive_for_generation(&endpoint_id, 7, Box::new(working));
+
+        let mut finished = snapshot();
+        finished.boot_id = "remote-boot".into();
+        finished.revision = 3;
+        finished.agents = vec![agent("remote agent", AgentStatus::Idle, 3)];
+        finished.product_announcement = Some(crate::protocol::ClientShellProductAnnouncement {
+            version: "0.8.3".into(),
+            id: "upstream".into(),
+            title: "Old upstream announcement".into(),
+            body: "Old release announcement".into(),
+            preview: false,
+        });
+        finished.update_available = Some("0.8.3".into());
+        finished.update_install_command = "herdr update".into();
+        finished.latest_release_notes_available = true;
+        finished.release_notes = Some(crate::protocol::ClientShellReleaseNotes {
+            version: "0.8.3".into(),
+            body: "Old upstream release notes".into(),
+            preview: false,
+        });
+        finished.integration_updates_available = true;
+        state.cache_endpoint_snapshot_inactive_for_generation(
+            &endpoint_id,
+            7,
+            Box::new(finished.clone()),
+        );
+
+        assert!(state.activate_endpoint_projection(&endpoint_id));
+        let active = state.snapshot.as_deref().expect("active remote snapshot");
+        assert_eq!(active.agents[0].agent_status, AgentStatus::Done);
+        assert_fork_presentation(active);
+
+        // A presentation is acknowledged immediately when focused, or on the
+        // later focus-gained event if the matching surface arrived unfocused.
+        state.outer_focused = Some(!acknowledge_on_focus);
+        let mut remote_surface = surface();
+        remote_surface.boot_id = "remote-boot".into();
+        remote_surface.projection_revision = 3;
+        state.set_pane_surface(remote_surface);
+        if acknowledge_on_focus {
+            assert_eq!(
+                state.snapshot.as_ref().expect("unfocused snapshot").agents[0].agent_status,
+                AgentStatus::Done
+            );
+            state.handle_raw_events(vec![RawInputEvent::OuterFocusGained]);
+        }
+
+        let active = state.snapshot.as_deref().expect("acknowledged snapshot");
+        assert_eq!(active.agents[0].agent_status, AgentStatus::Idle);
+        assert_fork_presentation(active);
+        let endpoint = state
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == endpoint_id)
+            .expect("remote endpoint");
+        assert_eq!(endpoint.snapshot_generation, Some(7));
+        assert_fork_presentation(endpoint.snapshot.as_deref().expect("cached snapshot"));
+
+        state.toggle_global_menu();
+        let desktop = state.compose(106, 30).expect("desktop global menu");
+        let desktop_text = desktop
+            .cells
+            .iter()
+            .map(|cell| cell.symbol.as_str())
+            .collect::<String>();
+        assert!(desktop_text.contains("settings"));
+        assert!(!desktop_text.contains("what's new"));
+        assert!(!desktop_text.contains("update ready"));
+        assert!(!desktop_text.contains("Old upstream announcement"));
+
+        state.overlay = None;
+        state.mode = ClientShellMode::Navigate;
+        state.compose(44, 20).expect("mobile switcher");
+        // Multiple endpoints put the menu below the initial viewport.
+        state.mobile_switcher_scroll = state.hits.mobile_max_scroll;
+        state.reveal_mobile_workspace = false;
+        let mobile = state.compose(44, 20).expect("mobile global menu");
+        let mobile_text = mobile
+            .cells
+            .iter()
+            .map(|cell| cell.symbol.as_str())
+            .collect::<String>();
+        assert!(mobile_text.contains("settings"));
+        assert!(state
+            .hits
+            .mobile_targets
+            .iter()
+            .any(|(_, target)| matches!(target, ClientMobileTarget::Menu(0))));
+        assert!(!mobile_text.contains("what's new"));
+        assert!(!mobile_text.contains("update ready"));
+        assert!(!mobile_text.contains("Old upstream announcement"));
+
+        // A newer connection can restart projection revisions without losing
+        // the agent's acknowledged watermark or reintroducing old update data.
+        assert!(state.activate_endpoint_projection(&ClientEndpointId::Local));
+        let mut reconnected = finished;
+        reconnected.revision = 1;
+        state.cache_endpoint_snapshot_inactive_for_generation(
+            &endpoint_id,
+            8,
+            Box::new(reconnected),
+        );
+        let endpoint = state
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == endpoint_id)
+            .expect("reconnected endpoint");
+        assert_eq!(endpoint.snapshot_generation, Some(8));
+        let cached = endpoint.snapshot.as_deref().expect("reconnected snapshot");
+        assert_eq!(cached.revision, 1);
+        assert_eq!(cached.agents[0].agent_status, AgentStatus::Idle);
+        assert_fork_presentation(cached);
+        assert!(state.activate_endpoint_projection(&endpoint_id));
+        let active = state
+            .snapshot
+            .as_deref()
+            .expect("reconnected active snapshot");
+        assert_eq!(active.revision, 1);
+        assert_eq!(active.agents[0].agent_status, AgentStatus::Idle);
+        assert_fork_presentation(active);
+    }
+}
+
+#[test]
 fn clicking_remote_machine_name_requests_activation_without_mutating_projection() {
     let (mut state, endpoint_id) = state_with_remote();
     state.compose(100, 28).expect("combined endpoint frame");

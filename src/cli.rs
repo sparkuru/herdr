@@ -49,7 +49,7 @@ pub(crate) const AGENT_HELP_FOOTER: &str = concat!(
     "  Control Herdr panes, agents, or workspaces:\n",
     "    SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill\n",
     "  Help a human understand or set up Herdr, or debug a problem with it:\n",
-    "    read the source and docs: https://github.com/herdrdev/herdr",
+    "    read the source and docs: https://github.com/sparkuru/herdr",
 );
 
 pub(crate) fn parse_token_assignment(raw: &str) -> Result<(String, Option<String>), String> {
@@ -99,6 +99,11 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
     let Some(command) = args.get(1).map(|arg| arg.as_str()) else {
         return Ok(CommandOutcome::NotCli);
     };
+
+    if matches!(command, "update" | "channel") && !crate::update::self_update_enabled() {
+        eprintln!("{}", crate::update::SELF_UPDATE_DISABLED_MESSAGE);
+        return Ok(CommandOutcome::Handled(1));
+    }
 
     if spec::print_requested_help(args)? {
         return Ok(CommandOutcome::Handled(0));
@@ -1007,6 +1012,23 @@ fn _print_json<T: Serialize>(value: &T) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_self_update_commands_fail_before_help_or_mutation() {
+        for args in [
+            vec!["herdr", "update"],
+            vec!["herdr", "update", "--handoff"],
+            vec!["herdr", "update", "--help"],
+            vec!["herdr", "channel", "set", "preview"],
+            vec!["herdr", "channel", "--help"],
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert!(matches!(
+                super::maybe_run(&args).unwrap(),
+                super::CommandOutcome::Handled(1)
+            ));
+        }
+    }
+
     #[test]
     fn parses_channel_set_argument() {
         assert_eq!(

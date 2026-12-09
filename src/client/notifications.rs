@@ -151,6 +151,9 @@ pub(super) fn handle_notify_with_notifiers(
     mut show_terminal_notification: impl FnMut(&str, Option<&str>) -> io::Result<bool>,
     mut show_system_notification: impl FnMut(&str, Option<&str>) -> io::Result<bool>,
 ) {
+    if kind != NotifyKind::Sound && is_old_server_self_update_notice(message, body) {
+        return;
+    }
     match kind {
         NotifyKind::Sound => {
             let Some(sound) = sound_from_notify_message(message) else {
@@ -183,6 +186,16 @@ pub(super) fn handle_notify_with_notifiers(
             }
         }
     }
+}
+
+fn is_old_server_self_update_notice(message: &str, body: Option<&str>) -> bool {
+    let version = message
+        .strip_prefix('v')
+        .and_then(|message| message.strip_suffix(" available"));
+    version.is_some_and(|version| version.starts_with(|ch: char| ch.is_ascii_digit()))
+        && body.is_some_and(|body| {
+            body.starts_with("detach, ") && body.ends_with("then run Herdr again to reconnect")
+        })
 }
 
 pub(super) fn sound_from_notify_message(message: &str) -> Option<crate::sound::Sound> {
