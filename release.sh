@@ -57,7 +57,9 @@ The release archive, SHA-256 file, metadata and release notes are written to
   dist/<upstream-version>-fork.<source-commit>/<target>/
 A previous output is never replaced. --notes adds verified Markdown to the
 release notes. Cross-target packages are inspected but must be smoke
-tested on their target machine. No tag, commit, upload or installation occurs.
+tested on their target machine. On success, the script displays the current
+target's files, suggested tag, release notes and manual publication steps.
+No tag, commit, push, upload or installation occurs.
 USAGE
 }
 
@@ -434,6 +436,29 @@ PY
     fi
 }
 
+write_draft_changes() {
+    local current_tag current_tags previous_tag
+    # The empty pattern matches nothing and keeps the array safe under Bash 3.2's nounset.
+    local -a describe_excludes=(--exclude=)
+
+    current_tags=$(git -C "$project_root" tag --points-at "$source_commit") || die 'cannot inspect tags at the source commit'
+    while IFS= read -r current_tag; do
+        [[ -z $current_tag ]] || describe_excludes+=("--exclude=$current_tag")
+    done <<<"$current_tags"
+
+    printf '**TODO:** Review the Git history and write verified changes and compatibility notes before publishing.\n\n'
+    printf '## Draft source history\n\n'
+    if previous_tag=$(git -C "$project_root" describe --tags --abbrev=0 "${describe_excludes[@]}" --match 'v*-fork.*' "$source_commit" 2>/dev/null) ||
+        previous_tag=$(git -C "$project_root" describe --tags --abbrev=0 "${describe_excludes[@]}" "$source_commit" 2>/dev/null); then
+        printf "Changes since local tag \`%s\` (up to 100 commits; review before publishing):\n\n" "$previous_tag"
+        git -C "$project_root" log --format='- %h %s' --max-count=100 "refs/tags/$previous_tag..$source_commit" --
+    else
+        printf 'No earlier local tag could be selected; recent commits (up to 20; review before publishing):\n\n'
+        git -C "$project_root" log --format='- %h %s' --max-count=20 "$source_commit" --
+    fi
+    printf '\n'
+}
+
 write_metadata() {
     local checksum rustc_version zig_version
     IFS=' ' read -r checksum _ <"$work_dir/$archive_name.sha256"
@@ -451,7 +476,7 @@ write_metadata() {
             cat "$notes_file"
             printf '\n\n'
         else
-            printf '**TODO:** Add verified changes and compatibility notes before publication.\n\n'
+            write_draft_changes
         fi
         printf 'Upstream version: %s  \nSource commit: %s  \nTarget: %s\n\n' "$base_version" "$source_commit" "$target"
         printf 'Archive: %s  \nSHA-256: %s\n\n' "$archive_name" "$checksum"
@@ -474,6 +499,42 @@ publish_local_files() {
     output_created=false
 }
 
+print_release_info() {
+    local shown_dir suggested_tag
+    shown_dir=$(display_output_dir)
+    suggested_tag="v$build_version"
+
+    printf '\nRelease files created locally\n'
+    printf 'Source commit: %s\nSuggested tag: %s (not created by this script; availability not checked)\n' \
+        "$source_commit" "$suggested_tag"
+    printf 'Target: %s\nRelease title: Herdr fork %s\nPackaged version smoke test: %s\n' \
+        "$target" "$build_version" "$smoke_result"
+    printf 'Upload: %s\nUpload: %s\n' "$shown_dir/$archive_name" "$shown_dir/$archive_name.sha256"
+    printf 'Metadata: %s\nDescription: %s\n\n' "$shown_dir/release-metadata.txt" "$shown_dir/release-notes.md"
+    printf '%s\n\n' 'Source files to commit: none (the source checkout was already clean and committed).'
+    printf '%s\n' 'Release description (review and complete before publishing):'
+    cat -- "$output_dir/release-notes.md"
+
+    printf '\n%s\n' 'Manual next steps:'
+    printf '%s\n' '  1. Review the release description; replace any TODO with verified changes.'
+    if [[ $smoke_result != passed ]]; then
+        printf '%s\n' '     Run the packaged executable on its target before publishing.'
+    fi
+    printf '%s\n' '  2. Build other desired targets separately and verify that their source commits and versions match.'
+    printf '%s\n' '  3. Confirm the intended fork remote, then check that the suggested tag and release do not already exist.'
+    printf '     git tag -l %q\n' "$suggested_tag"
+    printf '     git ls-remote --tags origin %q\n' "refs/tags/$suggested_tag"
+    printf '%s\n' '     Resolve any remote lookup failure before deciding the tag is absent.'
+    printf '%s\n' '     If they are absent, create the tag at the source commit:'
+    printf '     git tag -a %q %q -m %q\n' "$suggested_tag" "$source_commit" "Herdr fork $build_version"
+    printf '%s\n' '  4. Push the branch containing the source commit and the tag to the fork; for origin:'
+    printf '     git push origin %q\n' "refs/tags/$suggested_tag"
+    printf '%s\n' '  5. Create the release, combine the reviewed target descriptions, and upload each archive and checksum.'
+    printf '%s\n' '     Metadata is optional; rename it per target or combine it to avoid duplicate asset names.'
+    printf '%s\n' '     dist files are ignored generated assets; upload them rather than committing them to Git.'
+    printf '%s\n' '  6. Download the uploaded assets and verify their checksums and target smoke tests.'
+}
+
 main() {
     parse_args "$@"
     project_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -490,8 +551,7 @@ main() {
     check_source_state
     write_metadata
     publish_local_files
-    printf 'Release files: %s\nPackaged version smoke test: %s\n' \
-        "$(display_output_dir)" "$smoke_result"
+    print_release_info
 }
 
 main "$@"

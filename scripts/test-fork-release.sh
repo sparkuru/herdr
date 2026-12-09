@@ -24,6 +24,9 @@ expect_failure() {
         cat "$work_dir/output.txt" >&2
         fail "missing error: $expected"
     }
+    if grep -F 'Release files created locally' "$work_dir/output.txt" >/dev/null; then
+        fail 'a failed release reported successful release files'
+    fi
 }
 
 write_license_fixture() {
@@ -148,14 +151,76 @@ RUST
     done
 }
 
+test_real_git_history() {
+    local fixture_root=$1 native_target=$2 original_path=$3 real_git=$4
+    local history_root="$work_dir/history-repo" history_bin="$work_dir/history-bin"
+    local history_template="$work_dir/history-template" executable
+    local -a history_git=("$real_git" -C "$history_root")
+
+    mkdir -p "$history_root/scripts" "$history_root/vendor/libghostty-vt" \
+        "$history_root/vendor/portable-pty" "$history_bin" "$history_template"
+    cp "$fixture_root/release.sh" "$fixture_root/LICENSE" "$fixture_root/Cargo.toml" \
+        "$fixture_root/rust-toolchain.toml" "$history_root/"
+    cp "$fixture_root/scripts/release-zig-cc.sh" "$fixture_root/scripts/release-zig-ar.sh" \
+        "$fixture_root/scripts/release_licenses.py" "$history_root/scripts/"
+    cp "$fixture_root/vendor/libghostty-vt/LICENSE" "$history_root/vendor/libghostty-vt/"
+    cp "$fixture_root/vendor/portable-pty/LICENSE.md" "$history_root/vendor/portable-pty/"
+    printf '%s\n' '/target/' '/dist/' '/fixture.c' >"$history_root/.gitignore"
+    ln -s "$real_git" "$history_bin/git"
+    for executable in cargo rustc zig; do
+        ln -s "$work_dir/bin/$executable" "$history_bin/$executable"
+    done
+
+    "${history_git[@]}" init -q --template="$history_template"
+    "${history_git[@]}" config --local user.name 'Release fixture'
+    "${history_git[@]}" config --local user.email 'release-fixture@example.invalid'
+    "${history_git[@]}" config --local commit.gpgsign false
+    "${history_git[@]}" config --local core.hooksPath "$history_template"
+    "${history_git[@]}" add --all
+    "${history_git[@]}" commit -q -m 'fixture base'
+    "${history_git[@]}" branch -m fixture-primary
+    "${history_git[@]}" checkout -q -b fixture-second
+    printf '%s\n' second >"$history_root/second-parent.txt"
+    "${history_git[@]}" add second-parent.txt
+    "${history_git[@]}" commit -q -m 'fixture second-parent change'
+    "${history_git[@]}" tag v0.9.4-fork.previous
+    "${history_git[@]}" checkout -q fixture-primary
+    printf '%s\n' first >"$history_root/first-parent.txt"
+    "${history_git[@]}" add first-parent.txt
+    "${history_git[@]}" commit -q -m 'fixture first-parent change'
+    "${history_git[@]}" merge -q --no-ff fixture-second -m 'fixture merge'
+    "${history_git[@]}" tag -a v0.9.5-fork.current -m 'current annotated tag'
+    "${history_git[@]}" tag v0.9.5
+
+    export PATH="$history_bin:$original_path"
+    export TEST_RELEASE_REPO="$history_root"
+    "$history_root/release.sh" --target "$native_target" >"$work_dir/history-merge-output.txt"
+    grep -F "Changes since local tag \`v0.9.4-fork.previous\`" "$work_dir/history-merge-output.txt" >/dev/null ||
+        fail 'draft notes missed the fork tag on the merge second parent'
+    grep -F 'fixture first-parent change' "$work_dir/history-merge-output.txt" >/dev/null ||
+        fail 'draft notes selected an empty range at the tagged source commit'
+
+    "${history_git[@]}" checkout -q --orphan fixture-orphan
+    "${history_git[@]}" commit -q -m 'fixture root release'
+    "${history_git[@]}" tag -a v0.10.0-fork.root -m 'current root annotated tag'
+    "${history_git[@]}" tag v0.10.0
+    "$history_root/release.sh" --target "$native_target" >"$work_dir/history-root-output.txt"
+    grep -F 'No earlier local tag could be selected' "$work_dir/history-root-output.txt" >/dev/null ||
+        fail 'draft notes selected a tag pointing at the root source commit'
+    grep -F 'fixture root release' "$work_dir/history-root-output.txt" >/dev/null ||
+        fail 'draft notes omitted the root commit after excluding its own tags'
+    printf '%s\n' 'PASS: real Git merge and tagged-root release history.'
+}
+
 main() {
-    local project_root real_zig real_rustc real_cargo original_path host_arch native_target foreign_target output_dir
-    local archive fixture_root secret='argument-not-for-log'
+    local project_root real_zig real_rustc real_cargo real_git original_path host_arch native_target foreign_target output_dir
+    local archive display_root display_dir fixture_root notes_file secret='argument-not-for-log'
 
     project_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
     real_zig=${TEST_ZIG:-${ZIG:-$(command -v zig || :)}}
     real_rustc=${TEST_RUSTC:-${RUSTC:-$(command -v rustc || :)}}
     real_cargo=${TEST_CARGO:-$(command -v cargo || :)}
+    real_git=$(command -v git)
     original_path=$PATH
     [[ -x $real_zig ]] || fail 'set TEST_ZIG to Zig 0.16.0'
     [[ $("$real_zig" version) == 0.16.0 ]] || fail 'the test requires Zig 0.16.0'
@@ -186,17 +251,36 @@ main() {
     export TEST_RELEASE_HOST_ARCH=$host_arch
     export TEST_PATH_RUSTC="$work_dir/bin/rustc"
     export TEST_REAL_ZIG="$real_zig"
+    export TEST_GIT_CALLS="$work_dir/git-calls.txt"
     export ZIG_GLOBAL_CACHE_DIR="$work_dir/zig-cache"
 
     cat >"$work_dir/bin/git" <<'GIT'
 #!/usr/bin/env bash
 set -eu
+printf '%s\n' "$*" >>"$TEST_GIT_CALLS"
 [[ $1 == -C && $2 == "$TEST_RELEASE_REPO" ]] || exit 1
 shift 2
 case "$*" in
 'rev-parse --show-toplevel') printf '%s\n' "$TEST_RELEASE_REPO" ;;
 'rev-parse --verify HEAD^{commit}') printf '%s\n' "$TEST_RELEASE_COMMIT" ;;
 'status --porcelain=v1 --untracked-files=all') [[ ${TEST_DIRTY:-0} == 0 ]] || printf '?? user-file\n' ;;
+"tag --points-at $TEST_RELEASE_COMMIT") ;;
+"describe --tags --abbrev=0 --exclude= --match v*-fork.* $TEST_RELEASE_COMMIT")
+    [[ -n ${TEST_PREVIOUS_FORK_TAG:-} ]] || exit 128
+    printf '%s\n' "$TEST_PREVIOUS_FORK_TAG"
+    ;;
+"describe --tags --abbrev=0 --exclude= $TEST_RELEASE_COMMIT")
+    [[ -n ${TEST_PREVIOUS_TAG:-} ]] || exit 128
+    printf '%s\n' "$TEST_PREVIOUS_TAG"
+    ;;
+"log --format=- %h %s --max-count=100 refs/tags/"*"..$TEST_RELEASE_COMMIT --")
+    previous_tag=${TEST_PREVIOUS_FORK_TAG:-${TEST_PREVIOUS_TAG:-}}
+    [[ -n $previous_tag && $* == "log --format=- %h %s --max-count=100 refs/tags/$previous_tag..$TEST_RELEASE_COMMIT --" ]] || exit 1
+    printf -- '- feed123 %s\n' "${TEST_HISTORY_SUBJECT:-fixture source history}"
+    ;;
+"log --format=- %h %s --max-count=20 $TEST_RELEASE_COMMIT --")
+    printf -- '- feed123 %s\n' "${TEST_HISTORY_SUBJECT:-fixture source history}"
+    ;;
 *) printf 'unexpected git arguments\n' >&2; exit 1 ;;
 esac
 GIT
@@ -255,10 +339,37 @@ CARGO
     RUSTC=tools/rustc expect_failure 'RUSTC must be an absolute path' "$fixture_root/release.sh" --target "$native_target"
     ZIG='tools\zig' expect_failure 'ZIG must be an absolute path' "$fixture_root/release.sh" --target "$native_target"
     RUSTC='C:rustc.exe' expect_failure 'RUSTC must be an absolute path' "$fixture_root/release.sh" --target "$native_target"
-    "$fixture_root/release.sh" --target "$native_target" >"$work_dir/native-output.txt"
+    notes_file="$work_dir/verified notes.md"
+    printf '%s\n' 'Verified release change for the fixture.' >"$notes_file"
+    display_root="$work_dir/host checkout's project"
+    HERDR_RELEASE_DISPLAY_ROOT="$display_root" \
+        "$fixture_root/release.sh" --target "$native_target" --notes "$notes_file" >"$work_dir/native-output.txt"
     output_dir="$fixture_root/dist/0.9.5-fork.0123456789ab/$native_target"
+    display_dir="$display_root/dist/0.9.5-fork.0123456789ab/$native_target"
     archive="herdr-0.9.5-fork.0123456789ab-$native_target.tar.gz"
     [[ -f $output_dir/$archive && -f $output_dir/release-notes.md ]] || fail 'release artifacts are missing'
+    grep -F 'Release files created locally' "$work_dir/native-output.txt" >/dev/null || fail 'successful release summary is missing'
+    grep -Fx "Source commit: $TEST_RELEASE_COMMIT" "$work_dir/native-output.txt" >/dev/null || fail 'release summary omitted the full source commit'
+    grep -Fx 'Suggested tag: v0.9.5-fork.0123456789ab (not created by this script; availability not checked)' "$work_dir/native-output.txt" >/dev/null || fail 'release summary misreported the suggested tag'
+    grep -Fx "Target: $native_target" "$work_dir/native-output.txt" >/dev/null || fail 'release summary omitted the target'
+    grep -Fx "Upload: $display_dir/$archive" "$work_dir/native-output.txt" >/dev/null || fail 'release summary omitted the host archive upload path'
+    grep -Fx "Upload: $display_dir/$archive.sha256" "$work_dir/native-output.txt" >/dev/null || fail 'release summary omitted the host checksum upload path'
+    grep -Fx "Metadata: $display_dir/release-metadata.txt" "$work_dir/native-output.txt" >/dev/null || fail 'release summary omitted the host metadata path'
+    grep -Fx "Description: $display_dir/release-notes.md" "$work_dir/native-output.txt" >/dev/null || fail 'release summary omitted the host notes path'
+    grep -F 'Verified release change for the fixture.' "$work_dir/native-output.txt" >/dev/null || fail 'release summary omitted the supplied notes content'
+    grep -F 'Source files to commit: none' "$work_dir/native-output.txt" >/dev/null || fail 'release summary omitted the source commit guidance'
+    grep -F "git tag -a v0.9.5-fork.0123456789ab $TEST_RELEASE_COMMIT" "$work_dir/native-output.txt" >/dev/null || fail 'suggested tag command is not bound to the built commit'
+    grep -Fi 'push' "$work_dir/native-output.txt" >/dev/null || fail 'release summary omitted manual push guidance'
+    grep -Fi 'upload' "$work_dir/native-output.txt" >/dev/null || fail 'release summary omitted manual upload guidance'
+    if grep -F 'TODO:' "$work_dir/native-output.txt" >/dev/null; then
+        fail 'verified supplied notes were replaced by a TODO'
+    fi
+    if grep -E ' (describe|log) | tag --points-at ' "$TEST_GIT_CALLS" >/dev/null; then
+        fail 'release with custom notes unexpectedly queried source history'
+    fi
+    if grep -F "$fixture_root/dist/" "$work_dir/native-output.txt" >/dev/null; then
+        fail 'release summary exposed the container output path instead of the host path'
+    fi
     (cd "$output_dir" && sha256sum -c "$archive.sha256")
     tar -tzf "$output_dir/$archive" >"$work_dir/contents.txt"
     grep -Fx 'herdr' "$work_dir/contents.txt" >/dev/null || fail 'archive is missing its executable'
@@ -278,16 +389,41 @@ CARGO
         expect_failure 'dynamic interpreter' "$fixture_root/release.sh" --target "$native_target"
 
     TEST_RELEASE_COMMIT=3333333333333333333333333333333333333333 \
+        TEST_PREVIOUS_FORK_TAG=v0.9.4-fork.previous TEST_PREVIOUS_TAG=v0.9.5 \
+        TEST_HISTORY_SUBJECT='fork-tag source change' \
         TEST_REJECT_PATH_RUSTC=1 TEST_REJECT_PATH_ZIG=1 TEST_RUSTC_LABEL=custom \
         RUSTC="$work_dir/custom tools/rustc" ZIG="$work_dir/custom tools/zig" \
         "$fixture_root/release.sh" --target "$native_target" >"$work_dir/custom-tools-output.txt"
     grep -Fx 'rustc=rustc 1.96.1 (custom fixture)' \
         "$fixture_root/dist/0.9.5-fork.333333333333/$native_target/release-metadata.txt" >/dev/null ||
         fail 'release metadata did not record the custom Rust compiler'
+    grep -F "Changes since local tag \`v0.9.4-fork.previous\`" "$work_dir/custom-tools-output.txt" >/dev/null || fail 'draft notes did not prefer the previous fork tag'
+    grep -F -- '- feed123 fork-tag source change' "$work_dir/custom-tools-output.txt" >/dev/null || fail 'draft notes omitted commits after the fork tag'
+    if grep -F 'describe --tags --abbrev=0 --exclude= 3333333333333333333333333333333333333333' "$TEST_GIT_CALLS" >/dev/null; then
+        fail 'a previous fork tag unnecessarily fell back to another tag'
+    fi
+
+    TEST_RELEASE_COMMIT=4444444444444444444444444444444444444444 \
+        TEST_PREVIOUS_TAG=v0.9.5 TEST_HISTORY_SUBJECT='ordinary-tag source change' \
+        "$fixture_root/release.sh" --target "$native_target" >"$work_dir/ordinary-tag-output.txt"
+    grep -F "Changes since local tag \`v0.9.5\`" "$work_dir/ordinary-tag-output.txt" >/dev/null || fail 'draft notes did not fall back to the ordinary tag'
+    grep -F -- '- feed123 ordinary-tag source change' "$work_dir/ordinary-tag-output.txt" >/dev/null || fail 'draft notes omitted commits after the ordinary tag'
 
     "$fixture_root/release.sh" --target "$foreign_target" >"$work_dir/foreign-output.txt"
     grep -Fx 'packaged_version_smoke_test=not-run-foreign-target' \
         "$fixture_root/dist/0.9.5-fork.0123456789ab/$foreign_target/release-metadata.txt" >/dev/null || fail 'foreign target smoke test was misreported'
+    grep -F 'not-run-foreign-target' "$work_dir/foreign-output.txt" >/dev/null || fail 'release summary omitted the foreign smoke-test limitation'
+    grep -F '**TODO:**' "$work_dir/foreign-output.txt" >/dev/null || fail 'release summary omitted the missing-notes reminder'
+    grep -F 'No earlier local tag could be selected' "$work_dir/foreign-output.txt" >/dev/null || fail 'draft notes omitted the missing-tag baseline'
+    grep -F -- '- feed123 fixture source history' "$work_dir/foreign-output.txt" >/dev/null || fail 'draft notes omitted recent commits when there is no tag'
+    grep -F "herdr-0.9.5-fork.0123456789ab-$foreign_target.tar.gz" "$work_dir/foreign-output.txt" >/dev/null || fail 'foreign release summary omitted its archive'
+    if grep -F "$archive" "$work_dir/foreign-output.txt" >/dev/null; then
+        fail 'foreign release summary presented a previous target archive'
+    fi
+    if grep -E '(^|[[:space:]])(push|commit)([[:space:]]|$)|(^|[[:space:]])tag[[:space:]]+(-a|--annotate|-f|--force)' "$TEST_GIT_CALLS" >/dev/null; then
+        fail 'release preparation attempted to mutate Git state'
+    fi
+    (test_real_git_history "$fixture_root" "$native_target" "$original_path" "$real_git")
 
     cat >"$work_dir/bin/docker" <<'DOCKER'
 #!/usr/bin/env bash
