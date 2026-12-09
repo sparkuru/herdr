@@ -80,3 +80,41 @@ Added automatic Space and Agent sidebar colors, selection and hover states, and 
 ### Next Steps
 
 - Run Windows cross-lint when a configured Windows SDK is available.
+
+
+## Session 3: Build fork releases and disable self-updates
+<!-- trellis-session: v=2 fp=a30aec4f9637274b -->
+
+**Date**: 2026-12-09
+**Task**: Build fork releases and disable self-updates
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Add upstream-versioned fork releases, disable application self-update, and preserve endpoint and remote-install compatibility.
+
+### Main Changes
+
+- Build five Linux-hosted targets with static application linkage, SDK preflight, checksums and dependency notices.
+- Disable upstream application updates and installer downloads; protect cached endpoint presentation and explicit fork remote installation.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `177d92af` | feat: add fork release builds and disable self-updates |
+
+### Testing
+
+- [OK] just check: 4177 Rust tests, 173 maintenance tests, Windows cross lint, UI, integration and documentation checks passed; expected skips recorded in the task.
+- [OK] Built all five targets from one temporary snapshot; smoke-tested Linux natively/QEMU, macOS on a Mac/Rosetta, and Windows under Wine.
+- [OK] PowerShell syntax and installer digest logic passed; native Windows installer regression remains unverified.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Run the Windows installer regression on native Windows when such an environment is available.
