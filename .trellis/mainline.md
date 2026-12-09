@@ -7,9 +7,9 @@
 - owner decision: the user requested Trellis Plus initialization and a durable FORK DIY upstream policy on 2026-12-07
 - parent task: none; initialization evidence is in `.trellis/tasks/archive/2026-12/00-bootstrap-guidelines/`
 
-## Current user-requested task
+## Completed user-requested task
 
-- `.trellis/tasks/12-08-fork-release-no-self-update/`: prepare upstream-versioned fork releases and disable application self-update; task artifacts track scope, implementation and verification.
+- `.trellis/tasks/archive/2026-12/12-08-fork-release-no-self-update/`: upstream-versioned fork releases and disabled application self-update; task artifacts record implementation and verification.
 
 ## Requirements and sources
 
@@ -31,6 +31,7 @@
 | order | task | state | readiness and evidence |
 | --- | --- | --- | --- |
 | 1 | `.trellis/tasks/archive/2026-12/00-bootstrap-guidelines/` | completed | Linux build and checks passed; the user accepted recording Windows cross-checking as unverified for this archive. |
+| 2 | `.trellis/tasks/archive/2026-12/12-08-fork-release-no-self-update/` | completed | Five Linux-hosted release targets and `just check` passed; Windows installer runtime limitations are recorded in the task. |
 
 ## Evidence and decisions
 
@@ -38,3 +39,4 @@
 - `hako` provides the verified Linux container development entry. The archived task records the checks and the user's acceptance of the missing Windows SDK check; `git log -- .trellis/tasks/archive/2026-12/00-bootstrap-guidelines/` identifies the archive commit once committed.
 - Fork exclusions remove the upstream-tracked paths listed in `AGENTS.md` while preserving ignored local Trellis skills and unrelated worktree data.
 - On 2026-12-08 the user accepted automatic Space and Agent sidebar colors. Its implementation and verification evidence are archived in `.trellis/tasks/archive/2026-12/12-08-space-auto-colors/`.
+- The fork release workflow keeps the upstream Cargo version, identifies the fork commit, and disables application self-update. The archived task records cross-build validation and the remaining native Windows installer test limitation.
