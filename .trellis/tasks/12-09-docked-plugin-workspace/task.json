@@ -1,0 +1,30 @@
+{
+  "id": "docked-plugin-workspace",
+  "name": "docked-plugin-workspace",
+  "title": "Docked plugin workspace and file preview",
+  "description": "Plan a docked right-side plugin host, a file and Git plugin, and central file previews",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P2",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-09",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-09-docked-plugin-host",
+    "12-09-file-git-plugin",
+    "12-09-central-file-preview"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

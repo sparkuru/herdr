@@ -1,0 +1,9 @@
+{"file": ".trellis/mainline.md", "reason": "Project state and established sidebar color decisions"}
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "Shared project policy index"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "Evidence based defect investigation and preservation"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "Resource limited development and appropriate validation"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "TUI status and space color architectural contracts"}
+{"file": ".trellis/spec/guides/index.md", "reason": "Shared engineering thinking guides"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Trace status from detection through client presentation"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Reuse existing status and rendering mechanisms"}
+{"file": ".trellis/tasks/12-09-agent-sidebar-ask-indicator/research/baseline.md", "reason": "Current evidence, unknowns and reproduction constraints"}

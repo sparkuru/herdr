@@ -1,0 +1,11 @@
+{"file": ".trellis/mainline.md", "reason": "Project mainline and scope context"}
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "Shared project policy index"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "Development principles"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "Development and validation workflow"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Herdr client server and TUI architecture"}
+{"file": ".trellis/spec/guides/index.md", "reason": "Shared thinking guide index"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Cross layer data flow and compatibility guidance"}
+{"file": ".trellis/tasks/12-09-docked-plugin-workspace/prd.md", "reason": "Cross phase objectives and confirmed requirements"}
+{"file": ".trellis/tasks/12-09-docked-plugin-workspace/research/architecture-evidence.md", "reason": "Current architecture evidence and unresolved tradeoffs"}
+{"file": ".trellis/tasks/12-09-docked-plugin-workspace/research/validation-contract.md", "reason": "Project validation and endpoint compatibility contracts"}
+{"file": ".trellis/tasks/12-09-docked-plugin-workspace/design.md", "reason": "Shared cross phase architecture and compatibility design"}

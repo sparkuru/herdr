@@ -1,0 +1,11 @@
+# Implementation plan: Agent sidebar ask indication
+
+This task remains in planning. The following is a proposed sequence, not authorization to run `task.py start` or edit product code.
+
+1. Reproduce the screenshot with an isolated Codex session and record its version, detection buffer, source arbitration, runtime/API status, and Agent-row appearance with Space colors enabled and disabled. Preserve any pre-existing user manifest overrides; resolve the unavailable `herdr-throwaway-repro` skill before any agent-manifest work.
+2. Trace the pending-question fact and its lifecycle; compare the immediately pre-color source and the actual deployed versions when available. Document the causal evidence and select the smallest mechanism that meets the user-visible and runtime-status requirements.
+3. If an independent current question fact is unavailable, design its server-owned acquisition and compatible optional client projection. Review whether the existing contracts can convey it without repurposing a frozen field, and handle stale data, endpoint identity, reconnects, and older endpoints.
+4. Update only the affected presentation path and any necessary supporting signal path. Preserve actual working/blocked status, dot styles for other states, Space tinting, notification policy, and retained-render behavior.
+5. Add focused behavioral coverage for the new signal and presentation across the identified paths, using synthetic engine inputs and fixtures where appropriate. Validate normal queued messages, transitions and clearing, stale evidence, existing completion, and API status. Do not add bundled-agent screen-classification tests prohibited by `AGENTS.md`.
+6. Run the smallest relevant checks via `./hako just test-one <filter>` after identifying the affected tests. Run the full suite only if shared modules change; run render scaling if the final change widens a render/layout hot path. For an agent-manifest change, perform the required live manifest hot-reload smoke tests, inspect text/ANSI evidence when needed, and keep the distributed catalog aligned.
+7. Update these artifacts with the actual mechanism, named tests, live results, and limitations. Obtain the required final plan review and later implementation authorization before leaving planning.

@@ -66,6 +66,14 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 - Shared files; merge upstream configuration, documentation and `AGENTS.md` changes with the fork adaptations above. Preserve the Trellis journal merge rule and fork-specific ignore rules. Do not automatically run release workflows that expect excluded GitHub files or root README names.
 - Verification; account for the incoming range, verify tracked exclusions and fork-owned files, and run applicable build/documentation checks. Report conflicts, skipped upstream changes, failed checks and existing layout discrepancies. Do not push unless the user asks; follow the commit-message alignment rule below before any commit.
 
+# Development and testing
+
+During development and testing, 
+  build Herdr for Linux amd64 (`x86_64`) only by default. 
+
+Build other targets only when 
+  the user requests a full build or a release.
+
 ---
 
 The original upstream `AGENTS.md` instructions follow. If they conflict with the fork-specific instructions above, follow the fork-specific instructions.
