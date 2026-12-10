@@ -10,6 +10,7 @@
 ## Completed user-requested task
 
 - `.trellis/tasks/archive/2026-12/12-08-fork-release-no-self-update/`: upstream-versioned fork releases and disabled application self-update; task artifacts record implementation and verification.
+- `.trellis/tasks/archive/2026-12/12-09-agent-sidebar-ask-indicator/`: Codex pending-question indication and retirement of the deleted fork release wrapper, completed in `a702bc17`; task artifacts record implementation and verification.
 
 ## Requirements and sources
 

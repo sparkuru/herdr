@@ -6,6 +6,6 @@
 {"file": ".trellis/spec/guides/index.md", "reason": "Shared engineering thinking guides"}
 {"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Trace status from detection through client presentation"}
 {"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Reuse existing status and rendering mechanisms"}
-{"file": ".trellis/tasks/12-09-agent-sidebar-ask-indicator/research/baseline.md", "reason": "Current evidence, unknowns and reproduction constraints"}
+{"file": ".trellis/tasks/archive/2026-12/12-09-agent-sidebar-ask-indicator/research/baseline.md", "reason": "Current evidence, unknowns and reproduction constraints"}
 {"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "Existing fork release and update boundaries for retiring the deleted release.sh"}
-{"file": ".trellis/tasks/12-09-agent-sidebar-ask-indicator/research/release-cleanup.md", "reason": "Release wrapper consumers, preserved safeguards, and verification scope"}
+{"file": ".trellis/tasks/archive/2026-12/12-09-agent-sidebar-ask-indicator/research/release-cleanup.md", "reason": "Release wrapper consumers, preserved safeguards, and verification scope"}

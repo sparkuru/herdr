@@ -118,3 +118,40 @@ Add upstream-versioned fork releases, disable application self-update, and prese
 ### Next Steps
 
 - Run the Windows installer regression on native Windows when such an environment is available.
+
+
+## Session 4: Restore Codex ask indicator and retire release wrapper
+<!-- trellis-session: v=2 fp=57465e51882d3654 -->
+
+**Date**: 2026-12-10
+**Task**: Restore Codex ask indicator and retire release wrapper
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Preserved Codex pending-question indication and retired the deleted fork release wrapper.
+
+### Main Changes
+
+- Keep pending-question indication separate from the working lifecycle and preserve endpoint compatibility.
+- Remove the obsolete release wrapper entry and fixture while retaining hako and installer safeguards.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a702bc17cc3f7f21cb9a520ca96cc663a1f095c5` | fix: show codex ask indicator and retire release wrapper |
+
+### Testing
+
+- [OK] Linux CI: 4197 Rust tests passed, 17 skipped; maintenance and integration checks passed.
+- [OK] Documentation contract checks and Linux release-mode source build passed.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Windows cross-target lint and native Windows installer behavior were not tested under the Linux-only default.
