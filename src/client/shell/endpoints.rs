@@ -156,6 +156,9 @@ impl ClientShellState {
             .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
         {
             endpoint.status = status;
+            if status != ClientEndpointStatus::Online {
+                endpoint.agent_presentation.clear_questions();
+            }
         }
     }
 
@@ -336,6 +339,23 @@ impl ClientShellState {
             endpoint
                 .agent_presentation
                 .receive_completions(Some(generation), projection);
+        }
+    }
+
+    pub(crate) fn set_endpoint_agent_questions(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        generation: u64,
+        projection: crate::protocol::endpoint::EndpointAgentQuestions,
+    ) {
+        if let Some(endpoint) = self
+            .endpoints
+            .iter_mut()
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+        {
+            endpoint
+                .agent_presentation
+                .receive_questions(Some(generation), projection);
         }
     }
 

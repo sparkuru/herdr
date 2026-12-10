@@ -13,6 +13,7 @@ use super::*;
 pub(super) struct AgentRow {
     pub(super) pane_id: String,
     pub(super) status: crate::api::schema::AgentStatus,
+    pub(super) indicator_status: crate::api::schema::AgentStatus,
     pub(super) focused: bool,
     pub(super) space_color_index: Option<usize>,
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
@@ -56,6 +57,7 @@ pub(super) fn render_agent_panel(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     endpoint: &ClientEndpointId,
+    questions: Option<&std::collections::HashSet<String>>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
@@ -69,7 +71,7 @@ pub(super) fn render_agent_panel(
         return;
     }
 
-    let rows = agent_rows(snapshot, config, None, endpoint);
+    let rows = agent_rows(snapshot, config, None, endpoint, questions);
     render_agent_list(
         buffer,
         area,
@@ -241,10 +243,20 @@ pub(super) fn agent_rows(
     config: &ClientShellConfig,
     machine: Option<&str>,
     endpoint: &ClientEndpointId,
+    questions: Option<&std::collections::HashSet<String>>,
 ) -> Vec<AgentRow> {
     ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
         .into_iter()
-        .filter_map(|pane_id| agent_row(snapshot, &pane_id, config, machine, endpoint))
+        .filter_map(|pane_id| {
+            agent_row(
+                snapshot,
+                &pane_id,
+                config,
+                machine,
+                endpoint,
+                questions.is_some_and(|questions| questions.contains(&pane_id)),
+            )
+        })
         .collect()
 }
 
@@ -254,6 +266,7 @@ pub(super) fn agent_row(
     config: &ClientShellConfig,
     machine: Option<&str>,
     endpoint: &ClientEndpointId,
+    pending_question: bool,
 ) -> Option<AgentRow> {
     let agent = snapshot
         .agents
@@ -317,12 +330,24 @@ pub(super) fn agent_row(
     Some(AgentRow {
         pane_id: agent.pane_id.clone(),
         status: agent.agent_status,
+        indicator_status: question_indicator_status(agent.agent_status, pending_question),
         focused: agent.focused,
         space_color_index: config
             .auto_space_colors
             .then(|| super::space_colors::accent_index(endpoint, &agent.workspace_id)),
         rows,
     })
+}
+
+pub(super) fn question_indicator_status(
+    status: crate::api::schema::AgentStatus,
+    pending_question: bool,
+) -> crate::api::schema::AgentStatus {
+    if pending_question && status == crate::api::schema::AgentStatus::Working {
+        crate::api::schema::AgentStatus::Blocked
+    } else {
+        status
+    }
 }
 
 pub(super) fn render_agent_row(
@@ -362,8 +387,8 @@ pub(super) fn render_agent_row(
     let status_style = Style::default().fg(status_color(row.status, palette));
     let secondary = Style::default().fg(palette.overlay0);
     let icon = (
-        status_icon(row.status, config.status_indicators),
-        Style::default().fg(status_color(row.status, palette)),
+        status_icon(row.indicator_status, config.status_indicators),
+        Style::default().fg(status_color(row.indicator_status, palette)),
     );
     let rows = if row.rows.is_empty() {
         vec![vec![crate::ui::ResolvedToken {

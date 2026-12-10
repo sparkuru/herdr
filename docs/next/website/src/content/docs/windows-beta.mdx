@@ -7,7 +7,7 @@ Native Windows support is generally available.
 
 Herdr on Windows uses ConPTY and Windows process/runtime behavior instead of the Unix PTY model Herdr was originally built around. Most core workflows are supported, but some capabilities differ from Linux and macOS or remain platform-dependent. Windows may receive more platform-specific fixes as those remaining gaps close.
 
-Download a Windows x86_64 package from the [fork releases](https://github.com/sparkuru/herdr/releases), or build it using the [fork release guide](https://github.com/sparkuru/herdr/blob/master/docs/fork-release.md). Verify the checksum and keep `herdr.exe` alongside the extracted `conpty/` directory. Add the extracted directory to PATH or run the executable from there.
+Download a Windows x86_64 package from the [fork releases](https://github.com/sparkuru/herdr/releases) and verify its checksum, or build it using the [fork build guide](https://github.com/sparkuru/herdr/blob/master/docs/fork-release.md). Keep `herdr.exe` alongside the `conpty/` directory. Add the directory to PATH or run the executable from there.
 
 This fork does not install application updates itself. To update, build or download another fork package, extract it to a new directory, and update PATH. Keep the old directory while running processes still use its files.
 

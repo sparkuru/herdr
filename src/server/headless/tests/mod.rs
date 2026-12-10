@@ -32,10 +32,14 @@ fn client_shell_projection(
     };
     let completions: protocol::endpoint::EndpointAgentCompletions =
         serde_json::from_str(&read_control(protocol::endpoint::AGENT_COMPLETIONS_KIND)).unwrap();
+    let questions: protocol::endpoint::EndpointAgentQuestions =
+        serde_json::from_str(&read_control(protocol::endpoint::AGENT_QUESTIONS_KIND)).unwrap();
     let snapshot: Box<protocol::ClientShellSnapshot> =
         serde_json::from_str(&read_control(protocol::endpoint::ENDPOINT_SNAPSHOT_KIND)).unwrap();
     assert_eq!(completions.boot_id, snapshot.boot_id);
     assert_eq!(completions.revision, snapshot.revision);
+    assert_eq!(questions.boot_id, snapshot.boot_id);
+    assert_eq!(questions.revision, snapshot.revision);
     (snapshot, completions)
 }
 

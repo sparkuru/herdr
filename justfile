@@ -15,16 +15,16 @@ test:
 maintenance-test:
     {{python}} -m unittest scripts.test_agent_detection_manifest_check scripts.test_changelog scripts.test_config_reference_check scripts.test_docs_translation_parity scripts.test_hermes_integration_asset scripts.test_package_windows_conpty scripts.test_preview scripts.test_release scripts.test_release_licenses scripts.test_release_macos scripts.test_unix_installer scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_windows_cross scripts.test_windows_input
     bun test scripts/release-workflows.test.ts
-    just fork-release-test
+    just hako-test
 
-# The release fixture validates ELF behavior and needs Linux tools.
+# Validate the development wrapper without running a container.
 [unix]
-fork-release-test:
-    @if [ "$(uname -s)" = Linux ]; then bash scripts/test-fork-release.sh; else printf '%s\n' 'Skipping Linux-only fork release fixture.'; fi
+hako-test:
+    bash scripts/test-hako.sh
 
 [windows]
-fork-release-test:
-    @echo Skipping Linux-only fork release fixture.
+hako-test:
+    @echo Skipping Unix hako wrapper fixture.
 
 # Local interactive Windows Terminal input qualification (never runs in normal CI).
 [windows]

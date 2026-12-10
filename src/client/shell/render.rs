@@ -321,6 +321,11 @@ pub(super) fn render_shell(
                 config,
                 state.active_endpoint_id,
                 state
+                    .endpoints
+                    .iter()
+                    .find(|endpoint| endpoint.endpoint_id == *state.active_endpoint_id)
+                    .map(|endpoint| endpoint.agent_presentation.questions()),
+                state
                     .selected_workspace_id
                     .map(|target| target.workspace_id.as_str()),
                 &mut hits,

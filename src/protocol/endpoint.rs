@@ -31,12 +31,21 @@ pub const AGENT_VIEW_PROJECTION_CAPABILITY: &str = "agent_view_projection";
 pub const AGENT_VIEW_PROJECTION_KIND: &str = "endpoint.agent-view.v1";
 pub const AGENT_COMPLETIONS_CAPABILITY: &str = "agent_completions";
 pub const AGENT_COMPLETIONS_KIND: &str = "endpoint.agent-completions.v1";
+pub const AGENT_QUESTIONS_CAPABILITY: &str = "agent_questions";
+pub const AGENT_QUESTIONS_KIND: &str = "endpoint.agent-questions.v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointAgentCompletions {
     pub boot_id: String,
     pub revision: u64,
     pub completions: std::collections::BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointAgentQuestions {
+    pub boot_id: String,
+    pub revision: u64,
+    pub pending: std::collections::BTreeSet<String>,
 }
 
 fn default_true() -> bool {
@@ -122,6 +131,15 @@ pub fn agent_completions_message(
     })
 }
 
+pub fn agent_questions_message(
+    projection: &EndpointAgentQuestions,
+) -> serde_json::Result<ServerMessage> {
+    Ok(ServerMessage::EndpointControl {
+        kind: AGENT_QUESTIONS_KIND.into(),
+        data: serde_json::to_string(projection)?,
+    })
+}
+
 pub fn agent_view_projection_message(
     boot_id: &str,
     revision: u64,
@@ -174,6 +192,7 @@ impl EndpointServerWelcome {
                 HEALTH_CHECK_CAPABILITY.into(),
                 AGENT_VIEW_PROJECTION_CAPABILITY.into(),
                 AGENT_COMPLETIONS_CAPABILITY.into(),
+                AGENT_QUESTIONS_CAPABILITY.into(),
             ],
             error: None,
         }
@@ -385,6 +404,7 @@ mod tests {
                 HEALTH_CHECK_CAPABILITY.to_string(),
                 AGENT_VIEW_PROJECTION_CAPABILITY.to_string(),
                 AGENT_COMPLETIONS_CAPABILITY.to_string(),
+                AGENT_QUESTIONS_CAPABILITY.to_string(),
             ]
         );
     }

@@ -1,6 +1,323 @@
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::detect::{Agent, AgentDetection, AgentState};
+use crate::events::AppEvent;
+use crate::layout::PaneId;
+
+use super::terminal::PaneTerminal;
+
+const QUESTION_FOREGROUND_RECHECK: Duration = Duration::from_secs(1);
+const QUESTION_UNIDENTIFIED_RECHECK: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct QuestionOwner {
+    pid: u32,
+    start_token: u64,
+}
+
+#[derive(Default)]
+struct PendingQuestionAdmission {
+    session_generation: Option<u64>,
+    owner: Option<QuestionOwner>,
+    awaiting_clear: bool,
+}
+
+impl PendingQuestionAdmission {
+    fn observe_session(&mut self, generation: u64) {
+        // A new session can inherit the previous session's still-visible controls.
+        if self.session_generation.map_or(generation > 1, |previous| {
+            previous != generation && (previous != 0 || generation > 1)
+        }) {
+            self.awaiting_clear = true;
+        }
+        self.session_generation = Some(generation);
+    }
+
+    fn observe(&mut self, generation: u64, owner: Option<QuestionOwner>, candidate: bool) -> bool {
+        self.observe_session(generation);
+        let Some(owner) = owner else {
+            return false;
+        };
+        if self.owner.is_some_and(|previous| previous != owner) {
+            self.awaiting_clear = true;
+        }
+        self.owner = Some(owner);
+        if !candidate {
+            self.awaiting_clear = false;
+            return false;
+        }
+        !self.awaiting_clear
+    }
+}
+
+#[derive(Default)]
+struct QuestionOwnerCache {
+    checked_at: Option<Instant>,
+    owner: Option<QuestionOwner>,
+    unidentified_group: Option<(u32, Instant)>,
+}
+
+impl QuestionOwnerCache {
+    fn probe_due(&self, now: Instant) -> bool {
+        self.checked_at
+            .is_none_or(|checked| now.duration_since(checked) >= QUESTION_FOREGROUND_RECHECK)
+    }
+
+    fn clear(&mut self) {
+        self.checked_at = None;
+        self.owner = None;
+        self.unidentified_group = None;
+    }
+
+    fn unidentified_group_to_skip(&self, now: Instant) -> Option<u32> {
+        self.unidentified_group
+            .filter(|(_, checked)| now.duration_since(*checked) < QUESTION_UNIDENTIFIED_RECHECK)
+            .map(|(group, _)| group)
+    }
+
+    fn record_probe(
+        &mut self,
+        observation: QuestionForegroundObservation,
+        now: Instant,
+    ) -> Option<QuestionOwner> {
+        match observation {
+            QuestionForegroundObservation::Owner(owner) => {
+                self.unidentified_group = None;
+                Some(owner)
+            }
+            QuestionForegroundObservation::Unknown {
+                group,
+                attempted_discovery,
+            } => {
+                if attempted_discovery {
+                    self.unidentified_group = group.map(|group| (group, now));
+                }
+                None
+            }
+        }
+    }
+}
+
+enum QuestionForegroundObservation {
+    Owner(QuestionOwner),
+    Unknown {
+        group: Option<u32>,
+        attempted_discovery: bool,
+    },
+}
+
+fn question_foreground_owner(
+    shell_pid: u32,
+    previous: Option<QuestionOwner>,
+    unidentified_group_to_skip: Option<u32>,
+) -> QuestionForegroundObservation {
+    question_foreground_owner_with(
+        shell_pid,
+        previous,
+        unidentified_group_to_skip,
+        crate::detect::foreground_process_group_id,
+        crate::platform::live_pane_process_group,
+        |shell_pid, foreground| {
+            let probe = super::probe_foreground_process(shell_pid, Some(foreground));
+            probe
+                .agent_pid
+                .filter(|_| probe.agent == Some(Agent::Codex))
+                .and_then(|pid| {
+                    crate::platform::process_start_token(pid)
+                        .map(|start_token| QuestionOwner { pid, start_token })
+                })
+        },
+    )
+}
+
+fn question_foreground_owner_with(
+    shell_pid: u32,
+    previous: Option<QuestionOwner>,
+    unidentified_group_to_skip: Option<u32>,
+    foreground_group: impl Fn(u32) -> Option<u32>,
+    live_group: impl Fn(u32, u32, u64) -> Option<u32>,
+    discover_owner: impl FnOnce(u32, u32) -> Option<QuestionOwner>,
+) -> QuestionForegroundObservation {
+    let Some(foreground) = foreground_group(shell_pid) else {
+        return QuestionForegroundObservation::Unknown {
+            group: None,
+            attempted_discovery: false,
+        };
+    };
+    if let Some(owner) = previous.filter(|owner| {
+        live_group(shell_pid, owner.pid, owner.start_token) == Some(foreground)
+            && foreground_group(shell_pid) == Some(foreground)
+    }) {
+        return QuestionForegroundObservation::Owner(owner);
+    }
+    if unidentified_group_to_skip == Some(foreground) {
+        return QuestionForegroundObservation::Unknown {
+            group: Some(foreground),
+            attempted_discovery: false,
+        };
+    }
+    let owner = discover_owner(shell_pid, foreground).filter(|owner| {
+        live_group(shell_pid, owner.pid, owner.start_token) == Some(foreground)
+            && foreground_group(shell_pid) == Some(foreground)
+    });
+    match owner {
+        Some(owner) => QuestionForegroundObservation::Owner(owner),
+        None => QuestionForegroundObservation::Unknown {
+            group: Some(foreground),
+            attempted_discovery: true,
+        },
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PendingQuestionScan {
+    revision: Option<u64>,
+    candidate: Option<bool>,
+    pending: Option<bool>,
+    epoch: u64,
+    admission: PendingQuestionAdmission,
+    foreground: QuestionOwnerCache,
+}
+
+impl PendingQuestionScan {
+    pub(super) fn invalidate(&mut self) {
+        self.revision = None;
+    }
+
+    fn needs_foreground(&self, candidate: bool) -> bool {
+        candidate || self.admission.awaiting_clear || self.admission.owner.is_some()
+    }
+
+    fn record_foreground_owner(&mut self, owner: Option<QuestionOwner>) -> bool {
+        let changed = owner.is_some() && self.foreground.owner != owner;
+        self.foreground.owner = owner;
+        if changed {
+            // Cached text can belong to the previously foregrounded process.
+            self.revision = None;
+            self.candidate = None;
+        }
+        changed
+    }
+
+    fn record_candidate(&mut self, candidate: bool, revision: u64, reusable: bool) {
+        if self.candidate.is_some_and(|previous| previous != candidate) {
+            // A state transition must not use foreground ownership cached before it.
+            self.foreground.checked_at = None;
+        }
+        self.revision = reusable.then_some(revision);
+        self.candidate = Some(candidate);
+    }
+
+    async fn publish(
+        &mut self,
+        events: &tokio::sync::mpsc::Sender<AppEvent>,
+        pane_id: PaneId,
+        epoch: u64,
+        observed_at: Instant,
+        pending: bool,
+    ) {
+        if Some(pending) != self.pending {
+            self.pending = Some(pending);
+            let _ = events
+                .send(AppEvent::PendingQuestionChanged {
+                    pane_id,
+                    pending,
+                    scan_epoch: epoch,
+                    observed_at,
+                })
+                .await;
+        }
+    }
+
+    pub(super) async fn refresh(
+        &mut self,
+        terminal: &PaneTerminal,
+        content_seq: &AtomicU64,
+        detection_content_seq: &AtomicU64,
+        events: &tokio::sync::mpsc::Sender<AppEvent>,
+        pane_id: PaneId,
+        shell_pid: u32,
+    ) {
+        let epoch = terminal.question_detection_epoch();
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            self.revision = None;
+            self.candidate = None;
+            self.pending = None;
+            self.foreground.clear();
+        }
+        if !terminal.question_detection_enabled() {
+            self.revision = None;
+            self.candidate = None;
+            self.pending = None;
+            self.foreground.clear();
+            return;
+        }
+        let generation = terminal.question_detection_session_generation();
+        self.admission.observe_session(generation);
+        let revision = detection_content_seq.load(Ordering::Acquire);
+        let observed_at = Instant::now();
+        let before = content_seq.load(Ordering::Acquire);
+        if !before.is_multiple_of(2) {
+            return;
+        }
+        if self.revision != Some(revision) || self.candidate.is_none() {
+            let (screen, reusable) = terminal.detection_text_for_cache();
+            let after = content_seq.load(Ordering::Acquire);
+            if before != after
+                || !after.is_multiple_of(2)
+                || terminal.question_detection_epoch() != epoch
+                || !terminal.question_detection_enabled()
+            {
+                return;
+            }
+            let candidate = crate::detect::manifest::has_pending_question(Agent::Codex, &screen);
+            self.record_candidate(candidate, revision, reusable);
+        }
+        let candidate = self.candidate.unwrap_or(false);
+        let needs_owner = self.needs_foreground(candidate);
+        if needs_owner && self.foreground.probe_due(observed_at) {
+            let previous = self.foreground.owner.or(self.admission.owner);
+            let unidentified_group_to_skip =
+                self.foreground.unidentified_group_to_skip(observed_at);
+            self.foreground.checked_at = Some(observed_at);
+            let observation = tokio::task::spawn_blocking(move || {
+                question_foreground_owner(shell_pid, previous, unidentified_group_to_skip)
+            })
+            .await
+            .unwrap_or(QuestionForegroundObservation::Unknown {
+                group: None,
+                attempted_discovery: false,
+            });
+            if terminal.question_detection_epoch() != epoch
+                || !terminal.question_detection_enabled()
+            {
+                self.revision = None;
+                return;
+            }
+            self.foreground.checked_at = Some(Instant::now());
+            let owner = self.foreground.record_probe(observation, Instant::now());
+            let changed_owner = self.record_foreground_owner(owner);
+            if changed_owner {
+                self.publish(events, pane_id, epoch, observed_at, false)
+                    .await;
+                return;
+            }
+            if content_seq.load(Ordering::Acquire) != before {
+                self.revision = None;
+                return;
+            }
+        } else if !needs_owner {
+            self.foreground.clear();
+        }
+        let pending = self
+            .admission
+            .observe(generation, self.foreground.owner, candidate);
+        self.publish(events, pane_id, epoch, observed_at, pending)
+            .await;
+    }
+}
 
 pub(super) const AGENT_PENDING_IDLE_RECHECK: std::time::Duration =
     std::time::Duration::from_millis(100);
@@ -390,6 +707,230 @@ pub(super) fn mark_detection_content_changed(detection_content_seq: &AtomicU64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_question_waits_for_a_clear_screen_after_session_replacement() {
+        let mut admission = PendingQuestionAdmission::default();
+        let codex = QuestionOwner {
+            pid: 10,
+            start_token: 100,
+        };
+
+        assert!(admission.observe(1, Some(codex), true));
+        assert!(!admission.observe(2, Some(codex), true));
+        assert!(!admission.observe(2, Some(codex), true));
+        assert!(!admission.observe(2, None, false));
+        assert!(!admission.observe(2, Some(codex), true));
+        assert!(!admission.observe(2, Some(codex), false));
+        assert!(admission.observe(2, Some(codex), true));
+
+        let mut late_scanner = PendingQuestionAdmission::default();
+        assert!(!late_scanner.observe(2, Some(codex), true));
+        assert!(!late_scanner.observe(2, Some(codex), false));
+        assert!(late_scanner.observe(2, Some(codex), true));
+    }
+
+    #[test]
+    fn pending_question_requires_the_owning_foreground_job() {
+        let mut admission = PendingQuestionAdmission::default();
+        let first = QuestionOwner {
+            pid: 10,
+            start_token: 100,
+        };
+        let replacement = QuestionOwner {
+            pid: 10,
+            start_token: 200,
+        };
+
+        assert!(admission.observe(1, Some(first), true));
+        assert!(!admission.observe(1, None, true));
+        assert!(admission.observe(1, Some(first), true));
+        assert!(!admission.observe(1, Some(replacement), true));
+        assert!(!admission.observe(1, Some(replacement), false));
+        assert!(admission.observe(1, Some(replacement), true));
+    }
+
+    #[test]
+    fn pending_question_recognizes_replacement_after_its_confirmed_clear_screen() {
+        let mut scan = PendingQuestionScan::default();
+        let first = QuestionOwner {
+            pid: 10,
+            start_token: 100,
+        };
+        let replacement = QuestionOwner {
+            pid: 20,
+            start_token: 200,
+        };
+        assert!(!scan.needs_foreground(false));
+        assert!(scan.admission.observe(1, Some(first), true));
+        assert!(!scan.admission.observe(1, Some(first), false));
+        assert!(scan.needs_foreground(false));
+
+        scan.foreground.owner = Some(first);
+        scan.candidate = Some(false);
+        scan.revision = Some(4);
+        assert!(scan.record_foreground_owner(Some(replacement)));
+        assert!(scan.candidate.is_none());
+        assert!(scan.revision.is_none());
+        assert!(!scan.admission.observe(1, None, false));
+        assert!(!scan.admission.observe(1, Some(replacement), false));
+        assert!(scan.admission.observe(1, Some(replacement), true));
+    }
+
+    #[test]
+    fn pending_question_replacement_first_seen_asking_still_needs_a_clear_screen() {
+        let mut admission = PendingQuestionAdmission::default();
+        let first = QuestionOwner {
+            pid: 10,
+            start_token: 100,
+        };
+        let replacement = QuestionOwner {
+            pid: 20,
+            start_token: 200,
+        };
+        assert!(admission.observe(1, Some(first), true));
+        assert!(!admission.observe(1, Some(first), false));
+        assert!(!admission.observe(1, None, false));
+        assert!(!admission.observe(1, Some(replacement), true));
+        assert!(!admission.observe(2, None, false));
+        assert!(!admission.observe(2, Some(replacement), true));
+        assert!(!admission.observe(2, Some(replacement), false));
+        assert!(admission.observe(2, Some(replacement), true));
+    }
+
+    #[test]
+    fn pending_question_rechecks_clear_screen_after_detection_is_reenabled() {
+        let mut scan = PendingQuestionScan::default();
+        let first = QuestionOwner {
+            pid: 10,
+            start_token: 100,
+        };
+        let replacement = QuestionOwner {
+            pid: 20,
+            start_token: 200,
+        };
+        assert!(scan.admission.observe(1, Some(first), true));
+        assert!(!scan.admission.observe(1, Some(first), false));
+
+        // An epoch reset discards cached ownership but retains the last admitted owner.
+        scan.foreground.clear();
+        scan.candidate = Some(false);
+        scan.revision = Some(7);
+        assert!(scan.needs_foreground(false));
+        assert!(scan.record_foreground_owner(Some(replacement)));
+        assert!(scan.candidate.is_none());
+        assert!(!scan.admission.observe(1, None, false));
+        assert!(!scan.admission.observe(1, Some(replacement), true));
+        assert!(!scan.admission.observe(1, Some(replacement), false));
+        assert!(scan.admission.observe(1, Some(replacement), true));
+    }
+
+    #[test]
+    fn pending_question_transition_rechecks_foreground_without_waiting_for_timer() {
+        let mut scan = PendingQuestionScan::default();
+        let now = Instant::now();
+        scan.candidate = Some(false);
+        scan.foreground.checked_at = Some(now);
+        scan.record_candidate(false, 1, true);
+        assert!(!scan.foreground.probe_due(now));
+        scan.record_candidate(true, 2, true);
+        assert!(scan.foreground.probe_due(now));
+    }
+
+    #[test]
+    fn pending_question_unidentified_foreground_limits_full_discovery() {
+        let mut cache = QuestionOwnerCache::default();
+        let now = Instant::now();
+        cache.record_probe(
+            QuestionForegroundObservation::Unknown {
+                group: Some(7),
+                attempted_discovery: true,
+            },
+            now,
+        );
+        assert_eq!(
+            cache.unidentified_group_to_skip(now + Duration::from_secs(1)),
+            Some(7)
+        );
+        assert_eq!(
+            cache.unidentified_group_to_skip(now + QUESTION_UNIDENTIFIED_RECHECK),
+            None
+        );
+    }
+
+    #[test]
+    fn pending_question_reuses_known_foreground_owner_without_process_discovery() {
+        let owner = QuestionOwner {
+            pid: 10,
+            start_token: 100,
+        };
+        let result = question_foreground_owner_with(
+            1,
+            Some(owner),
+            None,
+            |_| Some(7),
+            |_, pid, start| (pid == 10 && start == 100).then_some(7),
+            |_, _| panic!("unchanged owner must not trigger process discovery"),
+        );
+        assert!(matches!(result, QuestionForegroundObservation::Owner(found) if found == owner));
+
+        let result = question_foreground_owner_with(
+            1,
+            Some(owner),
+            Some(8),
+            |_| Some(8),
+            |_, _, _| Some(7),
+            |_, _| panic!("unidentified group must be rate limited"),
+        );
+        assert!(matches!(
+            result,
+            QuestionForegroundObservation::Unknown {
+                group: Some(8),
+                attempted_discovery: false
+            }
+        ));
+
+        let replacement = QuestionOwner {
+            pid: 20,
+            start_token: 200,
+        };
+        let result = question_foreground_owner_with(
+            1,
+            Some(owner),
+            None,
+            |_| Some(8),
+            |_, pid, _| Some(if pid == owner.pid { 7 } else { 8 }),
+            |_, _| Some(replacement),
+        );
+        assert!(
+            matches!(result, QuestionForegroundObservation::Owner(found) if found == replacement)
+        );
+
+        let result = question_foreground_owner_with(
+            1,
+            Some(owner),
+            None,
+            |_| None,
+            |_, _, _| panic!("missing foreground must not be guessed"),
+            |_, _| panic!("missing foreground must not trigger discovery"),
+        );
+        assert!(matches!(
+            result,
+            QuestionForegroundObservation::Unknown { group: None, .. }
+        ));
+    }
+
+    #[test]
+    fn pending_question_foreground_checks_are_rate_limited() {
+        let mut cache = QuestionOwnerCache::default();
+        let now = Instant::now();
+        assert!(cache.probe_due(now));
+        cache.checked_at = Some(now);
+        assert!(!cache.probe_due(now + Duration::from_millis(999)));
+        assert!(cache.probe_due(now + Duration::from_secs(1)));
+        cache.clear();
+        assert!(cache.probe_due(now + Duration::from_millis(1)));
+    }
 
     #[test]
     fn unidentified_text_cache_preserves_text_changes_and_forced_reads() {

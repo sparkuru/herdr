@@ -23,6 +23,7 @@ pub(super) fn snapshot_with_completions(
 ) -> (
     protocol::ClientShellSnapshot,
     protocol::endpoint::EndpointAgentCompletions,
+    protocol::endpoint::EndpointAgentQuestions,
 ) {
     let snapshot = app.session_metadata_snapshot();
     let completions = protocol::endpoint::EndpointAgentCompletions {
@@ -32,6 +33,16 @@ pub(super) fn snapshot_with_completions(
             .agents
             .iter()
             .filter_map(|agent| agent.completion_seq.map(|seq| (agent.pane_id.clone(), seq)))
+            .collect(),
+    };
+    let questions = protocol::endpoint::EndpointAgentQuestions {
+        boot_id: boot_id.to_owned(),
+        revision,
+        pending: snapshot
+            .agents
+            .iter()
+            .filter(|agent| agent.pending_question)
+            .map(|agent| agent.pane_id.clone())
             .collect(),
     };
     let focused_workspace_id = location
@@ -264,7 +275,7 @@ pub(super) fn snapshot_with_completions(
         agents,
         commands: app.client_shell_command_manifest(),
     };
-    (shell, completions)
+    (shell, completions, questions)
 }
 
 pub(super) struct RenderedPaneSurface {
@@ -692,7 +703,9 @@ mod tests {
             .values()
             .all(|runtime| runtime.test_scroll_metrics_reads() == 1));
 
-        let (shell, completions) = snapshot_with_completions(&app, "boot", 9, None, None);
+        let (shell, completions, questions) =
+            snapshot_with_completions(&app, "boot", 9, None, None);
+        assert!(questions.pending.is_empty());
         assert_eq!(shell.panes.len(), 3);
         assert_eq!(shell.agents.len(), 2);
         assert_eq!(shell.focused_pane_id, metadata.focused_pane_id);

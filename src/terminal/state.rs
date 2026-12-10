@@ -148,6 +148,9 @@ pub struct TerminalState {
     agent_name_owner: Option<AgentNameOwner>,
     managed_agent: Option<ManagedAgent>,
     codex_prompt_ready: bool,
+    pending_question: bool,
+    pending_question_observed_at: Instant,
+    pending_question_session_generation: u64,
     managed_agent_launch_session: Option<crate::agent_resume::PersistedAgentSession>,
     hook_report_sequences: HashMap<String, u64>,
     suppressed_full_lifecycle_hook_reports: HashMap<String, SuppressedFullLifecycleHookReport>,
@@ -191,6 +194,9 @@ impl TerminalState {
             agent_name_owner: None,
             managed_agent: None,
             codex_prompt_ready: false,
+            pending_question: false,
+            pending_question_observed_at: Instant::now(),
+            pending_question_session_generation: 0,
             managed_agent_launch_session: None,
             hook_report_sequences: HashMap::new(),
             suppressed_full_lifecycle_hook_reports: HashMap::new(),
@@ -233,6 +239,38 @@ impl TerminalState {
             self.agent_process_acquisition_pending = true;
         }
         mutation
+    }
+
+    pub(crate) fn pending_question(&self) -> bool {
+        self.pending_question
+    }
+
+    pub(crate) fn pending_question_session_generation(&self) -> u64 {
+        self.pending_question_session_generation
+    }
+
+    pub(crate) fn reset_pending_question_for_session(&mut self, observed_at: Instant) {
+        self.pending_question_session_generation =
+            self.pending_question_session_generation.saturating_add(1);
+        self.pending_question_observed_at = observed_at;
+        if self.pending_question {
+            self.pending_question = false;
+            self.revision = self.revision.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn set_pending_question(&mut self, pending: bool, observed_at: Instant) {
+        if observed_at < self.pending_question_observed_at {
+            return;
+        }
+        self.pending_question_observed_at = observed_at;
+        let pending = pending
+            && self.state == AgentState::Working
+            && self.effective_known_agent() == Some(Agent::Codex);
+        if self.pending_question != pending {
+            self.pending_question = pending;
+            self.revision = self.revision.saturating_add(1);
+        }
     }
 
     #[cfg(unix)]
@@ -2595,6 +2633,13 @@ impl TerminalState {
         let agent_label = self.effective_agent_label().map(str::to_string);
         let known_agent = self.effective_known_agent();
 
+        if previous_known_agent != known_agent || previous_state != state {
+            self.pending_question_observed_at = now;
+            if known_agent != Some(Agent::Codex) || state != AgentState::Working {
+                self.pending_question = false;
+            }
+        }
+
         let presentation = self.effective_presentation_for_state_at(state, now);
         self.clear_expiry_pending_for_hidden_metadata();
 
@@ -2653,6 +2698,34 @@ mod tests {
             agent: agent_label.into(),
             session_ref,
         });
+    }
+
+    #[test]
+    fn pending_question_does_not_change_lifecycle_and_is_cleared_on_exit() {
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Working,
+                agent: Some(Agent::Codex),
+            }),
+            now,
+        );
+        terminal.set_pending_question(true, now + Duration::from_millis(1));
+        assert!(terminal.pending_question());
+        assert_eq!(terminal.state, AgentState::Working);
+
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Idle,
+                agent: Some(Agent::Codex),
+            }),
+            now + Duration::from_millis(3),
+        );
+        assert!(!terminal.pending_question());
+        terminal.set_pending_question(true, now + Duration::from_millis(2));
+        assert!(!terminal.pending_question());
+        assert_eq!(terminal.state, AgentState::Idle);
     }
 
     #[test]

@@ -30,3 +30,46 @@ For a transparent (`Color::Reset`) sidebar, use the reported host background RGB
 ## Remote bridge test fixture framing
 
 The remote bridge expects its output-ready marker on a line of its own. Both the POSIX and Windows remote commands emit a newline before the marker. The child process fixture in `src/remote/process.rs` must do the same: libtest may print its startup message without a trailing newline, which otherwise joins that message and the marker and produces a false early-EOF failure in the bridge tests.
+
+## Scenario: Concurrent agent question indication
+
+### 1. Scope / trigger
+
+A running Codex turn can leave a question pending while its lifecycle remains working. This fact crosses screen detection, runtime state, API projection and the Agent sidebar; it must not replace the lifecycle state or affect automation that waits on it.
+
+### 2. Signatures
+
+- `AgentInfo.pending_question: bool` is an optional JSON field, defaulting to false and omitted when false; `agent_status` retains its existing meaning.
+- The advertised `agent_questions` endpoint capability carries optional `endpoint.agent-questions.v1` control data: `{ "boot_id": string, "revision": u64, "pending": [pane_id, ...] }`. It accompanies the corresponding snapshot instead of extending a frozen codec.
+- A manifest rule with `pending_question = true` requires `min_engine_version >= 4` and a screen region; it cannot also set lifecycle or skip-state outputs. `pending_question_in_manifest` evaluates it independently of the winning lifecycle rule.
+
+### 3. Contracts
+
+Only the indicator for a working Agent with a current pending question receives the existing ask icon/color; status text, Space indication, notifications and automation remain tied to the actual lifecycle. An ordinary queued message must not become a question. Acquisition uses changed detection content, including when a program status owns lifecycle; a terminal read that reports itself non-reusable must be refreshed even without a revision change. Do not depend on user scroll position or an optional terminal title. A screen-based `skip_state_update` viewer match suppresses question evidence. Before accepting a candidate, confirm that the identified Codex process still owns the foreground job; if ownership cannot be established, suppress the independent fact and retry. After session or owner replacement, first observe the controls absent in the verified foreground before accepting another question. Limit and rate-limit ownership probes: an ordinary pane with no previously confirmed question owner needs no probe, and a known owner uses the lightweight identity path until its foreground group changes. Client projection is scoped to endpoint, pane, connection generation, boot ID and snapshot revision; missing, stale or disconnected data clears the indicator. Session and runtime replacement must reject old scan observations.
+
+### 4. Validation & error matrix
+
+| Condition | Required behavior |
+| --- | --- |
+| Question rule with engine below 4, OSC region, or lifecycle output | Reject the manifest as incompatible or invalid. |
+| Current working question disappears, is answered or skipped | Clear the independent fact and restore the normal working indicator. |
+| Old observation, unconfirmed foreground, mismatched snapshot/generation, endpoint offline or missing capability | Do not project a stale ask indicator. |
+| Older compatible client | Continue using the unchanged snapshot/codec; optional control data is ignorable. |
+
+### 5. Good / base / bad cases
+
+- Good: a running agent has `agent_status: "working"` and `pending_question: true`; the Agent dot signals ask while its status label remains working.
+- Base: an ordinary queued message or a vanished question has no `pending_question` field and uses the normal lifecycle indicator.
+- Bad: infer a question from the optional title or historical scrollback, or change `agent_status` to blocked solely to color the dot.
+
+### 6. Tests required
+
+Use synthetic manifests for separate question/lifecycle matching, viewer suppression and validation, and test scan epochs, session replacement, endpoint boot/revision/generation, offline clearing and focus/color projection. Preserve frozen endpoint compatibility tests. For agent-specific rules, capture the actual detection buffer and use the live manifest hot-reload loop from `AGENTS.md` for pending, open, answer/skip and adjacent non-question states; do not freeze a CLI screen or rule ID in unit tests. When pane-scaled rendering changes, run the prescribed 1/15-pane render profile.
+
+### 7. Wrong vs correct
+
+```text
+wrong:   screen question -> agent_status = blocked -> API wait behavior changes
+correct: screen question -> pending_question = true -> Agent indicator only
+         program lifecycle remains working until the agent reports otherwise
+```

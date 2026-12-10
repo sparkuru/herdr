@@ -50,6 +50,7 @@ pub(crate) fn render_collapsed_sidebar(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     endpoint: &ClientEndpointId,
+    questions: Option<&std::collections::HashSet<String>>,
     selected_workspace_id: Option<&str>,
     hits: &mut ShellHitMap,
 ) {
@@ -209,13 +210,17 @@ pub(crate) fn render_collapsed_sidebar(
                 palette.overlay0
             }),
         );
+        let status = super::super::agent_sidebar::question_indicator_status(
+            agent.agent_status,
+            questions.is_some_and(|questions| questions.contains(&agent.pane_id)),
+        );
         put_text(
             buffer,
             rect.x.saturating_add(2),
             rect.y,
             rect.width.saturating_sub(2),
-            status_icon(agent.agent_status, config.status_indicators),
-            Style::default().fg(status_color(agent.agent_status, palette)),
+            status_icon(status, config.status_indicators),
+            Style::default().fg(status_color(status, palette)),
         );
         if agent.focused && automatic_background.is_some() {
             super::super::space_colors::draw_marker(
@@ -519,6 +524,11 @@ pub(crate) fn render_sidebar(
         snapshot,
         config,
         state.active_endpoint_id,
+        state
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == *state.active_endpoint_id)
+            .map(|endpoint| endpoint.agent_presentation.questions()),
         state.agent_scroll,
         hits,
     );

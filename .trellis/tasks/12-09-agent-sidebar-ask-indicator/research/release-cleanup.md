@@ -1,0 +1,34 @@
+# Research: Retired fork release script
+
+- Query: Identify current consumers of the deleted fork-owned `release.sh` and the smallest coherent cleanup while preserving independently useful behavior.
+- Scope: internal repository inspection; no network access or test execution.
+- Date: 2026-12-10.
+
+## Findings
+
+### Current consumers
+
+- `hako:7`, `hako:31` and `hako:160` advertise and dispatch `./hako release` to the missing script. `hako:91` and `hako:100` implement read-only mounts and argument rewriting solely for that dispatch; the generic development-container path starts at `hako:193`. The generic path's resource limits, `--init`, UID/GID identity files, labels, argument forwarding and absence of published ports are separate behavior to preserve.
+- `justfile:14–23` runs `scripts/test-fork-release.sh` as part of maintenance checks. The fixture immediately copies the absent `release.sh` at `scripts/test-fork-release.sh:240`, so `just test` fails after the Rust and earlier maintenance tests. Most of the fixture tests the deleted release script and its special hako route, but `scripts/test-fork-release.sh:428–442` independently checks that generic hako forwards arguments without logging their values, maps the UID and does not publish a port. Preserve those useful checks in a focused hako fixture if retiring the release fixture.
+- `distribution/install.sh:4–7`, `distribution/install.cmd:2–4`, and `distribution/install.ps1:34–37` direct users to the removed hako release command. `scripts/test_unix_installer.py:56–73` asserts that old guidance while also protecting the important no-network/no-overwrite rejection behavior. `distribution/install.ps1:24–39` has a distinct explicit local ZIP mode used by remote bootstrap in `src/remote/attach.rs:1365–1375`; change its guidance without removing that mode.
+- `docs/fork-release.md` describes the retired script throughout, but `distribution/agent-guide.md:28`, the English/Japanese/Chinese next installation and Windows pages, and `.gitignore:16` all expect that guide to exist. Replacing its obsolete instructions with an accurate, limited local-build guide preserves those links. Existing build entry points are `./hako cargo build --release --locked` on the Linux development container and `justfile:93–100` (`cargo build --release --locked` on Unix; the native Windows `scripts/package_windows_conpty.py build-local` path). Do not claim an ordinary build produces the removed script's cross-platform archives, checksums, metadata or notice inventories.
+- `AGENTS.md:40` incorrectly instructs future upstream merges to retain `release.sh`, and `AGENTS.md:52` protects the obsolete release fixture. Update the current fork policy to reflect the user-retired fork script and actual retained tooling; do not automatically classify every possible upstream file named `release.sh` as excluded. The committed deletion is already recorded in project history.
+- `.trellis/spec/trellis-plus/fork-release.md:9–22,31–38,45–51,57–59` describes signatures, artifacts, verification and tests that depended on the retired script; `.trellis/spec/trellis-plus/development.md:9` repeats its cross-build claim, and `.trellis/mainline.md:42` states the old release workflow as current. Update current-facing policy and code-spec while preserving any still-valid independent guarantees below. The prior `.trellis/tasks/archive/2026-12/12-08-fork-release-no-self-update/` PRD and verification are historical evidence; the active task's `research/baseline.md:62` is likewise a dated report of the earlier failing run and should not be rewritten to say it passed.
+
+### Independent consumers and boundaries
+
+- `scripts/release_macos.py:71–98` independently uses `release-macos-cc.sh`, `release-macos-cxx.sh` and `release-zig-ar.sh`; its behavior is covered by `scripts/test_release_macos.py`. `scripts/release_licenses.py` is a standalone inventory utility covered by `scripts/test_release_licenses.py`, and `third_party/index.md:6–8` documents the retained license materials. `release-zig-cc.sh` has no current production reference found outside the retired fixture; retaining it and the other helpers is the narrow choice unless separately directed to remove those tools.
+- `scripts/release.py`, `scripts/test_release.py` and `justfile:197–269` are distinct upstream preview/promotion tooling. Their release recipes perform remote Git fetch/tag/push and are maintainer-only per `AGENTS.md`; they are not the deleted fork release script and must not be run as a replacement.
+- Ordinary builds do not automatically carry the retired script's fork identity: `src/build_info.rs:5–18` defaults to the `stable` channel and base version unless `HERDR_BUILD_CHANNEL`/`HERDR_BUILD_ID` are supplied. If documentation offers optional identity settings, explain their effect without promising a package or provenance verification.
+- Preserve disabled application updates and stale-update presentation filtering (`src/update.rs:2182–2187`, `src/cli.rs:103–105`, `src/app/mod.rs:482–493`, `src/client/shell/state.rs:9–15`), separate manifest/integration updates (`src/app/mod.rs:666–671`), and remote installation boundaries (`src/remote/attach.rs`, `HERDR_REMOTE_BINARY`). Deleting a packaging orchestrator does not authorize enabling upstream application downloads or changing the endpoint wire contract.
+
+### Related specifications and checks
+
+- `.trellis/spec/trellis-plus/index.md` points release/update changes to `fork-release.md` and development changes to `development.md`; existing task contexts were updated by the main session. The user-provided `AGENTS.md` keeps Linux x86_64 as the default development target and requires commit-message alignment before committing.
+- Proportionate checks after implementation: `bash -n hako` and `sh -n distribution/install.sh`; shell lint where available; existing Unix installer and Windows-package tests; the preserved hako fixture; `./hako just maintenance-test`; relevant documentation/context validation and `git diff --check`. The full Rust suite is relevant to the separately requested pending-question changes, but platform builds or publication are not implied by this cleanup. A native Windows installer test and the Windows cross SDK should be reported separately if unavailable.
+
+## Caveats / Not Found
+
+- No standalone non-fixture consumer of `release-zig-cc.sh` was found in the searched current tree; that does not prove it has no manual users. Likewise, retained license files have explicit provenance and should not be removed merely because the orchestrator was deleted.
+- No current release packaging replacement is established by this investigation. Archived release evidence and existing `dist/` artifacts must not be treated as proof that the deleted workflow still works.
+- No external references were consulted and no tests, builds, releases, network operations or Git mutations were run during this research.

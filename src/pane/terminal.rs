@@ -1,6 +1,9 @@
 use std::collections::{hash_map::DefaultHasher, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Mutex,
+};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -233,10 +236,15 @@ struct ProgramStatusInbox {
     latest: Option<ProgramStatusReport>,
 }
 
+static NEXT_QUESTION_DETECTION_EPOCH: AtomicU64 = AtomicU64::new(1);
+
 pub(crate) struct PaneTerminal {
     pub(crate) ghostty: GhosttyPaneTerminal,
     program_status: Mutex<ProgramStatusInbox>,
     pub(super) program_status_ready: Notify,
+    question_detection_enabled: AtomicBool,
+    question_detection_epoch: AtomicU64,
+    question_detection_session_generation: AtomicU64,
 }
 
 impl PaneTerminal {
@@ -245,7 +253,45 @@ impl PaneTerminal {
             ghostty,
             program_status: Mutex::default(),
             program_status_ready: Notify::new(),
+            question_detection_enabled: AtomicBool::new(false),
+            question_detection_epoch: AtomicU64::new(
+                NEXT_QUESTION_DETECTION_EPOCH.fetch_add(1, Ordering::Relaxed),
+            ),
+            question_detection_session_generation: AtomicU64::new(0),
         }
+    }
+
+    pub(super) fn set_question_detection_enabled(&self, enabled: bool, session_generation: u64) {
+        let previous_generation = self
+            .question_detection_session_generation
+            .swap(session_generation, Ordering::AcqRel);
+        let enabled_changed = self
+            .question_detection_enabled
+            .swap(enabled, Ordering::AcqRel)
+            != enabled;
+        if enabled_changed || previous_generation != session_generation {
+            self.invalidate_question_detection();
+        }
+    }
+
+    pub(super) fn invalidate_question_detection(&self) {
+        self.question_detection_epoch.store(
+            NEXT_QUESTION_DETECTION_EPOCH.fetch_add(1, Ordering::Relaxed),
+            Ordering::Release,
+        );
+    }
+
+    pub(super) fn question_detection_enabled(&self) -> bool {
+        self.question_detection_enabled.load(Ordering::Acquire)
+    }
+
+    pub(super) fn question_detection_epoch(&self) -> u64 {
+        self.question_detection_epoch.load(Ordering::Acquire)
+    }
+
+    pub(super) fn question_detection_session_generation(&self) -> u64 {
+        self.question_detection_session_generation
+            .load(Ordering::Acquire)
     }
 
     pub(super) fn queue_program_status_reports(&self, reports: Vec<Option<ProgramStatus>>) {
@@ -3763,6 +3809,31 @@ mod tests {
     use super::*;
     use ratatui::{layout::Rect, style::Color};
     use tokio::sync::mpsc;
+
+    #[test]
+    fn pending_question_epochs_isolate_runtimes_and_session_replacements() {
+        let make_terminal = || {
+            let (tx, _rx) = mpsc::channel(4);
+            let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+            PaneTerminal::new(GhosttyPaneTerminal::new(terminal, tx).unwrap())
+        };
+        let first = make_terminal();
+        let second = make_terminal();
+        first.set_question_detection_enabled(true, 1);
+        second.set_question_detection_enabled(true, 1);
+        let previous_epoch = first.question_detection_epoch();
+        assert_ne!(previous_epoch, second.question_detection_epoch());
+        assert_eq!(first.question_detection_session_generation(), 1);
+
+        first.set_question_detection_enabled(true, 2);
+        assert_ne!(previous_epoch, first.question_detection_epoch());
+        assert_eq!(first.question_detection_session_generation(), 2);
+
+        let replacement_epoch = first.question_detection_epoch();
+        first.set_question_detection_enabled(false, 2);
+        first.set_question_detection_enabled(true, 2);
+        assert_ne!(replacement_epoch, first.question_detection_epoch());
+    }
 
     #[test]
     fn plain_page_keys_host_scroll_for_shell_like_decckm_with_bracketed_paste() {

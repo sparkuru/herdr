@@ -231,6 +231,45 @@ class AgentDetectionManifestCheckTests(unittest.TestCase):
             with self.assertRaisesRegex(check.CheckError, "requires min_engine_version 3"):
                 check.load_manifest_dir(bundled, engine_version=3)
 
+    def test_pending_question_requires_new_engine_and_independent_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "codex.toml"
+            valid = manifest("codex", "2026.06.10.1").replace(
+                "min_engine_version = 1", "min_engine_version = 4"
+            ).replace('state = "idle"', "pending_question = true")
+            path.write_text(valid)
+            check.validate_manifest(path, engine_version=4)
+
+            for invalid, message in (
+                (
+                    valid.replace("min_engine_version = 4", "min_engine_version = 3"),
+                    "requires min_engine_version 4",
+                ),
+                (
+                    valid.replace("min_engine_version = 4", "min_engine_version = 3").replace(
+                        "pending_question = true", "pending_question = false"
+                    ),
+                    "requires min_engine_version 4",
+                ),
+                (
+                    valid.replace("pending_question = true", 'pending_question = true\nstate = "working"'),
+                    "cannot set lifecycle state",
+                ),
+                (
+                    valid.replace("pending_question = true", 'pending_question = true\nregion = "osc_title"'),
+                    "requires a screen region",
+                ),
+                (
+                    valid.replace("pending_question = true", 'pending_question = true\nregion = "osc_progress"'),
+                    "requires a screen region",
+                ),
+                (valid.replace("pending_question = true", 'pending_question = "yes"'), "must be a boolean"),
+            ):
+                with self.subTest(message=message):
+                    path.write_text(invalid)
+                    with self.assertRaisesRegex(check.CheckError, message):
+                        check.validate_manifest(path, engine_version=4)
+
     def test_top_non_empty_lines_requires_canonical_positive_bounded_count(self):
         base_rule = {
             "id": "test",

@@ -1466,6 +1466,23 @@ impl AppState {
                 })
                 .into_iter()
                 .collect(),
+            AppEvent::PendingQuestionChanged {
+                pane_id,
+                pending,
+                observed_at,
+                ..
+            } => {
+                if let Some(terminal_id) = self.workspaces.iter().find_map(|workspace| {
+                    workspace
+                        .pane_state(pane_id)
+                        .map(|pane| pane.attached_terminal_id.clone())
+                }) {
+                    if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
+                        terminal.set_pending_question(pending, observed_at);
+                    }
+                }
+                Vec::new()
+            }
             AppEvent::StateChanged {
                 pane_id,
                 agent,
@@ -1738,6 +1755,9 @@ impl AppState {
                 self.session_dirty = true;
             }
             let mutation = mutation?;
+            if mutation.session_ref_changed {
+                terminal.reset_pending_question_for_session(Instant::now());
+            }
             let completion_reset = mutation.session_ref_changed
                 || mutation
                     .effective_state_change

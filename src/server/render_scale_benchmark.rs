@@ -274,7 +274,7 @@ fn profile_snapshot_encoding(
             }
         }
         let started = Instant::now();
-        let (template, completions) = super::client_shell::snapshot_with_completions(
+        let (template, completions, questions) = super::client_shell::snapshot_with_completions(
             &pipeline.app,
             "bench-boot",
             1,
@@ -292,6 +292,14 @@ fn profile_snapshot_encoding(
             black_box(
                 bincode::serde::encode_to_vec(companion, bincode::config::standard())
                     .expect("benchmark completion projection should frame"),
+            );
+            let mut questions = questions.clone();
+            questions.revision = snapshot.revision;
+            let companion = crate::protocol::endpoint::agent_questions_message(&questions)
+                .expect("benchmark question projection should serialize");
+            black_box(
+                bincode::serde::encode_to_vec(companion, bincode::config::standard())
+                    .expect("benchmark question projection should frame"),
             );
             let message = crate::protocol::endpoint::snapshot_message(&snapshot)
                 .expect("benchmark snapshot should serialize");

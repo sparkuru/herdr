@@ -91,6 +91,13 @@ pub enum AppEvent {
     },
     /// The current Codex input screen is visible during managed startup.
     CodexPromptObserved { pane_id: PaneId, ready: bool },
+    /// An independent live question indication changed without changing lifecycle status.
+    PendingQuestionChanged {
+        pane_id: PaneId,
+        pending: bool,
+        scan_epoch: u64,
+        observed_at: Instant,
+    },
     /// Fallback detector state changed in a pane.
     StateChanged {
         pane_id: PaneId,

@@ -6606,6 +6606,9 @@
             "pane_id": {
               "type": "string"
             },
+            "pending_question": {
+              "type": "boolean"
+            },
             "revision": {
               "format": "uint64",
               "minimum": 0,

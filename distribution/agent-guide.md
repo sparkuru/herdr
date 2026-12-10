@@ -1,6 +1,6 @@
 # Herdr agent guide
 
-Use this guide to help a human understand, set up, or troubleshoot this Herdr fork. It covers Herdr's concept model, setup path, and diagnosis recipes. Installation and updates differ from upstream; use the fork release guide below for those workflows. The upstream documentation at https://herdr.dev/docs/ can explain general behavior, but verify commands against this fork's `--help` before recommending them.
+Use this guide to help a human understand, set up, or troubleshoot this Herdr fork. It covers Herdr's concept model, setup path, and diagnosis recipes. Installation and updates differ from upstream; use the fork build guide below for those workflows. The upstream documentation at https://herdr.dev/docs/ can explain general behavior, but verify commands against this fork's `--help` before recommending them.
 
 If you are running *inside* a Herdr pane (the environment variable `HERDR_ENV=1` is set), Herdr also ships a skill file that teaches you to control Herdr through the `herdr` CLI: https://raw.githubusercontent.com/herdrdev/herdr/master/skills/herdr/SKILL.md. That file teaches you to operate Herdr; this one teaches you to guide a human.
 
@@ -25,7 +25,7 @@ Full concepts page: https://herdr.dev/docs/concepts/
 
 ## Install
 
-Download a package from the [fork releases](https://github.com/sparkuru/herdr/releases) when available, or build from this repository using the [fork release guide](https://github.com/sparkuru/herdr/blob/master/docs/fork-release.md). Verify the checksum before extraction. On Windows, keep `herdr.exe` together with the package's `conpty/` directory. Check the installed version with `herdr --version`.
+Download a package from the [fork releases](https://github.com/sparkuru/herdr/releases) when available and verify its checksum before extraction, or build from this repository using the [fork build guide](https://github.com/sparkuru/herdr/blob/master/docs/fork-release.md). On Windows, keep `herdr.exe` together with the package's `conpty/` directory. Check the installed version with `herdr --version`.
 
 This fork does not update the Herdr application automatically. To upgrade, build a newer fork revision or download and verify a newer fork release, then replace the installed files manually. The upstream installer and upstream package-manager packages install a different build.
 

@@ -107,6 +107,20 @@ impl App {
             }
             ev => ev,
         };
+        if let AppEvent::PendingQuestionChanged {
+            pane_id,
+            scan_epoch,
+            ..
+        } = &ev
+        {
+            let current_epoch = self
+                .find_pane(*pane_id)
+                .and_then(|(_, pane)| self.terminal_runtimes.get(&pane.attached_terminal_id))
+                .map(crate::terminal::TerminalRuntime::question_detection_epoch);
+            if current_epoch != Some(*scan_epoch) {
+                return Vec::new();
+            }
+        }
         if matches!(
             &ev,
             AppEvent::TerminalBell { .. } | AppEvent::ClipboardWrite { .. }

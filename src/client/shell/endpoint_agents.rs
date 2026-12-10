@@ -1,4 +1,4 @@
-use super::render::put_text;
+use super::render::{display_width, put_text};
 use super::*;
 
 pub(super) fn render_collapsed(
@@ -25,27 +25,46 @@ pub(super) fn render_collapsed(
         } else if row.agent.focused {
             buffer.set_style(rect, Style::default().bg(config.palette.active_row_bg));
         }
-        let initial = row.machine_label.chars().next().unwrap_or('?');
+        let mut initial_bytes = [0; 4];
+        let initial = row
+            .machine_label
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .encode_utf8(&mut initial_bytes);
+        let initial_width = display_width(initial);
+        let modifier = if row.stale {
+            Modifier::DIM
+        } else {
+            Modifier::empty()
+        };
+        let foreground = if row.stale {
+            config.palette.overlay0
+        } else {
+            status_color(row.agent.status, &config.palette)
+        };
+        let indicator_foreground = if row.stale {
+            config.palette.overlay0
+        } else {
+            status_color(row.agent.indicator_status, &config.palette)
+        };
         put_text(
             buffer,
             rect.x,
             rect.y,
             rect.width,
-            &format!(
-                "{initial}{}",
-                status_icon(row.agent.status, config.status_indicators)
-            ),
+            initial,
+            Style::default().fg(foreground).add_modifier(modifier),
+        );
+        put_text(
+            buffer,
+            rect.x.saturating_add(initial_width),
+            rect.y,
+            rect.width.saturating_sub(initial_width),
+            status_icon(row.agent.indicator_status, config.status_indicators),
             Style::default()
-                .fg(if row.stale {
-                    config.palette.overlay0
-                } else {
-                    status_color(row.agent.status, &config.palette)
-                })
-                .add_modifier(if row.stale {
-                    Modifier::DIM
-                } else {
-                    Modifier::empty()
-                }),
+                .fg(indicator_foreground)
+                .add_modifier(modifier),
         );
         if row.agent.focused && automatic_background.is_some() {
             if let Some(index) = row.agent.space_color_index {
@@ -163,6 +182,9 @@ fn agent_rows(
                             config,
                             Some(&endpoint.label),
                             &endpoint.endpoint_id,
+                            endpoint
+                                .agent_presentation
+                                .has_pending_question(&agent.pane_id),
                         )
                     })
                     .map(|agent| ((endpoint.endpoint_id.clone(), agent.pane_id.clone()), agent))

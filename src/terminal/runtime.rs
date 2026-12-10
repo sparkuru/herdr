@@ -261,7 +261,16 @@ impl TerminalRuntime {
         };
         self.0
             .set_self_reported_agent_active(terminal.self_reported_agent_active());
+        self.0.set_question_detection_enabled(
+            terminal.effective_known_agent() == Some(crate::detect::Agent::Codex)
+                && terminal.state == crate::detect::AgentState::Working,
+            terminal.pending_question_session_generation(),
+        );
         self.0.set_detection_authority(authority);
+    }
+
+    pub(crate) fn question_detection_epoch(&self) -> u64 {
+        self.0.question_detection_epoch()
     }
 
     pub(crate) fn accept_reported_shell_return(&self, observed_at: std::time::Instant) -> bool {

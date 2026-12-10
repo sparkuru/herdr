@@ -4,7 +4,7 @@
 #
 # Usage:
 #   ./hako setup                    # install the pinned build tools once
-#   ./hako release --target linux-x86_64
+#   ./hako cargo build --release --locked
 #   ./hako cargo build --locked
 #   ./hako just test-one ghostty
 #   ./hako just check
@@ -28,10 +28,9 @@ readonly HAKO_RAYON_THREADS=${HAKO_RAYON_THREADS:-2}
 step_index=0
 
 usage() {
-    printf 'Usage: %s setup | release [options] | <command> [args...]\n' "${0##*/}"
+    printf 'Usage: %s setup | <command> [args...]\n' "${0##*/}"
     printf '%s\n' 'Run setup once to install Zig, just, nextest, Bun and Node into .devhome.'
-    printf '%s\n' 'On Linux, release builds all supported targets in Docker.'
-    printf '%s\n' 'Run ./hako release --help for targets and prerequisites.'
+    printf '%s\n' 'For a local release-mode build, run ./hako cargo build --release --locked.'
     printf 'Limits: %s CPUs, %s memory, %s memory+swap, %s PIDs.\n' \
         "$HAKO_CPUS" "$HAKO_MEMORY" "$HAKO_MEMORY_SWAP" "$HAKO_PIDS_LIMIT"
     printf 'Workers: Cargo %s, tests %s, Rayon %s.\n' \
@@ -88,64 +87,9 @@ prepare_identity() {
     publish_identity_file "$candidate" "$identity_dir/group-$user_id-$group_id"
 }
 
-bind_mount() {
-    local source=$1 destination=$2 escaped_source
-
-    # Docker's --mount parser accepts CSV quoting for paths containing commas.
-    escaped_source=${source//\"/\"\"}
-    release_mounts+=(--mount "type=bind,\"source=$escaped_source\",target=$destination,readonly")
-}
-
-prepare_release_inputs() {
-    local arg source option destination
-
-    for ((arg = 0; arg < ${#release_args[@]}; arg++)); do
-        option=${release_args[arg]}
-        case $option in
-        --notes | --conpty-package)
-            ((arg += 1))
-            [[ $arg -lt ${#release_args[@]} && -n ${release_args[arg]} ]] || {
-                printf '[hako] %s requires a file\n' "$option" >&2
-                return 2
-            }
-            source=${release_args[arg]}
-            [[ -f $source && -r $source ]] || {
-                printf '[hako] %s requires a readable file: %s\n' "$option" "$source" >&2
-                return 2
-            }
-            source=$(cd -- "$(dirname -- "$source")" && printf '%s/%s' "$(pwd -P)" "${source##*/}")
-            case $option in
-            --notes) destination=/run/hako-release-notes ;;
-            --conpty-package) destination=/run/hako-release-conpty.nupkg ;;
-            esac
-            bind_mount "$source" "$destination"
-            release_args[arg]=$destination
-            ;;
-        esac
-    done
-    if [[ $requested_target == macos-* && -n ${HERDR_MACOS_SDK:-} ]]; then
-        [[ -d $HERDR_MACOS_SDK ]] || {
-            printf '[hako] HERDR_MACOS_SDK must name a macOS SDK directory\n' >&2
-            return 2
-        }
-        source=$(cd -- "$HERDR_MACOS_SDK" && pwd -P)
-        bind_mount "$source" /opt/herdr-macos-sdk
-        release_environment+=(--env HERDR_MACOS_SDK=/opt/herdr-macos-sdk)
-    fi
-    if [[ $requested_target == windows-* && -n ${HERDR_WINDOWS_SDK_ROOT:-} ]]; then
-        [[ -d $HERDR_WINDOWS_SDK_ROOT ]] || {
-            printf '[hako] HERDR_WINDOWS_SDK_ROOT must name an xwin SDK directory\n' >&2
-            return 2
-        }
-        source=$(cd -- "$HERDR_WINDOWS_SDK_ROOT" && pwd -P)
-        bind_mount "$source" /opt/herdr-windows-sdk
-        release_environment+=(--env HERDR_WINDOWS_SDK_ROOT=/opt/herdr-windows-sdk)
-    fi
-}
-
 main() {
-    local repo_root image_name user_id group_id identity_dir host_os requested_target arg option
-    local -a tty_flags=() docker_command=() release_args=() release_mounts=() release_environment=()
+    local repo_root image_name user_id group_id identity_dir
+    local -a tty_flags=() docker_command=()
 
     if [[ $# -eq 0 ]]; then
         usage >&2
@@ -158,37 +102,8 @@ main() {
     repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
     if [[ $1 == release ]]; then
-        shift
-        if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-            exec bash "$repo_root/release.sh" "$@"
-        fi
-        requested_target=
-        for ((arg = 1; arg <= $#; arg++)); do
-            option=${!arg}
-            case $option in
-            --target | --notes | --conpty-package)
-                arg=$((arg + 1))
-                [[ $arg -le $# ]] || {
-                    printf '[hako] %s requires a value\n' "$option" >&2
-                    return 2
-                }
-                if [[ $option == --target ]]; then
-                    requested_target=${!arg}
-                fi
-                ;;
-            esac
-        done
-        host_os=$(uname -s)
-        case "$host_os:$requested_target" in
-        Darwin:linux-* | MINGW*:linux-* | MSYS*:linux-* | CYGWIN*:linux-*) ;;
-        Darwin:* | MINGW*:* | MSYS*:* | CYGWIN*:*)
-            exec bash "$repo_root/release.sh" "$@"
-            ;;
-        esac
-        release_args=("$@")
-        prepare_release_inputs
-        release_environment+=(--env "HERDR_RELEASE_DISPLAY_ROOT=$repo_root")
-        set -- bash /app/release.sh "${release_args[@]}"
+        printf '%s\n' '[hako] the fork release wrapper is no longer available; see docs/fork-release.md for build guidance.' >&2
+        return 2
     fi
     command -v docker >/dev/null 2>&1 || {
         printf '[hako] docker is required\n' >&2
@@ -233,8 +148,6 @@ main() {
         --volume "$repo_root:/app"
         --volume "$identity_dir/passwd-$user_id-$group_id:/etc/passwd:ro"
         --volume "$identity_dir/group-$user_id-$group_id:/etc/group:ro"
-        "${release_mounts[@]}"
-        "${release_environment[@]}"
         --workdir /app
         --label "hako.repo=$repo_root"
         --label "hako.scope=${HAKO_SCOPE:-manual}"

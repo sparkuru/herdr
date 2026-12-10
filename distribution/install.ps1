@@ -33,7 +33,7 @@ if ($localPackageValueCount -notin @(0, 4)) {
 }
 $useLocalPackage = $localPackageValueCount -eq 4
 if (-not $useLocalPackage) {
-    throw "This fork does not install upstream Herdr binaries. Build in Git Bash with ./hako release or download a fork release from https://github.com/sparkuru/herdr/releases."
+    throw "This fork does not install upstream Herdr binaries. Build from source using https://github.com/sparkuru/herdr/blob/master/docs/fork-release.md or download an available fork release from https://github.com/sparkuru/herdr/releases."
 }
 if ($LocalPackageFormat -ne "zip") {
     throw "Local Herdr package must be a complete Windows ZIP including ConPTY."

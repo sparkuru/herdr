@@ -7,7 +7,7 @@ Windows 原生支持已正式发布。
 
 Windows 上的 Herdr 使用 ConPTY 和 Windows 的进程/运行时行为,而不是 Herdr 最初围绕构建的 Unix PTY 模型。大多数核心工作流已受支持,但部分能力与 Linux/macOS 不同或取决于平台。随着这些剩余差距逐步缩小,Windows 可能会收到更多平台专用修复。
 
-从[分叉 releases](https://github.com/sparkuru/herdr/releases) 下载 Windows x86_64 软件包，或按照[发布指南](https://github.com/sparkuru/herdr/blob/master/docs/fork-release.md)构建。验证校验和，并将 `herdr.exe` 与解压得到的 `conpty/` 目录放在一起。将解压目录加入 PATH，或从该目录运行可执行文件。
+从[分叉 releases](https://github.com/sparkuru/herdr/releases) 下载 Windows x86_64 软件包并验证校验和，或按照[构建指南](https://github.com/sparkuru/herdr/blob/master/docs/fork-release.md)构建。将 `herdr.exe` 与 `conpty/` 目录放在一起，将该目录加入 PATH，或从该目录运行可执行文件。
 
 这个分叉不会自动安装应用更新。更新时请构建或下载新的分叉软件包，解压到新目录并更新 PATH。旧进程仍在使用原文件时，请保留旧目录。
 

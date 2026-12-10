@@ -25,6 +25,7 @@ RULE_KEYS = {
     "visible_idle",
     "visible_blocker",
     "visible_working",
+    "pending_question",
     "skip_state_update",
     "all",
     "any",
@@ -56,7 +57,13 @@ MAX_MATCHER_CHARS = 512
 # Keep older-engine clients on a published manifest until a release with the
 # bundled manifest's engine ships. Maps agent id to (bundled version, published
 # version, published sha256). Remove an entry once the bundled manifest ships.
-STAGED_PUBLISHED_MANIFESTS: dict[str, tuple[str, str, str]] = {}
+STAGED_PUBLISHED_MANIFESTS: dict[str, tuple[str, str, str]] = {
+    "codex": (
+        "2026.12.09.1",
+        "2026.10.11.1",
+        "d25cfddb5434259303fb0ac27b5b0e6d0558408e6901ee112bcd53de02bcda13",
+    ),
+}
 
 UNPUBLISHED_BUNDLED_MANIFESTS: dict[str, tuple[str, str]] = {}
 
@@ -157,6 +164,10 @@ def validate_manifest(path: Path, engine_version: int) -> dict:
             raise CheckError(
                 f"{path}: rule {rule['id']} region {region!r} requires min_engine_version 3"
             )
+        if "pending_question" in rule and min_engine < 4:
+            raise CheckError(
+                f"{path}: rule {rule['id']} pending_question requires min_engine_version 4"
+            )
 
     return manifest
 
@@ -173,6 +184,8 @@ def validate_rule(path: Path, index: int, rule: object, complexity: dict[str, in
     state = rule.get("state")
     if state is not None and state not in STATES:
         raise CheckError(f"{path}: rule {rule_id} has invalid state {state!r}")
+    if "pending_question" in rule and not isinstance(rule["pending_question"], bool):
+        raise CheckError(f"{path}: rule {rule_id} pending_question must be a boolean")
     region = rule.get("region", "whole_recent")
     if not isinstance(region, str) or not REGION_RE.fullmatch(region):
         raise CheckError(f"{path}: rule {rule_id} has invalid region {region!r}")
@@ -188,6 +201,14 @@ def validate_rule(path: Path, index: int, rule: object, complexity: dict[str, in
             raise CheckError(f"{path}: rule {rule_id} skip_state_update requires state unknown")
         if rule.get("visible_idle") or rule.get("visible_blocker") or rule.get("visible_working"):
             raise CheckError(f"{path}: rule {rule_id} skip_state_update cannot set visible flags")
+    if rule.get("pending_question"):
+        if state is not None or any(
+            rule.get(key)
+            for key in ("visible_idle", "visible_blocker", "visible_working", "skip_state_update")
+        ):
+            raise CheckError(f"{path}: rule {rule_id} pending_question cannot set lifecycle state")
+        if region in {"osc_title", "osc_progress"}:
+            raise CheckError(f"{path}: rule {rule_id} pending_question requires a screen region")
     validate_gate(path, f"rule {rule_id}", rule, require_positive=True, depth=0, complexity=complexity)
 
 

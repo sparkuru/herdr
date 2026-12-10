@@ -166,6 +166,8 @@ struct ManifestRule {
     #[serde(default)]
     visible_working: bool,
     #[serde(default)]
+    pending_question: Option<bool>,
+    #[serde(default)]
     skip_state_update: bool,
     #[serde(default)]
     all: Vec<ManifestGate>,
@@ -372,6 +374,51 @@ pub fn detect_with_osc(agent: Agent, input: DetectionInput<'_>) -> AgentDetectio
     evaluate_loaded_manifest(agent, input, loaded, false).into_detection()
 }
 
+/// Evaluate question signals separately from the winning lifecycle rule.
+pub(crate) fn has_pending_question(agent: Agent, screen: &str) -> bool {
+    let guard = manifest_cache()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .manifests
+        .iter()
+        .find(|(cached_agent, _)| *cached_agent == agent)
+        .and_then(|(_, loaded)| loaded.as_ref())
+        .is_some_and(|loaded| pending_question_in_manifest(loaded, screen))
+}
+
+fn pending_question_in_manifest(loaded: &LoadedManifest, screen: &str) -> bool {
+    let input = DetectionInput {
+        screen,
+        osc_title: "",
+        osc_progress: "",
+    };
+    let mut pending = false;
+    for (rule, compiled) in loaded
+        .manifest
+        .rules
+        .iter()
+        .zip(loaded.compiled_rules.iter())
+        .filter(|(rule, _)| {
+            rule.pending_question == Some(true)
+                // This pass has no OSC input, so an OSC skip rule cannot establish a viewer.
+                || (rule.skip_state_update && is_screen_region(&rule.region))
+        })
+    {
+        if compiled_rule_matches(compiled, region(input, &rule.region)) {
+            if rule.skip_state_update {
+                return false;
+            }
+            pending = true;
+        }
+    }
+    pending
+}
+
+fn is_screen_region(region: &str) -> bool {
+    !matches!(region.trim(), "osc_title" | "osc_progress")
+}
+
 pub fn explain(agent: Agent, screen_content: &str) -> DetectionExplain {
     explain_with_input(
         agent,
@@ -458,6 +505,10 @@ fn evaluate_loaded_manifest(
         });
 
         if !matched_rule {
+            continue;
+        }
+
+        if rule.pending_question == Some(true) {
             continue;
         }
 
@@ -927,6 +978,34 @@ fn validate_manifest(manifest: &AgentManifest) -> Result<(), String> {
     for rule in &manifest.rules {
         if rule.id.trim().is_empty() {
             return Err("manifest rule id must not be empty".to_string());
+        }
+        if rule.pending_question.is_some()
+            && manifest
+                .min_engine_version
+                .is_none_or(|version| version < 4)
+        {
+            return Err(format!(
+                "rule {} uses pending_question without min_engine_version 4",
+                rule.id
+            ));
+        }
+        if rule.pending_question == Some(true)
+            && (rule.state.is_some()
+                || rule.visible_idle
+                || rule.visible_blocker
+                || rule.visible_working
+                || rule.skip_state_update)
+        {
+            return Err(format!(
+                "rule {} combines pending_question with lifecycle state",
+                rule.id
+            ));
+        }
+        if rule.pending_question == Some(true) && !is_screen_region(&rule.region) {
+            return Err(format!(
+                "rule {} uses pending_question without a screen region",
+                rule.id
+            ));
         }
         if rule.skip_state_update {
             if rule.state != Some(ManifestState::Unknown) {

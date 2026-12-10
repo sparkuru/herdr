@@ -13,9 +13,46 @@ pub(super) struct EndpointAgentPresentation {
         Option<u64>,
         crate::protocol::endpoint::EndpointAgentCompletions,
     )>,
+    questions: HashSet<String>,
+    pending_questions: Option<(
+        Option<u64>,
+        crate::protocol::endpoint::EndpointAgentQuestions,
+    )>,
 }
 
 impl EndpointAgentPresentation {
+    pub(super) fn receive_questions(
+        &mut self,
+        generation: Option<u64>,
+        questions: crate::protocol::endpoint::EndpointAgentQuestions,
+    ) {
+        if self
+            .pending_questions
+            .as_ref()
+            .is_some_and(|(current_generation, current)| {
+                *current_generation == generation
+                    && current.boot_id == questions.boot_id
+                    && current.revision >= questions.revision
+            })
+        {
+            return;
+        }
+        self.pending_questions = Some((generation, questions));
+    }
+
+    pub(super) fn clear_questions(&mut self) {
+        self.questions.clear();
+        self.pending_questions = None;
+    }
+
+    pub(super) fn has_pending_question(&self, pane_id: &str) -> bool {
+        self.questions.contains(pane_id)
+    }
+
+    pub(super) fn questions(&self) -> &HashSet<String> {
+        &self.questions
+    }
+
     pub(super) fn receive_completions(
         &mut self,
         generation: Option<u64>,
@@ -62,6 +99,22 @@ impl EndpointAgentPresentation {
             .iter()
             .map(|agent| agent.pane_id.as_str())
             .collect();
+        self.questions = self
+            .pending_questions
+            .take()
+            .filter(|(received_generation, projection)| {
+                *received_generation == generation
+                    && projection.boot_id == snapshot.boot_id
+                    && projection.revision == snapshot.revision
+            })
+            .map(|(_, projection)| {
+                projection
+                    .pending
+                    .into_iter()
+                    .filter(|pane_id| pane_ids.contains(pane_id.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default();
         self.acknowledged
             .retain(|pane_id, _| pane_ids.contains(pane_id.as_str()));
         self.completed
@@ -303,6 +356,42 @@ mod tests {
                 .into_iter()
                 .collect(),
         }
+    }
+
+    #[test]
+    fn pending_questions_are_scoped_to_snapshot_and_connection() {
+        let mut presentation = EndpointAgentPresentation::default();
+        let projection = |boot: &str, revision| crate::protocol::endpoint::EndpointAgentQuestions {
+            boot_id: boot.into(),
+            revision,
+            pending: ["agent-pane".to_string(), "missing-pane".to_string()]
+                .into_iter()
+                .collect(),
+        };
+        let mut current = snapshot(AgentStatus::Working, 1, 4);
+        presentation.receive_questions(Some(7), projection("endpoint-boot", 4));
+        presentation.project_snapshot_for_generation(&mut current, Some(7));
+        assert!(presentation.has_pending_question("agent-pane"));
+        assert!(!presentation.has_pending_question("missing-pane"));
+        assert_eq!(current.agents[0].agent_status, AgentStatus::Working);
+
+        for (boot, revision, generation) in [
+            ("other-boot", 5, 7),
+            ("endpoint-boot", 4, 7),
+            ("endpoint-boot", 5, 8),
+        ] {
+            presentation.receive_questions(Some(generation), projection(boot, revision));
+            let mut next = snapshot(AgentStatus::Working, 1, 5);
+            presentation.project_snapshot_for_generation(&mut next, Some(7));
+            assert!(!presentation.has_pending_question("agent-pane"));
+        }
+
+        presentation.receive_questions(Some(7), projection("endpoint-boot", 6));
+        let mut next = snapshot(AgentStatus::Working, 1, 6);
+        presentation.project_snapshot_for_generation(&mut next, Some(7));
+        assert!(presentation.has_pending_question("agent-pane"));
+        presentation.clear_questions();
+        assert!(!presentation.has_pending_question("agent-pane"));
     }
 
     #[test]

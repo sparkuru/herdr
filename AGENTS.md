@@ -37,7 +37,7 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 
 - `.trellis/`; keep the fork's Trellis configuration, project rules, tasks and workspace records.
 - `hako` and `scripts/hako-setup.sh`; keep the fork's containerized development entry and toolchain setup.
-- `release.sh`, `scripts/release-zig-*.sh`, `scripts/release-macos-*.sh`, `scripts/release_licenses.py`, `scripts/release_macos.py`, their release tests and `docs/fork-release.md`; keep the fork's local release workflow, validation and build guide.
+- `scripts/release-zig-*.sh`, `scripts/release-macos-*.sh`, `scripts/release_licenses.py`, `scripts/release_macos.py`, their independent tests and `docs/fork-release.md`; keep the retained build helpers and fork build guide. The fork-owned `release.sh` workflow was retired by the user; do not restore it from fork history. Review any future upstream file with the same name on its own merits.
 - `third_party/fork-release/`; keep the pinned, attributed license materials used by the fork release inventory.
 - `dev.sh`; fork-owned service entry; currently absent because the terminal application has no development service.
 - `readme.md`; keep the fork's main README independently from the upstream README.
@@ -49,8 +49,9 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 - `.gitattributes`; preserve the Trellis journal merge rule when integrating upstream changes.
 - `AGENTS.md`; preserve this fork section and the Trellis-managed block while merging applicable changes to the upstream instructions below.
 - `scripts/release-workflows.test.ts`; skip upstream workflow checks only when the fork has no `.github/workflows/` directory.
-- `justfile`; preserve the guard against installing missing upstream hooks and the fork release fixture in maintenance checks.
-- Application updates; keep automatic and manual Herdr self-updates disabled, and keep remote bootstrap from downloading same-version upstream binaries. Preserve separate agent-manifest and integration updates, endpoint compatibility, and the fork release contract in `.trellis/spec/trellis-plus/fork-release.md`.
+- `justfile`; preserve the guard against installing missing upstream hooks and the generic `hako` safety checks in maintenance checks.
+- Application updates; keep automatic and manual Herdr self-updates disabled, and keep remote bootstrap from downloading same-version upstream binaries. Preserve separate agent-manifest and integration updates, endpoint compatibility, and the fork build and update contract in `.trellis/spec/trellis-plus/fork-release.md`.
+- Codex pending questions; preserve the independent ask indication while the runtime remains working, together with endpoint compatibility and the behavior contract in `.trellis/spec/trellis-plus/architecture.md`.
 
 ## Project policy discovery
 

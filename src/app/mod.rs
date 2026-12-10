@@ -1104,6 +1104,97 @@ mod tests {
         app
     }
 
+    #[tokio::test]
+    async fn pending_question_observations_cannot_cross_session_or_runtime_replacement() {
+        let mut app = test_app();
+        let workspace = Workspace::test_new("question");
+        let pane_id = workspace.tabs[0].root_pane;
+        let terminal_id = workspace.terminal_id(pane_id).cloned().unwrap();
+        app.state.workspaces = vec![workspace];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        app.terminal_runtimes.insert(
+            terminal_id.clone(),
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(80, 24, b""),
+        );
+        app.handle_internal_event(AppEvent::StateChanged {
+            pane_id,
+            agent: Some(Agent::Codex),
+            state: AgentState::Working,
+            visible_blocker: false,
+            visible_working: true,
+            process_exited: false,
+            observed_at: Instant::now(),
+        });
+        let session = |seq, value: &str| AppEvent::AgentSessionReported {
+            pane_id,
+            source: "herdr:codex".into(),
+            agent_label: "codex".into(),
+            seq: Some(seq),
+            session_ref: crate::agent_resume::AgentSessionRef::id(value),
+            session_start_source: Some("startup".into()),
+        };
+        app.handle_internal_event(session(1, "first"));
+        let first_epoch = app
+            .terminal_runtimes
+            .get(&terminal_id)
+            .unwrap()
+            .question_detection_epoch();
+        app.handle_internal_event(AppEvent::PendingQuestionChanged {
+            pane_id,
+            pending: true,
+            scan_epoch: first_epoch,
+            observed_at: Instant::now(),
+        });
+        assert!(app.state.terminals[&terminal_id].pending_question());
+
+        app.handle_internal_event(session(2, "replacement"));
+        assert!(!app.state.terminals[&terminal_id].pending_question());
+        assert_eq!(app.state.terminals[&terminal_id].state, AgentState::Working);
+        let replacement_epoch = app
+            .terminal_runtimes
+            .get(&terminal_id)
+            .unwrap()
+            .question_detection_epoch();
+        assert_ne!(first_epoch, replacement_epoch);
+        app.handle_internal_event(AppEvent::PendingQuestionChanged {
+            pane_id,
+            pending: true,
+            scan_epoch: first_epoch,
+            observed_at: Instant::now(),
+        });
+        assert!(!app.state.terminals[&terminal_id].pending_question());
+
+        let old_runtime = app.terminal_runtimes.insert(
+            terminal_id.clone(),
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(80, 24, b""),
+        );
+        drop(old_runtime);
+        app.handle_internal_event(AppEvent::StateChanged {
+            pane_id,
+            agent: Some(Agent::Codex),
+            state: AgentState::Working,
+            visible_blocker: false,
+            visible_working: true,
+            process_exited: false,
+            observed_at: Instant::now(),
+        });
+        assert_ne!(
+            replacement_epoch,
+            app.terminal_runtimes
+                .get(&terminal_id)
+                .unwrap()
+                .question_detection_epoch()
+        );
+        app.handle_internal_event(AppEvent::PendingQuestionChanged {
+            pane_id,
+            pending: true,
+            scan_epoch: replacement_epoch,
+            observed_at: Instant::now(),
+        });
+        assert!(!app.state.terminals[&terminal_id].pending_question());
+    }
+
     fn unique_temp_path(name: &str) -> std::path::PathBuf {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

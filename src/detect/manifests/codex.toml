@@ -1,7 +1,28 @@
 id = "codex"
-version = "2026.10.11.1"
-min_engine_version = 3
-updated_at = "2026-10-11T00:00:00Z"
+version = "2026.12.09.1"
+min_engine_version = 4
+updated_at = "2026-12-09T00:00:00Z"
+
+[[rules]]
+id = "queued_question"
+pending_question = true
+region = "after_current_prompt_block_marker"
+# A queued message can contain arbitrary text. Require both the current queue
+# heading and its counted question row with the answer control.
+regex = [
+  '\A•[ \t]+Queued\s+follow-up\s+inputs(?:\s|\z)',
+  '(?m)^[ \t]*\?[ \t]+[1-9][0-9]*[ \t]+questions?(?:[ \t]+·[^\r\n]*)?[ \t]*\r?\n[ \t]*[^\r\n]+[ \t]+to[ \t]+answer[ \t]*$',
+]
+
+[[rules]]
+id = "queued_question_form"
+pending_question = true
+region = "whole_recent_without_current_prompt_marker"
+# The open form replaces the prompt and queue summary. Require its current
+# footer, including optional question/message navigation and option scrolling.
+regex = [
+  '(?m)^•[ \t]+Queued[ \t]+follow-up[ \t]+inputs[ \t]*\r?\n(?:[^•■✗✓\r\n][^\r\n]*\r?\n|\r?\n)*?[ \t]*\S+(?:[ \t]+\S+)?[ \t\r\n]+submit[ \t\r\n]+\S+(?:[ \t]+\S+)?[ \t\r\n]+skip(?:[ \t\r\n]+option[ \t]+[0-9]+/[0-9]+)?[ \t\r\n]+\S+(?:[ \t]+\S+)?[ \t\r\n]+(?:main[ \t\r\n]+prompt|prev[ \t\r\n]+question)(?:[ \t\r\n]+\S+(?:[ \t]+\S+)?[ \t\r\n]+(?:next[ \t\r\n]+question|queued[ \t\r\n]+messages))?[ \t\r\n]*\z',
+]
 
 [[rules]]
 id = "osc_title_blocked"

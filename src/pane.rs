@@ -38,7 +38,7 @@ use self::agent_detection::{
     codex_prompt_ready, decide_detection_screen_read, decide_screen_detection_publish,
     detection_update_for_publish_with_osc, mark_detection_content_changed,
     observe_detection_content_change, DetectionPublishDecision, DetectionScreenReadDecision,
-    DetectionScreenReadInput, DetectionTextCache, PendingIdleConfirmation,
+    DetectionScreenReadInput, DetectionTextCache, PendingIdleConfirmation, PendingQuestionScan,
     ScreenDetectionPublishInput, AGENT_PENDING_IDLE_RECHECK, AGENT_STARTUP_GRACE_WINDOW,
 };
 use self::background_agent::{AgentJobStatus, AgentJobTracker};
@@ -1010,6 +1010,7 @@ fn spawn_basic_detection_task(
         let mut agent_startup_grace_until = None;
         let mut pending_idle = PendingIdleConfirmation::default();
         let mut last_codex_prompt_ready = false;
+        let mut pending_question_scan = PendingQuestionScan::default();
         let mut last_self_reported_shell_check = None;
         let mut agent_job = AgentJobTracker::default();
 
@@ -1028,6 +1029,7 @@ fn spawn_basic_detection_task(
             )
             .await
             {
+                pending_question_scan.invalidate();
                 publish_codex_prompt_observation(
                     &state_events,
                     pane_id,
@@ -1080,6 +1082,16 @@ fn spawn_basic_detection_task(
                 pane_id,
             )
             .await;
+            pending_question_scan
+                .refresh(
+                    &terminal,
+                    &content_seq,
+                    &detection_content_seq,
+                    &state_events,
+                    pane_id,
+                    pid,
+                )
+                .await;
             if authority == DetectionAuthority::Program as u8 {
                 continue;
             }
@@ -2964,6 +2976,7 @@ impl PaneRuntime {
                 let mut agent_startup_grace_until = None;
                 let mut pending_idle = PendingIdleConfirmation::default();
                 let mut last_codex_prompt_ready = false;
+                let mut pending_question_scan = PendingQuestionScan::default();
                 let mut last_self_reported_shell_check = None;
                 let mut agent_job = AgentJobTracker::default();
 
@@ -2992,6 +3005,7 @@ impl PaneRuntime {
                     )
                     .await
                     {
+                        pending_question_scan.invalidate();
                         publish_codex_prompt_observation(
                             &state_events,
                             pane_id,
@@ -3043,6 +3057,16 @@ impl PaneRuntime {
                         pane_id,
                     )
                     .await;
+                    pending_question_scan
+                        .refresh(
+                            &terminal,
+                            &text_content_seq,
+                            &detection_content_seq,
+                            &state_events,
+                            pane_id,
+                            pid,
+                        )
+                        .await;
                     // Keep theme restoration running even when the program owns detection.
                     #[allow(clippy::collapsible_if)]
                     if pid > 0 && terminal.maybe_restore_host_terminal_theme(pane_id, pid) {
@@ -3388,10 +3412,12 @@ impl PaneRuntime {
                 until: std::time::Instant::now() + RELEASE_REACQUIRE_SUPPRESSION,
             });
         }
+        self.terminal.invalidate_question_detection();
         self.detect_reset_notify.notify_one();
     }
 
     pub fn reset_agent_detection(&self) {
+        self.terminal.invalidate_question_detection();
         self.detect_reset_notify.notify_one();
     }
 
@@ -3413,8 +3439,18 @@ impl PaneRuntime {
             && (authority == DetectionAuthority::Hook
                 || previous == DetectionAuthority::Program as u8)
         {
+            self.terminal.invalidate_question_detection();
             self.detect_reset_notify.notify_one();
         }
+    }
+
+    pub(crate) fn set_question_detection_enabled(&self, enabled: bool, session_generation: u64) {
+        self.terminal
+            .set_question_detection_enabled(enabled, session_generation);
+    }
+
+    pub(crate) fn question_detection_epoch(&self) -> u64 {
+        self.terminal.question_detection_epoch()
     }
 
     pub(crate) fn accept_reported_shell_return(&self, observed_at: std::time::Instant) -> bool {

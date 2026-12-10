@@ -74,6 +74,119 @@ fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
 }
 
 #[test]
+fn pending_question_is_cleared_for_all_offline_endpoint_states() {
+    use crate::protocol::endpoint::EndpointAgentQuestions;
+
+    for status in [
+        ClientEndpointStatus::Connecting,
+        ClientEndpointStatus::Reconnecting,
+        ClientEndpointStatus::Attention,
+        ClientEndpointStatus::Disabled,
+    ] {
+        let (mut state, endpoint_id) = state_with_remote();
+        let mut remote = snapshot();
+        remote.boot_id = "remote-boot".into();
+        remote.agents = vec![agent("remote agent", AgentStatus::Working, 1)];
+        state.set_endpoint_agent_questions(
+            &endpoint_id,
+            7,
+            EndpointAgentQuestions {
+                boot_id: remote.boot_id.clone(),
+                revision: remote.revision,
+                pending: ["pane_1".to_string()].into_iter().collect(),
+            },
+        );
+        state.set_endpoint_snapshot_for_generation(&endpoint_id, 7, Box::new(remote));
+        let endpoint = state
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == endpoint_id)
+            .expect("remote endpoint");
+        assert!(endpoint.agent_presentation.has_pending_question("pane_1"));
+
+        state.set_endpoint_status(&endpoint_id, status);
+        state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
+        let endpoint = state
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == endpoint_id)
+            .expect("remote endpoint");
+        assert!(endpoint.snapshot.is_some(), "the cached snapshot remains");
+        assert!(!endpoint.agent_presentation.has_pending_question("pane_1"));
+    }
+}
+
+#[test]
+fn compact_endpoint_question_preserves_label_color_and_clipping() {
+    use crate::config::StatusIndicatorStyle;
+    use crate::protocol::endpoint::EndpointAgentQuestions;
+
+    let (mut state, endpoint_id) = state_with_remote();
+    state.config.status_indicators = StatusIndicatorStyle::Symbols;
+    state.config.auto_space_colors = false;
+    let mut remote = snapshot();
+    remote.boot_id = "remote-boot".into();
+    remote.agents = vec![agent("remote agent", AgentStatus::Working, 1)];
+    state.set_endpoint_agent_questions(
+        &endpoint_id,
+        7,
+        EndpointAgentQuestions {
+            boot_id: remote.boot_id.clone(),
+            revision: remote.revision,
+            pending: ["pane_1".to_string()].into_iter().collect(),
+        },
+    );
+    state.set_endpoint_snapshot_for_generation(&endpoint_id, 7, Box::new(remote));
+
+    let render = |state: &ClientShellState, width| {
+        let area = Rect::new(0, 0, width, 1);
+        let mut buffer = Buffer::empty(area);
+        let mut hits = ShellHitMap::default();
+        super::super::endpoint_agents::render_collapsed(
+            &mut buffer,
+            area,
+            &state.endpoints,
+            &state.active_endpoint_id,
+            &state.config,
+            &mut hits,
+        );
+        buffer
+    };
+
+    let one_column = render(&state, 1);
+    assert_eq!(one_column[(0, 0)].symbol(), "B");
+    assert_eq!(one_column[(0, 0)].fg, state.config.palette.yellow);
+    let two_columns = render(&state, 2);
+    assert_eq!(two_columns[(0, 0)].symbol(), "B");
+    assert_eq!(two_columns[(0, 0)].fg, state.config.palette.yellow);
+    assert_eq!(two_columns[(1, 0)].symbol(), "×");
+    assert_eq!(two_columns[(1, 0)].fg, state.config.palette.red);
+
+    state
+        .endpoints
+        .iter_mut()
+        .find(|endpoint| endpoint.endpoint_id == endpoint_id)
+        .expect("remote endpoint")
+        .label = "宽标签".into();
+    assert_eq!(render(&state, 1)[(0, 0)].symbol(), " ");
+    assert_eq!(render(&state, 2)[(0, 0)].symbol(), "宽");
+    let wide = render(&state, 3);
+    assert_eq!(wide[(0, 0)].symbol(), "宽");
+    assert_eq!(wide[(0, 0)].fg, state.config.palette.yellow);
+    assert_eq!(wide[(2, 0)].symbol(), "×");
+    assert_eq!(wide[(2, 0)].fg, state.config.palette.red);
+
+    state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Attention);
+    let stale = render(&state, 3);
+    assert_eq!(stale[(0, 0)].symbol(), "宽");
+    assert_eq!(stale[(2, 0)].symbol(), "◐");
+    for column in [0, 2] {
+        assert_eq!(stale[(column, 0)].fg, state.config.palette.overlay0);
+        assert!(stale[(column, 0)].modifier.contains(Modifier::DIM));
+    }
+}
+
+#[test]
 fn space_colors_match_agents_for_local_and_remote_endpoints() {
     for compact in [false, true] {
         let (mut state, remote_id) = state_with_remote();

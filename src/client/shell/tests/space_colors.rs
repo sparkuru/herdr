@@ -118,6 +118,47 @@ fn assert_original_content_preserved(
 }
 
 #[test]
+fn pending_question_changes_only_agent_indicator_for_both_focus_states() {
+    use crate::config::{AgentSidebarToken, StatusIndicatorStyle};
+
+    let mut config = Config::default();
+    config.ui.status_indicators = StatusIndicatorStyle::Symbols;
+    config.ui.sidebar.agents.rows = vec![vec![
+        AgentSidebarToken::StateIcon,
+        AgentSidebarToken::StateText,
+    ]];
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    report_dark_host(&mut state);
+    let projected = spaces_with_agents();
+
+    for auto_colors in [false, true] {
+        state.config.auto_space_colors = auto_colors;
+        for pane_id in ["pane_1", "pane_4"] {
+            let row = super::super::agent_sidebar::agent_row(
+                &projected,
+                pane_id,
+                &state.config,
+                None,
+                &ClientEndpointId::Local,
+                true,
+            )
+            .expect("test agent row");
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 24, 1));
+            super::super::agent_sidebar::render_agent_row(
+                &mut buffer,
+                Rect::new(0, 0, 24, 1),
+                &row,
+                &state.config,
+            );
+            assert_eq!(buffer[(1, 0)].symbol(), "×", "{pane_id}, {auto_colors}");
+            assert_eq!(buffer[(1, 0)].fg, state.config.palette.red);
+            assert_eq!(buffer[(3, 0)].symbol(), "w", "{pane_id}, {auto_colors}");
+            assert_eq!(buffer[(3, 0)].fg, state.config.palette.yellow);
+        }
+    }
+}
+
+#[test]
 fn space_colors_cover_entries_and_match_agents_without_changing_text() {
     for compact in [false, true] {
         let mut config = Config::default();

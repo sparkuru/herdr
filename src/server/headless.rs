@@ -1966,13 +1966,14 @@ impl HeadlessServer {
                 } else {
                     self.server_config_diagnostic_without_keybindings.as_deref()
                 };
-                let (seed_snapshot, completion_projection) = client_shell_snapshot(
-                    &self.app,
-                    &self.client_shell_boot_id,
-                    connection.shell_projection_revision,
-                    config_diagnostic,
-                    None,
-                );
+                let (seed_snapshot, completion_projection, question_projection) =
+                    client_shell_snapshot(
+                        &self.app,
+                        &self.client_shell_boot_id,
+                        connection.shell_projection_revision,
+                        config_diagnostic,
+                        None,
+                    );
                 let location =
                     crate::server::clients::ClientShellLocation::from_snapshot(&seed_snapshot);
                 let agent_view = self.app.state.agent_view_override.clone();
@@ -2007,9 +2008,19 @@ impl HeadlessServer {
                         return false;
                     }
                 };
+                let question_message = match crate::protocol::endpoint::agent_questions_message(
+                    &question_projection,
+                ) {
+                    Ok(message) => message,
+                    Err(err) => {
+                        warn!(client_id, err = %err, "failed to encode agent questions");
+                        return false;
+                    }
+                };
                 connection.shell_location = Some(location);
                 connection.shell_snapshot = Some(seed_snapshot);
                 connection.shell_agent_completions = Some(completion_projection);
+                connection.shell_agent_questions = Some(question_projection);
                 connection.shell_agent_view = agent_view;
                 self.clients.insert(client_id, connection);
                 if self.app.state.popup_pane.is_some() && self.popup_owner_tab_id.is_none() {
@@ -2019,6 +2030,7 @@ impl HeadlessServer {
                     self.send_to_client(client_id, message);
                 }
                 self.send_to_client(client_id, completion_message);
+                self.send_to_client(client_id, question_message);
                 self.send_to_client(client_id, snapshot_message);
                 if surface_active {
                     self.foreground_client_id = Some(client_id);

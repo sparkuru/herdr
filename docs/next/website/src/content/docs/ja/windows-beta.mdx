@@ -7,7 +7,7 @@ description: ネイティブ Windows 対応、サポートされるワークフ�
 
 Windows 上の Herdr は、Herdr が本来前提としていた Unix の PTY モデルではなく、ConPTY と Windows のプロセス/ランタイム挙動を使います。主要なワークフローの多くはサポートされていますが、一部の機能は Linux/macOS と異なるか、プラットフォームに依存します。残っている差を埋める間、Windows 固有の修正がより多く提供されることがあります。
 
-[フォークの releases](https://github.com/sparkuru/herdr/releases) から Windows x86_64 パッケージをダウンロードするか、[リリースガイド](https://github.com/sparkuru/herdr/blob/master/docs/fork-release.md)に従ってビルドします。チェックサムを検証し、`herdr.exe` と展開した `conpty/` ディレクトリを一緒に保持してください。展開先を PATH に追加するか、そのディレクトリから実行します。
+[フォークの releases](https://github.com/sparkuru/herdr/releases) から Windows x86_64 パッケージをダウンロードしてチェックサムを検証するか、[ビルドガイド](https://github.com/sparkuru/herdr/blob/master/docs/fork-release.md)に従ってビルドします。`herdr.exe` と `conpty/` ディレクトリを一緒に保持し、そのディレクトリを PATH に追加するか、そこから実行してください。
 
 このフォークはアプリケーションを自動更新しません。更新時は新しいフォークのパッケージをビルドまたはダウンロードし、別のディレクトリに展開して PATH を更新します。実行中のプロセスが使用している間は古いディレクトリを保持してください。
 

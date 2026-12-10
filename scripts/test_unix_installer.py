@@ -67,8 +67,9 @@ class UnixInstallerTests(unittest.TestCase):
 
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("does not install upstream", result.stderr)
-                self.assertIn("./hako release", result.stderr)
+                self.assertIn("Build the fork from source", result.stderr)
                 self.assertIn("github.com/sparkuru/herdr/releases", result.stderr)
+                self.assertIn("docs/fork-release.md", result.stderr)
                 self.assertEqual(installed.read_bytes(), b"existing-fork-binary\n")
                 self.assertFalse((self.root / "network-called").exists())
 

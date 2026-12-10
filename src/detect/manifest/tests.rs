@@ -40,6 +40,130 @@ id = "codex"
     )
 }
 
+#[test]
+fn pending_question_rules_do_not_replace_lifecycle_status() {
+    let manifest = parse_manifest(
+        r#"
+id = "codex"
+min_engine_version = 4
+
+[[rules]]
+id = "lifecycle"
+state = "working"
+priority = 100
+contains = ["active"]
+
+[[rules]]
+id = "independent"
+pending_question = true
+priority = 200
+all = [{ contains = ["request"] }, { contains = ["control"] }]
+"#,
+    )
+    .unwrap();
+    let loaded = loaded_manifest(manifest, ManifestSource::Bundled, None, None, false).unwrap();
+    let input = DetectionInput {
+        screen: "active request control",
+        osc_title: "",
+        osc_progress: "",
+    };
+    assert!(pending_question_in_manifest(&loaded, input.screen));
+    assert_eq!(
+        evaluate_loaded_manifest(Agent::Codex, input, loaded.clone(), false).state,
+        AgentState::Working
+    );
+    assert!(!pending_question_in_manifest(&loaded, "active request"));
+    assert!(!pending_question_in_manifest(&loaded, "active control"));
+}
+
+#[test]
+fn pending_question_rules_require_a_compatible_engine_and_no_lifecycle_state() {
+    let incompatible = r#"
+id = "codex"
+min_engine_version = 3
+[[rules]]
+id = "independent"
+pending_question = true
+contains = ["request"]
+"#;
+    assert!(parse_manifest(incompatible).is_err());
+    let explicit_false =
+        incompatible.replace("pending_question = true", "pending_question = false");
+    assert!(parse_manifest(&explicit_false).is_err());
+    let conflicting = incompatible
+        .replace("min_engine_version = 3", "min_engine_version = 4")
+        .replace(
+            "pending_question = true",
+            "pending_question = true\nstate = \"blocked\"",
+        );
+    assert!(parse_manifest(&conflicting).is_err());
+
+    let compatible = incompatible.replace("min_engine_version = 3", "min_engine_version = 4");
+    for region in ["osc_title", "osc_progress"] {
+        let signal = compatible.replace(
+            "pending_question = true",
+            &format!("pending_question = true\nregion = \"{region}\""),
+        );
+        assert!(parse_manifest(&signal).is_err(), "{region}");
+    }
+}
+
+#[test]
+fn pending_question_rules_ignore_matching_viewer_evidence() {
+    let manifest = parse_manifest(
+        r#"
+id = "codex"
+min_engine_version = 4
+
+[[rules]]
+id = "independent"
+pending_question = true
+contains = ["request"]
+
+[[rules]]
+id = "viewer"
+state = "unknown"
+skip_state_update = true
+contains = ["history-view"]
+"#,
+    )
+    .unwrap();
+    let loaded = loaded_manifest(manifest, ManifestSource::Bundled, None, None, false).unwrap();
+    assert!(pending_question_in_manifest(&loaded, "request"));
+    assert!(!pending_question_in_manifest(
+        &loaded,
+        "request history-view"
+    ));
+    assert!(!pending_question_in_manifest(&loaded, "history-view"));
+}
+
+#[test]
+fn pending_question_ignores_viewer_rules_with_unavailable_osc_regions() {
+    for region in ["osc_title", "osc_progress"] {
+        let content = format!(
+            r#"
+id = "codex"
+min_engine_version = 4
+
+[[rules]]
+id = "independent"
+pending_question = true
+contains = ["request"]
+
+[[rules]]
+id = "viewer"
+state = "unknown"
+skip_state_update = true
+region = "{region}"
+regex = ['\A\z']
+"#
+        );
+        let manifest = parse_manifest(&content).unwrap();
+        let loaded = loaded_manifest(manifest, ManifestSource::Bundled, None, None, false).unwrap();
+        assert!(pending_question_in_manifest(&loaded, "request"), "{region}");
+    }
+}
+
 fn with_manifest_dirs<T>(name: &str, f: impl FnOnce() -> T) -> T {
     let _guard = crate::config::test_config_env_lock().lock().unwrap();
     let old_config = std::env::var_os("XDG_CONFIG_HOME");
