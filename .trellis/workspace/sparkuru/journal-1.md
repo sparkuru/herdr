@@ -155,3 +155,39 @@ Preserved Codex pending-question indication and retired the deleted fork release
 ### Next Steps
 
 - Windows cross-target lint and native Windows installer behavior were not tested under the Linux-only default.
+
+
+## Session 5: Define fork release version convention
+<!-- trellis-session: v=2 fp=c07b1becb379ef16 -->
+
+**Date**: 2026-12-11
+**Task**: Define fork release version convention
+**Package**: herdr
+**Branch**: `master`
+
+### Summary
+
+Recorded fork version and release archive naming conventions; application implementation remains deferred.
+
+### Main Changes
+
+- Documented 1.2.1 numeric encoding, release tags, CLI status, and archive names.
+- Archived the version presentation task with its research and validation evidence.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e2875b3b` | docs: define fork release version convention |
+
+### Testing
+
+- [OK] Git diff whitespace checks and Trellis task context validation passed.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- If implementation is requested, resolve build identity and machine-readable compatibility first.
