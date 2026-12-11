@@ -1,0 +1,10 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "Project shared policy and context discovery"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "Compatibility and preservation requirements"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "Development and validation guidance"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Runtime and client boundaries"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "Fork build identity and update contract"}
+{"file": ".trellis/spec/guides/index.md", "reason": "Shared engineering guides"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Version data crosses CLI API and client boundaries"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Version formatting and shared source guidance"}
+{"file": ".trellis/tasks/archive/2026-12/12-11-unify-version-presentation/research/version-inventory.md", "reason": "Current version surfaces sources and compatibility evidence"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "Commit and archive requirements"}
