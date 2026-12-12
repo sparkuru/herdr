@@ -13,7 +13,7 @@ use portable_pty::{native_pty_system, PtySize};
 use ratatui::{layout::Rect, Frame};
 #[cfg(test)]
 use tokio::sync::watch;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, oneshot, Notify};
 #[cfg(not(windows))]
 use tracing::debug;
 use tracing::{error, info, warn};
@@ -233,12 +233,50 @@ struct SpawnInitialState<'a> {
     detected_agent: Option<Agent>,
     history_ansi: Option<&'a str>,
     windows_powershell_prompt_cwd_reporting: bool,
+    host_context_ack: Option<&'a Arc<HostContextAck>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentDetection {
     Enabled,
     Disabled,
+}
+
+/// One host's coalesced context acknowledgement. Only the exact currently
+/// expected revision can be recorded; obsolete and guessed future markers
+/// cannot overwrite a valid acknowledgement.
+#[derive(Debug)]
+pub(crate) struct HostContextAck {
+    expected: AtomicU64,
+    confirmed: AtomicU64,
+}
+
+impl HostContextAck {
+    pub(crate) fn new(revision: u64) -> Self {
+        Self {
+            expected: AtomicU64::new(revision),
+            confirmed: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn expect(&self, revision: u64) {
+        self.expected.store(revision, Ordering::Release);
+    }
+
+    fn expected(&self) -> u64 {
+        self.expected.load(Ordering::Acquire)
+    }
+
+    fn confirm(&self, revision: u64) -> bool {
+        if revision == 0 || self.expected() != revision {
+            return false;
+        }
+        self.confirmed.swap(revision, Ordering::AcqRel) != revision
+    }
+
+    pub(crate) fn is_confirmed(&self, revision: u64) -> bool {
+        revision != 0 && self.confirmed.load(Ordering::Acquire) == revision
+    }
 }
 
 fn active_pending_release(
@@ -1670,6 +1708,7 @@ impl PaneRuntimeIo {
         cell_width_px: u32,
         cell_height_px: u32,
         terminal_responses: Vec<Bytes>,
+        completion: Option<oneshot::Sender<io::Result<()>>>,
     ) {
         match self {
             PaneRuntimeIo::Actor(actor) => {
@@ -1679,11 +1718,16 @@ impl PaneRuntimeIo {
                     cell_width_px,
                     cell_height_px,
                     terminal_responses,
+                    completion,
                 );
             }
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { resize_tx, .. } => {
                 let _ = resize_tx.send((rows, cols, cell_width_px, cell_height_px));
+                if let Some(completion) = completion {
+                    // TestChannel models an already-applied synchronous resize.
+                    let _ = completion.send(Ok(()));
+                }
             }
         }
     }
@@ -2485,6 +2529,7 @@ impl PaneRuntime {
                 detected_agent: None,
                 history_ansi: initial_history_ansi,
                 windows_powershell_prompt_cwd_reporting,
+                host_context_ack: None,
             },
             AgentDetection::Enabled,
         )
@@ -2538,6 +2583,7 @@ impl PaneRuntime {
         argv: &[String],
         launch_env: &PaneLaunchEnv,
         agent_detection: AgentDetection,
+        host_context_ack: Option<Arc<HostContextAck>>,
         scrollback_limit_bytes: usize,
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -2570,7 +2616,10 @@ impl PaneRuntime {
             render_dirty,
             cmd,
             "failed to spawn argv command pane",
-            SpawnInitialState::default(),
+            SpawnInitialState {
+                host_context_ack: host_context_ack.as_ref(),
+                ..SpawnInitialState::default()
+            },
             agent_detection,
         )
     }
@@ -2796,6 +2845,9 @@ impl PaneRuntime {
         let pane_terminal = GhosttyPaneTerminal::new(terminal, response_tx.clone())?;
         pane_terminal.apply_host_terminal_theme(host_terminal_theme);
         let _ = pane_terminal.apply_host_terminal_appearance(host_terminal_appearance);
+        if let Some(ack) = initial_state.host_context_ack {
+            pane_terminal.enable_host_context_ack(ack.clone());
+        }
         pane_terminal.set_windows_powershell_prompt_cwd_reporting(
             initial_state.windows_powershell_prompt_cwd_reporting,
         );
@@ -2865,6 +2917,7 @@ impl PaneRuntime {
             let events = events.clone();
             let reported_cwd = reported_cwd.clone();
             let compression_wake = compression.notifier();
+            let host_context_ack = initial_state.host_context_ack.cloned();
             let rt = tokio::runtime::Handle::current();
             let on_read = Box::new(move |bytes: &[u8]| {
                 let _content_write_guard = match content_write_lock.lock() {
@@ -2885,7 +2938,13 @@ impl PaneRuntime {
                 }
                 let title_requested =
                     result.terminal_title_changed && render_dirty.request_terminal_title(pane_id);
-                let render_requested = result.request_render && render_dirty.request_pty(pane_id);
+                let acknowledged = result.host_context_ack.is_some_and(|revision| {
+                    host_context_ack
+                        .as_ref()
+                        .is_some_and(|ack| ack.confirm(revision))
+                });
+                let render_requested =
+                    (result.request_render || acknowledged) && render_dirty.request_pty(pane_id);
                 if title_requested || render_requested {
                     render_notify.notify_one();
                 }
@@ -3468,10 +3527,47 @@ impl PaneRuntime {
 
     /// Resize if the dimensions actually changed.
     pub fn resize(&self, rows: u16, cols: u16, cell_width_px: u32, cell_height_px: u32) {
+        self.resize_inner(rows, cols, cell_width_px, cell_height_px, None);
+    }
+
+    /// Complete only after the actor applies the corresponding PTY resize.
+    /// A later resize or actor shutdown cancels the receiver.
+    pub(crate) fn resize_with_completion(
+        &self,
+        rows: u16,
+        cols: u16,
+        cell_width_px: u32,
+        cell_height_px: u32,
+    ) -> oneshot::Receiver<io::Result<()>> {
+        let (completion, receiver) = oneshot::channel();
+        self.resize_inner(rows, cols, cell_width_px, cell_height_px, Some(completion));
+        receiver
+    }
+
+    fn resize_inner(
+        &self,
+        rows: u16,
+        cols: u16,
+        cell_width_px: u32,
+        cell_height_px: u32,
+        completion: Option<oneshot::Sender<io::Result<()>>>,
+    ) {
         let rows = rows.max(MIN_PANE_ROWS);
         let cols = cols.max(MIN_PANE_COLS);
         let size = (rows, cols, cell_width_px, cell_height_px);
         if self.current_size.get() == size {
+            // current_size tracks the virtual terminal, not completion of the
+            // actor's queued ioctl. Explicit confirmation must still round-trip.
+            if completion.is_some() {
+                self.io.resize(
+                    rows,
+                    cols,
+                    cell_width_px,
+                    cell_height_px,
+                    Vec::new(),
+                    completion,
+                );
+            }
             return;
         }
         self.current_size.set(size);
@@ -3493,6 +3589,7 @@ impl PaneRuntime {
             cell_width_px,
             cell_height_px,
             terminal_responses,
+            completion,
         );
     }
 
@@ -3947,6 +4044,11 @@ impl PaneRuntime {
         crate::platform::pane_process_cwd(pid)
     }
 
+    /// The most recent shell-reported directory without probing the process tree.
+    pub(crate) fn reported_cwd(&self) -> Option<std::path::PathBuf> {
+        self.reported_cwd.lock().ok().and_then(|cwd| cwd.clone())
+    }
+
     pub fn cwd_for_persistence(&self) -> Option<std::path::PathBuf> {
         let pid = self.child_pid.load(Ordering::Acquire);
         let exited = self.cwd_process_exited.load(Ordering::Acquire);
@@ -4146,6 +4248,11 @@ impl PaneRuntime {
             announced
         });
         (release_tx, writer)
+    }
+
+    pub(crate) fn test_set_child_pid(&self, pid: u32) {
+        assert!(matches!(&self.io, PaneRuntimeIo::TestChannel { .. }));
+        self.child_pid.store(pid, Ordering::Release);
     }
 
     pub(crate) fn test_process_pty_bytes(&self, bytes: &[u8]) -> Vec<Bytes> {

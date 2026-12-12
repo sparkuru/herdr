@@ -7,7 +7,10 @@ use std::{
 };
 
 use bytes::Bytes;
-use tokio::sync::mpsc::{self, error::TryRecvError as DataTryRecvError};
+use tokio::sync::{
+    mpsc::{self, error::TryRecvError as DataTryRecvError},
+    oneshot,
+};
 use tracing::{debug, warn};
 
 use crate::pty::fd;
@@ -59,8 +62,23 @@ struct PtyResizeRequest {
 #[derive(Default)]
 struct SharedPtyControls {
     resize: Option<PtyResizeRequest>,
+    resize_generation: u64,
+    resize_completion: Option<oneshot::Sender<std::io::Result<()>>>,
+    resize_closed: bool,
     nudge: Option<PtyResize>,
     terminal_responses: Vec<Bytes>,
+}
+
+impl SharedPtyControls {
+    fn complete_resize(&mut self, generation: u64, nudged: bool, result: std::io::Result<()>) {
+        if self.resize_generation == generation && !self.resize_closed {
+            if let Some(completion) = self.resize_completion.take() {
+                if !nudged {
+                    let _ = completion.send(result);
+                }
+            }
+        }
+    }
 }
 
 pub(crate) struct PtyIoActorConfig {
@@ -206,19 +224,39 @@ impl PtyIoActorHandle {
         cell_width_px: u32,
         cell_height_px: u32,
         terminal_responses: Vec<Bytes>,
+        completion: Option<oneshot::Sender<std::io::Result<()>>>,
     ) {
         {
             let mut controls = self
                 .controls
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if controls.resize_closed {
+                return;
+            }
+            let resize = PtyResize {
+                rows,
+                cols,
+                cell_width_px,
+                cell_height_px,
+            };
+            // A same-size confirmation must not discard responses produced by
+            // the already queued virtual-terminal resize that it supersedes.
+            let terminal_responses = match controls.resize.take() {
+                Some(previous)
+                    if completion.is_some()
+                        && terminal_responses.is_empty()
+                        && previous.resize == resize =>
+                {
+                    previous.terminal_responses
+                }
+                _ => terminal_responses,
+            };
+            // A newer ordinary resize also supersedes an outstanding confirmed one.
+            controls.resize_generation = controls.resize_generation.wrapping_add(1);
+            controls.resize_completion = completion;
             controls.resize = Some(PtyResizeRequest {
-                resize: PtyResize {
-                    rows,
-                    cols,
-                    cell_width_px,
-                    cell_height_px,
-                },
+                resize,
                 terminal_responses,
             });
         }
@@ -237,6 +275,13 @@ impl PtyIoActorHandle {
                 .controls
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if controls.resize_closed {
+                return;
+            }
+            // A nudge temporarily changes the PTY geometry and cannot certify an
+            // earlier resize while it is pending.
+            controls.resize_generation = controls.resize_generation.wrapping_add(1);
+            controls.resize_completion.take();
             controls.nudge = Some(PtyResize {
                 rows,
                 cols,
@@ -364,6 +409,15 @@ impl PtyIoActorHandle {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             user_writes.accepting = false;
         }
+        {
+            let mut controls = self
+                .controls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            controls.resize_closed = true;
+            controls.resize_completion.take();
+            controls.resize.take();
+        }
         if self.control_tx.send(PtyIoControlCommand::Shutdown).is_ok() {
             self.wake_actor();
         }
@@ -463,6 +517,19 @@ struct PtyIoActorRunner {
     on_read: ReadCallback,
     on_reader_exit: Option<ReaderExitCallback>,
     poll_observer: Option<std_mpsc::Sender<()>>,
+}
+
+impl Drop for PtyIoActorRunner {
+    fn drop(&mut self) {
+        // Also release waiters if the actor unwinds unexpectedly.
+        let mut controls = self
+            .controls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        controls.resize_closed = true;
+        controls.resize_completion.take();
+        controls.resize.take();
+    }
 }
 
 struct ActiveSubmission {
@@ -578,6 +645,15 @@ impl PtyIoActorRunner {
         }
 
         self.close_input_queue();
+        {
+            let mut controls = self
+                .controls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            controls.resize_closed = true;
+            controls.resize_completion.take();
+            controls.resize.take();
+        }
         if let Some(on_reader_exit) = self.on_reader_exit.take() {
             on_reader_exit();
         }
@@ -796,13 +872,14 @@ impl PtyIoActorRunner {
     }
 
     fn apply_pending_controls(&mut self) {
-        let (resize, nudge, terminal_responses) = {
+        let (resize, resize_generation, nudge, terminal_responses) = {
             let mut controls = self
                 .controls
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             (
                 controls.resize.take(),
+                controls.resize_generation,
                 controls.nudge.take(),
                 std::mem::take(&mut controls.terminal_responses),
             )
@@ -810,14 +887,25 @@ impl PtyIoActorRunner {
         if self.state == ActorState::Released {
             return;
         }
-        if let Some(request) = resize {
-            self.resize(request.resize);
+        let resize_result = if let Some(request) = resize {
+            let result = self.resize(request.resize);
             self.enqueue_terminal_responses(request.terminal_responses);
-        }
+            Some(result)
+        } else {
+            None
+        };
+        let nudged = nudge.is_some();
         if let Some(nudge) = nudge {
             self.nudge(nudge);
         }
         self.enqueue_terminal_responses(terminal_responses);
+        if let Some(result) = resize_result {
+            let mut controls = self
+                .controls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            controls.complete_resize(resize_generation, nudged, result);
+        }
     }
 
     fn read_once(&mut self) -> bool {
@@ -970,14 +1058,18 @@ impl PtyIoActorRunner {
         Ok(None)
     }
 
-    fn resize(&self, resize: PtyResize) {
-        self.log_resize_result(fd::resize_pty_fd(
+    fn resize(&self, resize: PtyResize) -> std::io::Result<()> {
+        let result = fd::resize_pty_fd(
             self.file.as_raw_fd(),
             resize.rows,
             resize.cols,
             resize.cell_width_px,
             resize.cell_height_px,
-        ));
+        );
+        if let Err(err) = &result {
+            debug!(pane = self.pane_id, %err, "PTY resize failed");
+        }
+        result
     }
 
     fn nudge(&mut self, resize: PtyResize) {
@@ -1652,8 +1744,8 @@ mod tests {
             input_guard: Default::default(),
         };
 
-        handle.resize(20, 80, 8, 16, vec![Bytes::from_static(b"old")]);
-        handle.resize(40, 120, 9, 18, vec![Bytes::from_static(b"new")]);
+        handle.resize(20, 80, 8, 16, vec![Bytes::from_static(b"old")], None);
+        handle.resize(40, 120, 9, 18, vec![Bytes::from_static(b"new")], None);
         handle.nudge_child_redraw_after_handoff(41, 121, 10, 20);
         handle.write_terminal_response(|| Some(Bytes::from_static(b"response")));
 
@@ -1683,6 +1775,254 @@ mod tests {
             controls.terminal_responses,
             vec![Bytes::from_static(b"response")]
         );
+    }
+
+    #[test]
+    fn resize_completion_is_cancelled_when_superseded_nudged_or_shutdown() {
+        let (data_tx, _data_rx) = mpsc::channel(1);
+        let (control_tx, _control_rx) = std_mpsc::channel();
+        let controls = Arc::new(Mutex::new(SharedPtyControls::default()));
+        let (wake, _wake_read_fd) = test_wake_pair();
+        let handle = PtyIoActorHandle {
+            data_tx,
+            control_tx,
+            wake,
+            user_writes: Arc::new(Mutex::new(UserWriteGate { accepting: true })),
+            controls: Arc::clone(&controls),
+            response_order: Arc::new(Mutex::new(())),
+            input_guard: Default::default(),
+        };
+
+        handle.resize(20, 80, 8, 16, vec![Bytes::from_static(b"response")], None);
+        let (first_tx, mut first_rx) = oneshot::channel();
+        handle.resize(20, 80, 8, 16, Vec::new(), Some(first_tx));
+        assert!(matches!(
+            first_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(
+            controls
+                .lock()
+                .unwrap()
+                .resize
+                .as_ref()
+                .unwrap()
+                .terminal_responses,
+            vec![Bytes::from_static(b"response")]
+        );
+
+        // An ordinary resize supersedes and cancels a confirmation too.
+        handle.resize(40, 120, 9, 18, Vec::new(), None);
+        assert!(matches!(
+            first_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let (second_tx, mut second_rx) = oneshot::channel();
+        handle.resize(40, 120, 9, 18, Vec::new(), Some(second_tx));
+        handle.nudge_child_redraw_after_handoff(40, 120, 9, 18);
+        assert!(matches!(
+            second_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+
+        let (third_tx, mut third_rx) = oneshot::channel();
+        handle.resize(40, 120, 9, 18, Vec::new(), Some(third_tx));
+        handle.shutdown();
+        assert!(matches!(
+            third_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let (after_tx, mut after_rx) = oneshot::channel();
+        handle.resize(40, 120, 9, 18, Vec::new(), Some(after_tx));
+        assert!(matches!(
+            after_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+    }
+
+    #[test]
+    fn old_in_flight_resize_cannot_complete_newer_request() {
+        let (data_tx, _data_rx) = mpsc::channel(1);
+        let (control_tx, _control_rx) = std_mpsc::channel();
+        let controls = Arc::new(Mutex::new(SharedPtyControls::default()));
+        let (wake, _wake_read_fd) = test_wake_pair();
+        let handle = PtyIoActorHandle {
+            data_tx,
+            control_tx,
+            wake,
+            user_writes: Arc::new(Mutex::new(UserWriteGate { accepting: true })),
+            controls: Arc::clone(&controls),
+            response_order: Arc::new(Mutex::new(())),
+            input_guard: Default::default(),
+        };
+        let (old_tx, mut old_rx) = oneshot::channel();
+        handle.resize(20, 80, 0, 0, Vec::new(), Some(old_tx));
+        // Model the actor having taken the old request before its ioctl finishes.
+        let old_generation = {
+            let mut controls = controls.lock().unwrap();
+            controls.resize.take();
+            controls.resize_generation
+        };
+        let (new_tx, mut new_rx) = oneshot::channel();
+        handle.resize(40, 120, 0, 0, Vec::new(), Some(new_tx));
+        assert!(matches!(
+            old_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let mut controls = controls.lock().unwrap();
+        controls.complete_resize(old_generation, false, Ok(()));
+        assert!(matches!(
+            new_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        let new_generation = controls.resize_generation;
+        controls.complete_resize(new_generation, false, Ok(()));
+        assert!(matches!(new_rx.try_recv(), Ok(Ok(()))));
+    }
+
+    #[test]
+    fn same_size_confirmation_preserves_queued_terminal_response_order() {
+        let (mut runner, mut peer) = actor_runner_for_unit_test();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let (data_tx, _data_rx) = mpsc::channel(1);
+        let (control_tx, _control_rx) = std_mpsc::channel();
+        let (wake, _wake_read_fd) = test_wake_pair();
+        let handle = PtyIoActorHandle {
+            data_tx,
+            control_tx,
+            wake,
+            user_writes: Arc::new(Mutex::new(UserWriteGate { accepting: true })),
+            controls: Arc::clone(&runner.controls),
+            response_order: Arc::clone(&runner.response_order),
+            input_guard: Default::default(),
+        };
+        handle.resize(20, 80, 0, 0, vec![Bytes::from_static(b"first")], None);
+        let (completion, mut receiver) = oneshot::channel();
+        handle.resize(20, 80, 0, 0, Vec::new(), Some(completion));
+        handle.write_terminal_response(|| Some(Bytes::from_static(b"second")));
+        runner.apply_pending_controls();
+        assert!(matches!(receiver.try_recv(), Ok(Err(_)))); // socket is not a PTY
+        runner.flush_pending_writes_once().unwrap();
+        let mut bytes = [0; 11];
+        peer.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"firstsecond");
+    }
+
+    #[test]
+    fn handoff_release_cancels_pending_resize_and_closes_later_requests() {
+        let (actor_socket, mut peer) = UnixStream::pair().expect("socket pair");
+        let master_fd = unsafe { OwnedFd::from_raw_fd(actor_socket.into_raw_fd()) };
+        let (read_enter_tx, read_enter_rx) = std_mpsc::channel();
+        let (read_release_tx, read_release_rx) = std_mpsc::channel();
+        let (exit_tx, exit_rx) = std_mpsc::channel();
+        let handle = PtyIoActor::spawn(PtyIoActorConfig {
+            pane_id: 1,
+            master_fd,
+            initially_quiesced: false,
+            on_read: Box::new(move |_| {
+                read_enter_tx.send(()).unwrap();
+                read_release_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap();
+                PtyReadResult::empty()
+            }),
+            on_reader_exit: Some(Box::new(move || {
+                let _ = exit_tx.send(());
+            })),
+        })
+        .expect("actor spawn");
+        peer.write_all(b"block actor").unwrap();
+        read_enter_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("actor entered read callback");
+        let (completion, mut receiver) = oneshot::channel();
+        handle.resize(40, 120, 0, 0, Vec::new(), Some(completion));
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        assert!(handle
+            .control_tx
+            .send(PtyIoControlCommand::ReleaseAfterCommit(reply_tx))
+            .is_ok());
+        handle.wake_actor();
+        read_release_tx.send(()).unwrap();
+        reply_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        exit_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("actor exited");
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let (after_tx, mut after_rx) = oneshot::channel();
+        handle.resize(40, 120, 0, 0, Vec::new(), Some(after_tx));
+        assert!(matches!(
+            after_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn resize_completion_observes_actual_pty_geometry() {
+        let mut master = -1;
+        let mut slave = -1;
+        assert_eq!(
+            unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            0
+        );
+        let master = unsafe { OwnedFd::from_raw_fd(master) };
+        let slave = unsafe { OwnedFd::from_raw_fd(slave) };
+        let handle = PtyIoActor::spawn(PtyIoActorConfig {
+            pane_id: 1,
+            master_fd: master,
+            initially_quiesced: false,
+            on_read: Box::new(|_| PtyReadResult::empty()),
+            on_reader_exit: None,
+        })
+        .expect("actor spawn");
+
+        let (completion, receiver) = oneshot::channel();
+        handle.resize(40, 120, 9, 18, Vec::new(), Some(completion));
+        tokio::time::timeout(Duration::from_secs(2), receiver)
+            .await
+            .expect("resize completes")
+            .expect("resize is not cancelled")
+            .expect("PTY resize succeeds");
+        let mut size = std::mem::MaybeUninit::<libc::winsize>::uninit();
+        assert_eq!(
+            unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCGWINSZ, size.as_mut_ptr()) },
+            0
+        );
+        let size = unsafe { size.assume_init() };
+        assert_eq!((size.ws_row, size.ws_col), (40, 120));
+        assert_eq!((size.ws_xpixel, size.ws_ypixel), (1080, 720));
+        handle.shutdown();
+    }
+
+    #[tokio::test]
+    async fn same_virtual_size_confirmation_waits_for_ioctl_and_reports_failure() {
+        // Socket pairs cannot accept the PTY ioctl. This catches an incorrect
+        // immediate success based solely on the virtual terminal's size.
+        let (handle, _peer, _read_rx) = actor_with_socket_pair(false);
+        let runtime = crate::terminal::TerminalRuntime::test_with_actor(handle.clone());
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            runtime.resize_with_completion(24, 80, 0, 0),
+        )
+        .await
+        .expect("resize completes")
+        .expect("resize is not cancelled");
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENOTTY));
+        handle.shutdown();
     }
 
     #[test]
@@ -1773,7 +2113,7 @@ mod tests {
         let (handle, mut peer, _read_rx) = actor_with_socket_pair(false);
         let response = Bytes::from_static(b"\x1B[48;40;100;720;900t");
 
-        handle.resize(40, 100, 9, 18, vec![response.clone()]);
+        handle.resize(40, 100, 9, 18, vec![response.clone()], None);
 
         let mut buf = vec![0; response.len()];
         peer.read_exact(&mut buf)

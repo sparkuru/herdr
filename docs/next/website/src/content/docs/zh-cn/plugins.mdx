@@ -26,6 +26,50 @@ Windows 命名管道之间保持可移植。想自己发送原始 JSON 请求时
 运行时动作注册和非终端的原生插件 UI 不在插件 v1 范围内。动作、事件钩子、
 窗格和链接处理器都在清单中声明。
 
+## 停靠式终端插件
+
+已安装的本地插件可以声明独立终端入口：
+
+```toml
+[[terminal_surfaces]]
+id = "panel"
+title = "Plugin panel"
+context_mode = "independent"
+command = ["./panel"]
+```
+
+在全局菜单选择 **Show plugin panel** 即可打开。默认也可按前缀键后按 `u`；
+如果用户已为该组合配置其他绑定，则优先使用用户绑定。按前缀键后按 `Tab`
+可在面板和终端之间切换焦点，拖动分隔线可调整宽度。多个入口按插件和入口 ID
+排序，打开第一个已启用且支持当前平台的入口。面板仅在兼容端点的本地工作区
+可用；旧端点和远程连接保留既有终端行为。
+每台服务器最多允许 16 个运行中或正在回收的插件终端；配额已满时，新面板会显示
+容量错误，现有客户端仍可使用。直接控制终端期间所属面板暂停，控制释放后恢复尺寸。
+
+命令通过 `HERDR_PLUGIN_CONTEXT_PATH` 获取私有 UTF-8 JSON 文件，字段包括
+`version`、`revision`、`endpoint`、`workspace_id`、`tab_id`、`first_pane_id`、
+`cwd`、`visible`、`cols` 和 `rows`。上下文变化时文件会原子替换；插件应读取
+最新 revision，并在隐藏时停止不必要的工作。键盘输入继续通过插件 PTY 传递。
+实例或所属客户端关闭时，进程与上下文文件会被清理。首版显示终端文本，暂不
+支持插件 Kitty 图片。启用 CSI 1004 时，焦点报告会跟随面板、宿主窗口和模态弹窗；
+断连时会立即移除实例并开始关闭进程；按键释放和 focus-out 仅尽力送达。仓库示例位于
+`examples/plugins/terminal-surface`。
+
+每个终端入口都必须声明 `context_mode`。只有显示内容不依赖 Space、Tab、Pane
+或工作目录时，才能使用 `"independent"`；此模式仍可使用可见性和尺寸。如果显示
+内容依赖上下文，应使用 `"acknowledged"`：完整绘制每个可见 revision 后，先 flush
+画面，再向同一 PTY 写入下列 OSC 序列，并再次 flush：
+
+```text
+\x1b]5150;herdr-context-ack-v1;<revision>\x07
+```
+
+将 `<revision>` 替换为已显示 revision 的标准十进制表示：1–20 位、无前导零，且
+取值必须是非零的 `u64`。也可用 OSC string terminator（`\x1b\\`）代替 BEL（`\x07`）。旧 revision
+不能确认新 revision；读取并完成绘制前不得发送确认，也不得预先确认未来 revision。
+当前 revision 尚未确认时，宿主显示等待状态，键盘输入和关闭
+操作仍然可用。加载清单时，缺少或无法识别的 `context_mode` 会被拒绝。
+
 ## 信任与安全
 
 插件是运行在你机器上的普通代码。安装或链接一个插件时,它的构建和运行时

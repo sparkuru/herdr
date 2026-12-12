@@ -89,8 +89,14 @@ pub(crate) fn render_global_menu(
     menu: &ClientGlobalMenuOverlay,
     snapshot: &ClientShellSnapshot,
     palette: &Palette,
+    dock_available: bool,
+    dock_visible: bool,
 ) -> Option<OverlayRender> {
-    let items = super::super::global_menu::global_menu_items(snapshot);
+    let items = super::super::global_menu::global_menu_items_with_dock(
+        snapshot,
+        dock_available,
+        dock_visible,
+    );
     let screen = buffer.area;
     let width = items
         .iter()

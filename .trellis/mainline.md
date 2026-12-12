@@ -25,7 +25,8 @@
 
 - mode: guided
 - serial authorization: none
-- next pulse: after archive or on a relevant user request
+- active task: `.trellis/tasks/12-09-docked-plugin-host/` — stage 1 of the docked plugin workspace; user approved implementation on 2026-12-11.
+- next pulse: review stage 1 completion and archival; file/Git and preview remain separate dependent stages requiring their own authorization.
 
 ## Ordered work
 
@@ -33,6 +34,7 @@
 | --- | --- | --- | --- |
 | 1 | `.trellis/tasks/archive/2026-12/00-bootstrap-guidelines/` | completed | Linux build and checks passed; the user accepted recording Windows cross-checking as unverified for this archive. |
 | 2 | `.trellis/tasks/archive/2026-12/12-08-fork-release-no-self-update/` | completed | Five Linux-hosted release targets and `just check` passed; Windows installer runtime limitations are recorded in the task. |
+| 3 | `.trellis/tasks/12-09-docked-plugin-host/` | in progress | Implementation and Linux acceptance checks passed; the user approved the first-stage commit on 2026-12-12. |
 
 ## Evidence and decisions
 

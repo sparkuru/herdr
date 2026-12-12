@@ -1,7 +1,8 @@
 use crate::api::schema::{
     InstalledPluginInfo, PluginManifestAction, PluginManifestBuild, PluginManifestEventHook,
-    PluginManifestLinkHandler, PluginManifestPane, PluginManifestStartup, PluginPanePlacement,
-    PluginPlatform, PluginSourceInfo, PluginSourceKind,
+    PluginManifestLinkHandler, PluginManifestPane, PluginManifestStartup,
+    PluginManifestTerminalSurface, PluginPanePlacement, PluginPlatform, PluginSourceInfo,
+    PluginSourceKind, PluginTerminalSurfaceContextMode,
 };
 use crate::popup_size::PopupSize;
 
@@ -29,6 +30,8 @@ struct RawPluginManifest {
     events: Vec<RawPluginManifestEventHook>,
     #[serde(default)]
     panes: Vec<RawPluginManifestPane>,
+    #[serde(default)]
+    terminal_surfaces: Vec<RawPluginManifestTerminalSurface>,
     #[serde(default)]
     link_handlers: Vec<RawPluginManifestLinkHandler>,
 }
@@ -82,6 +85,19 @@ struct RawPluginManifestPane {
     width: Option<PopupSize>,
     #[serde(default)]
     height: Option<PopupSize>,
+    command: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawPluginManifestTerminalSurface {
+    id: String,
+    title: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    platforms: Option<Vec<RawPlatform>>,
+    #[serde(default)]
+    context_mode: Option<PluginTerminalSurfaceContextMode>,
     command: Vec<String>,
 }
 
@@ -190,6 +206,13 @@ pub(crate) fn load_plugin_manifest(
         .collect::<Result<Vec<_>, _>>()?;
     reject_duplicate_pane_ids(&panes)?;
     panes.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut terminal_surfaces = raw
+        .terminal_surfaces
+        .into_iter()
+        .map(normalize_manifest_terminal_surface)
+        .collect::<Result<Vec<_>, _>>()?;
+    reject_duplicate_terminal_surface_ids(&terminal_surfaces)?;
+    terminal_surfaces.sort_by(|a, b| a.id.cmp(&b.id));
     let link_handlers = raw
         .link_handlers
         .into_iter()
@@ -218,6 +241,7 @@ pub(crate) fn load_plugin_manifest(
         actions,
         events,
         panes,
+        terminal_surfaces,
         link_handlers,
         source: Default::default(),
         warnings,
@@ -354,6 +378,21 @@ fn reject_duplicate_pane_ids(panes: &[PluginManifestPane]) -> Result<(), (&'stat
     Ok(())
 }
 
+fn reject_duplicate_terminal_surface_ids(
+    surfaces: &[PluginManifestTerminalSurface],
+) -> Result<(), (&'static str, String)> {
+    let mut seen = std::collections::HashSet::new();
+    for surface in surfaces {
+        if !seen.insert(surface.id.as_str()) {
+            return Err((
+                "duplicate_plugin_terminal_surface_id",
+                format!("duplicate terminal surface id '{}'", surface.id),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn reject_duplicate_link_handler_ids(
     handlers: &[PluginManifestLinkHandler],
 ) -> Result<(), (&'static str, String)> {
@@ -445,6 +484,42 @@ fn normalize_manifest_pane(
         placement: pane.placement,
         width: pane.width,
         height: pane.height,
+        command,
+    })
+}
+
+fn normalize_manifest_terminal_surface(
+    surface: RawPluginManifestTerminalSurface,
+) -> Result<PluginManifestTerminalSurface, (&'static str, String)> {
+    let id = normalize_action_id(&surface.id).ok_or_else(|| {
+        (
+            "invalid_plugin_terminal_surface_id",
+            "invalid terminal surface id".to_string(),
+        )
+    })?;
+    let title = non_empty_trimmed(
+        &surface.title,
+        "invalid_plugin_terminal_surface_title",
+        "terminal surface title is required",
+    )?;
+    let description = surface
+        .description
+        .map(|description| description.trim().to_string())
+        .filter(|description| !description.is_empty());
+    let platforms = normalize_platforms(surface.platforms)?;
+    let command = normalize_command(surface.command)?;
+    let context_mode = surface.context_mode.ok_or_else(|| {
+        (
+            "invalid_plugin_terminal_surface_context_mode",
+            "terminal surface context_mode must be independent or acknowledged".to_string(),
+        )
+    })?;
+    Ok(PluginManifestTerminalSurface {
+        id,
+        title,
+        description,
+        platforms,
+        context_mode,
         command,
     })
 }
@@ -614,4 +689,120 @@ fn normalize_local_identifier(value: &str, max_chars: usize) -> Option<String> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'-')))
     .then(|| value.to_string())
+}
+
+#[cfg(test)]
+mod terminal_surface_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+
+    struct PluginDirectory(std::path::PathBuf);
+
+    impl PluginDirectory {
+        fn with_entries(entries: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "herdr-terminal-surface-manifest-{}-{}",
+                std::process::id(),
+                NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&path).expect("create isolated plugin directory");
+            let manifest = format!(
+                "id = 'example.surface'\nname = 'Example'\nversion = '0.1.0'\nmin_herdr_version = '0.1.0'\n{entries}"
+            );
+            std::fs::write(path.join("herdr-plugin.toml"), manifest)
+                .expect("write plugin manifest");
+            Self(path)
+        }
+
+        fn load(&self) -> Result<InstalledPluginInfo, (&'static str, String)> {
+            load_plugin_manifest(&self.0.to_string_lossy(), true)
+        }
+    }
+
+    impl Drop for PluginDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn terminal_surface_manifest_roundtrips_and_old_json_defaults_empty() {
+        let old_plugin = PluginDirectory::with_entries("").load().unwrap();
+        let old_json = serde_json::to_value(&old_plugin).unwrap();
+        assert!(old_json.get("terminal_surfaces").is_none());
+        let reloaded: InstalledPluginInfo = serde_json::from_value(old_json).unwrap();
+        assert!(reloaded.terminal_surfaces.is_empty());
+
+        let plugin = PluginDirectory::with_entries(
+            "\n[[terminal_surfaces]]\nid = 'z'\ntitle = ' Other '\ncontext_mode = 'independent'\ncommand = ['echo', 'two']\n\n[[terminal_surfaces]]\nid = 'a'\ntitle = 'Main'\ndescription = ' demo '\nplatforms = ['linux']\ncontext_mode = 'acknowledged'\ncommand = ['./demo']\n",
+        )
+        .load()
+        .unwrap();
+        assert_eq!(plugin.terminal_surfaces.len(), 2);
+        let first = &plugin.terminal_surfaces[0];
+        assert_eq!(first.id, "a");
+        assert_eq!(first.title, "Main");
+        assert_eq!(first.description.as_deref(), Some("demo"));
+        assert_eq!(first.platforms, Some(vec![PluginPlatform::Linux]));
+        assert_eq!(
+            first.context_mode,
+            PluginTerminalSurfaceContextMode::Acknowledged
+        );
+        assert_eq!(first.command, vec!["./demo".to_string()]);
+        assert_eq!(plugin.terminal_surfaces[1].title, "Other");
+        assert_eq!(
+            plugin.terminal_surfaces[1].context_mode,
+            PluginTerminalSurfaceContextMode::Independent
+        );
+        let decoded: InstalledPluginInfo =
+            serde_json::from_str(&serde_json::to_string(&plugin).unwrap()).unwrap();
+        assert_eq!(decoded, plugin);
+
+        let mut missing_mode = serde_json::to_value(&plugin).unwrap();
+        missing_mode["terminal_surfaces"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("context_mode");
+        assert!(serde_json::from_value::<InstalledPluginInfo>(missing_mode).is_err());
+    }
+
+    #[test]
+    fn terminal_surface_manifest_rejects_invalid_entries_and_duplicate_ids() {
+        let entries = [
+            (
+                "[[terminal_surfaces]]\nid = 'bad.id'\ntitle = 'T'\ncontext_mode = 'independent'\ncommand = ['echo']\n",
+                "invalid_plugin_terminal_surface_id",
+            ),
+            (
+                "[[terminal_surfaces]]\nid = 'ok'\ntitle = ' '\ncontext_mode = 'independent'\ncommand = ['echo']\n",
+                "invalid_plugin_terminal_surface_title",
+            ),
+            (
+                "[[terminal_surfaces]]\nid = 'ok'\ntitle = 'T'\ncontext_mode = 'independent'\ncommand = []\n",
+                "invalid_plugin_command",
+            ),
+            (
+                "[[terminal_surfaces]]\nid = 'ok'\ntitle = 'T'\nplatforms = []\ncontext_mode = 'independent'\ncommand = ['echo']\n",
+                "invalid_plugin_platform",
+            ),
+            (
+                "[[terminal_surfaces]]\nid = 'same'\ntitle = 'A'\ncontext_mode = 'independent'\ncommand = ['echo']\n[[terminal_surfaces]]\nid = ' same '\ntitle = 'B'\ncontext_mode = 'acknowledged'\ncommand = ['echo']\n",
+                "duplicate_plugin_terminal_surface_id",
+            ),
+            (
+                "[[terminal_surfaces]]\nid = 'ok'\ntitle = 'T'\ncommand = ['echo']\n",
+                "invalid_plugin_terminal_surface_context_mode",
+            ),
+            (
+                "[[terminal_surfaces]]\nid = 'ok'\ntitle = 'T'\ncontext_mode = 'unknown'\ncommand = ['echo']\n",
+                "plugin_manifest_parse_failed",
+            ),
+        ];
+        for (manifest, expected_code) in entries {
+            let error = PluginDirectory::with_entries(manifest).load().unwrap_err();
+            assert_eq!(error.0, expected_code, "manifest: {manifest}");
+        }
+    }
 }

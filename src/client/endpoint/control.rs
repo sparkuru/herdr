@@ -11,6 +11,8 @@ pub(crate) enum EndpointControlMessage {
     AgentViewProjection(DecodedAgentViewProjection),
     AgentCompletions(crate::protocol::endpoint::EndpointAgentCompletions),
     AgentQuestions(crate::protocol::endpoint::EndpointAgentQuestions),
+    TerminalHostStatus(crate::protocol::terminal_host::Status),
+    TerminalHostFrame(Box<crate::protocol::terminal_host::Frame>),
     Snapshot(Box<crate::protocol::ClientShellSnapshot>),
     Ignored,
 }
@@ -19,6 +21,20 @@ pub(crate) fn decode_endpoint_control(
     kind: &str,
     data: &str,
 ) -> Result<EndpointControlMessage, String> {
+    if kind == crate::protocol::terminal_host::STATUS_KIND {
+        return Ok(serde_json::from_str(data)
+            .map(EndpointControlMessage::TerminalHostStatus)
+            .unwrap_or(EndpointControlMessage::Ignored));
+    }
+    if kind == crate::protocol::terminal_host::FRAME_KIND {
+        if data.len() > crate::protocol::MAX_FRAME_SIZE {
+            return Ok(EndpointControlMessage::Ignored);
+        }
+        return Ok(serde_json::from_str(data)
+            .map(Box::new)
+            .map(EndpointControlMessage::TerminalHostFrame)
+            .unwrap_or(EndpointControlMessage::Ignored));
+    }
     if kind == crate::protocol::endpoint::HEALTH_PONG_KIND {
         return Ok(EndpointControlMessage::HealthPong);
     }

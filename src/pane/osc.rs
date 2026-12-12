@@ -484,6 +484,47 @@ impl OscStreamCollector {
     }
 }
 
+/// Enabled only for a host that explicitly acknowledges its context.
+pub(super) struct HostContextAckTracker {
+    collector: OscStreamCollector,
+    state: std::sync::Arc<super::HostContextAck>,
+}
+
+impl HostContextAckTracker {
+    pub(super) fn new(state: std::sync::Arc<super::HostContextAck>) -> Self {
+        Self {
+            collector: OscStreamCollector::default(),
+            state,
+        }
+    }
+
+    pub(super) fn observe(&mut self, bytes: &[u8]) -> Option<u64> {
+        let expected = self.state.expected();
+        let mut matched = false;
+        self.collector.observe(bytes, |body, _, _| {
+            let Some(value) = body.strip_prefix(b"5150;herdr-context-ack-v1;") else {
+                return;
+            };
+            if value.is_empty()
+                || value.len() > 20
+                || (value.len() > 1 && value[0] == b'0')
+                || !value.iter().all(u8::is_ascii_digit)
+            {
+                return;
+            }
+            if std::str::from_utf8(value)
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                == Some(expected)
+                && expected != 0
+            {
+                matched = true;
+            }
+        });
+        matched.then_some(expected)
+    }
+}
+
 /// Maximum retained string length for agent OSC title and progress payloads.
 /// Title text is untrusted model output; cap it to bound memory and log size.
 const AGENT_OSC_MAX_CHARS: usize = 256;
@@ -902,6 +943,52 @@ pub(super) fn restore_host_terminal_theme_if_needed(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn host_context_ack_is_bounded_ordered_and_exact_across_chunks() {
+        use super::*;
+        let state = std::sync::Arc::new(super::super::HostContextAck::new(2));
+        let mut tracker = HostContextAckTracker::new(state.clone());
+        assert_eq!(tracker.observe(b"\x1b]5150;herdr-context-ack-v1;"), None);
+        assert_eq!(tracker.observe(b"1\x07"), None);
+        assert_eq!(
+            tracker.observe(b"\x1b]5150;herdr-context-ack-v1;3\x07"),
+            None
+        );
+        assert_eq!(
+            tracker.observe(b"\x1bP\x1b]5150;herdr-context-ack-v1;2\x07\x1b\\"),
+            None
+        );
+        assert_eq!(
+            tracker.observe(b"\x1b]5150;herdr-context-ack-v1;02\x07"),
+            None
+        );
+        assert_eq!(
+            tracker.observe(b"\x1b]5150;herdr-context-ack-v1;18446744073709551616\x07"),
+            None
+        );
+        let oversized = [b"\x1b]".as_slice(), &vec![b'x'; 4097], b"\x07"].concat();
+        assert_eq!(tracker.observe(&oversized), None);
+        assert_eq!(
+            tracker.observe(b"draw\x1b]5150;herdr-context-ack-v1;"),
+            None
+        );
+        assert_eq!(tracker.observe(b"2\x1b"), None);
+        assert_eq!(tracker.observe(b"\\"), Some(2));
+        assert!(state.confirm(2));
+        assert!(state.is_confirmed(2));
+        assert!(!state.confirm(2));
+        state.expect(3);
+        assert!(!state.is_confirmed(3));
+        assert!(!state.confirm(2));
+        assert!(!state.confirm(4));
+        assert_eq!(
+            tracker.observe(b"\x1b]5150;herdr-context-ack-v1;3\x07"),
+            Some(3)
+        );
+        assert!(state.confirm(3));
+        assert!(state.is_confirmed(3));
+    }
+
     #[test]
     fn bulk_osc_scans_match_bytewise_state_and_response_offsets() {
         use super::*;

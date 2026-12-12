@@ -33,6 +33,27 @@ mod windows {
     struct PtyResizeRequest {
         resize: PtyResize,
         terminal_responses: Vec<Bytes>,
+        generation: u64,
+    }
+
+    #[derive(Default)]
+    struct ResizeCompletionState {
+        generation: u64,
+        completion: Option<oneshot::Sender<std::io::Result<()>>>,
+        closed: bool,
+    }
+
+    struct ResizeCompletionGuard(Arc<Mutex<ResizeCompletionState>>);
+
+    impl Drop for ResizeCompletionGuard {
+        fn drop(&mut self) {
+            let mut state = self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.closed = true;
+            state.completion.take();
+        }
     }
 
     pub(crate) struct PtyIoActorConfig {
@@ -81,6 +102,7 @@ mod windows {
         write_tx: std_mpsc::Sender<PtyIoWriteCommand>,
         response_order: Arc<Mutex<()>>,
         accepting: Arc<Mutex<InputAcceptance>>,
+        resize_completion: Arc<Mutex<ResizeCompletionState>>,
     }
 
     impl PtyIoActorHandle {
@@ -169,18 +191,31 @@ mod windows {
             cell_width_px: u32,
             cell_height_px: u32,
             terminal_responses: Vec<Bytes>,
+            completion: Option<oneshot::Sender<std::io::Result<()>>>,
         ) {
-            let _ = self
-                .control_tx
-                .send(PtyIoControlCommand::Resize(PtyResizeRequest {
-                    resize: PtyResize {
-                        rows,
-                        cols,
-                        cell_width_px,
-                        cell_height_px,
-                    },
-                    terminal_responses,
-                }));
+            let mut state = self
+                .resize_completion
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.closed {
+                return;
+            }
+            state.generation = state.generation.wrapping_add(1);
+            state.completion = completion;
+            let request = PtyIoControlCommand::Resize(PtyResizeRequest {
+                resize: PtyResize {
+                    rows,
+                    cols,
+                    cell_width_px,
+                    cell_height_px,
+                },
+                terminal_responses,
+                generation: state.generation,
+            });
+            if self.control_tx.send(request).is_err() {
+                state.closed = true;
+                state.completion.take();
+            }
         }
 
         pub(crate) fn shutdown(&self) {
@@ -195,6 +230,14 @@ mod windows {
             }
             accepting.accepting = false;
             drop(accepting);
+            {
+                let mut state = self
+                    .resize_completion
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state.closed = true;
+                state.completion.take();
+            }
             let _ = self.control_tx.send(PtyIoControlCommand::Shutdown);
         }
     }
@@ -221,6 +264,7 @@ mod windows {
             let (control_tx, control_rx) = std_mpsc::channel::<PtyIoControlCommand>();
             let (write_tx, write_rx) = std_mpsc::channel::<PtyIoWriteCommand>();
             let response_order = Arc::new(Mutex::new(()));
+            let resize_completion = Arc::new(Mutex::new(ResizeCompletionState::default()));
             let accepting = Arc::new(Mutex::new(InputAcceptance {
                 accepting: !initially_quiesced,
                 enter_completion: None,
@@ -274,17 +318,24 @@ mod windows {
 
             {
                 let write_tx = write_tx.clone();
+                let resize_completion = Arc::clone(&resize_completion);
                 crate::thread_spawn::spawn_named("herdr-pty-control", move || {
+                    // The guard also cancels waiters if this thread unwinds.
+                    let _completion_guard = ResizeCompletionGuard(Arc::clone(&resize_completion));
                     for command in control_rx {
                         match command {
                             PtyIoControlCommand::Resize(request) => {
                                 let size = request.resize;
-                                if let Err(err) = master.resize(PtySize {
-                                    rows: size.rows,
-                                    cols: size.cols,
-                                    pixel_width: size.cell_width_px.min(u16::MAX as u32) as u16,
-                                    pixel_height: size.cell_height_px.min(u16::MAX as u32) as u16,
-                                }) {
+                                let result = master
+                                    .resize(PtySize {
+                                        rows: size.rows,
+                                        cols: size.cols,
+                                        pixel_width: size.cell_width_px.min(u16::MAX as u32) as u16,
+                                        pixel_height: size.cell_height_px.min(u16::MAX as u32)
+                                            as u16,
+                                    })
+                                    .map_err(|err| std::io::Error::other(err.to_string()));
+                                if let Err(err) = &result {
                                     warn!(pane_id, err = %err, "windows pty resize failed");
                                 }
                                 if request.terminal_responses.into_iter().any(|response| {
@@ -292,10 +343,23 @@ mod windows {
                                 }) {
                                     break;
                                 }
+                                let mut state = resize_completion
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                if !state.closed && state.generation == request.generation {
+                                    if let Some(completion) = state.completion.take() {
+                                        let _ = completion.send(result);
+                                    }
+                                }
                             }
                             PtyIoControlCommand::Shutdown => break,
                         }
                     }
+                    let mut state = resize_completion
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state.closed = true;
+                    state.completion.take();
                     debug!(pane_id, "windows pty control thread exiting");
                 })?;
             }
@@ -306,6 +370,7 @@ mod windows {
                 write_tx,
                 response_order,
                 accepting,
+                resize_completion,
             })
         }
     }
@@ -738,6 +803,7 @@ mod windows {
                     write_tx: write_tx.clone(),
                     response_order: Arc::new(Mutex::new(())),
                     accepting: Arc::clone(&accepting),
+                    resize_completion: Arc::new(Mutex::new(ResizeCompletionState::default())),
                 };
                 let input_accepting = Arc::clone(&accepting);
                 let input_task = runtime.spawn(async move {

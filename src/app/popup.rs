@@ -84,6 +84,7 @@ impl App {
                     argv,
                     launch_env,
                     crate::pane::AgentDetection::Disabled,
+                    None,
                     app.state.pane_scrollback_limit_bytes,
                     app.state.host_terminal_theme,
                     app.pane_host_terminal_appearance(),

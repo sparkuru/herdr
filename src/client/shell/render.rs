@@ -63,6 +63,7 @@ pub(super) fn render_mode_bar(
     update_available: bool,
     keybinds: &LiveKeybindConfig,
     palette: &Palette,
+    dock_shortcut_available: bool,
 ) -> Option<Rect> {
     if (mode == ClientShellMode::Terminal && endpoint_error.is_none()) || pane_area.is_empty() {
         return None;
@@ -115,6 +116,11 @@ pub(super) fn render_mode_bar(
                     (" ".to_owned(), base),
                     ("esc".to_owned(), key),
                     (" cancel  ".to_owned(), base),
+                ]);
+                if dock_shortcut_available {
+                    segments.extend([("u".to_owned(), key), (" plugin panel  ".to_owned(), base)]);
+                }
+                segments.extend([
                     (prefix, key),
                     (" send prefix  ".to_owned(), base),
                     (prefix_rhs(&keybinds.keybinds.workspace_picker), key),

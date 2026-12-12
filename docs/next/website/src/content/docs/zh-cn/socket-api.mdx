@@ -95,6 +95,7 @@ herdr pane read w1:p2 --source recent --lines 50
 | 服务器 | `ping`、`server.stop`、`server.reload_config`、`server.agent_manifests`、`server.reload_agent_manifests` |
 | 通知 | `notification.show` |
 | 客户端 | `client.window_title.set`、`client.window_title.clear` |
+| 终端实例 | `terminal.instance.list`、`terminal.instance.open`、`terminal.instance.close` |
 | 会话 | `session.snapshot` |
 | 工作区 | `workspace.create`、`workspace.list`、`workspace.get`、`workspace.focus`、`workspace.rename`、`workspace.move`、`workspace.move_block`、`workspace.report_metadata`、`workspace.close` |
 | Worktree | `worktree.list`、`worktree.create`、`worktree.open`、`worktree.remove` |
@@ -106,6 +107,18 @@ herdr pane read w1:p2 --source recent --lines 50
 | 事件 | `events.subscribe`、`events.wait` |
 | 集成 | `integration.install`、`integration.uninstall` |
 | 插件 | `plugin.link`、`plugin.list`、`plugin.unlink`、`plugin.enable`、`plugin.disable`、`plugin.action.list`、`plugin.action.invoke`、`plugin.log.list`、`plugin.pane.open`、`plugin.pane.focus`、`plugin.pane.close` |
+
+**独立插件终端。** `terminal.instance.list` 返回当前服务器的 `boot_id`、已连接的 shell `clients` 和现有 `instances`。每个客户端包含 `client_id`、`surface_active` 和 `host_supported`；即使尚无实例也会列出。选择活动且支持宿主的客户端，并使用返回的 `boot_id` 和 `client_id` 打开已安装、已启用的 `[[terminal_surfaces]]` 插件入口：
+
+```json
+{"id":"list","method":"terminal.instance.list","params":{}}
+{"id":"open","method":"terminal.instance.open","params":{"boot_id":"boot-from-list","client_id":1,"plugin_id":"fork.terminal-surface-demo","entrypoint":"demo","cols":30,"rows":24}}
+{"id":"close","method":"terminal.instance.close","params":{"boot_id":"boot-from-list","instance_id":"instance-from-open"}}
+```
+
+每个客户端可拥有一个实例。尺寸至少为 4 列×2 行、每边最多 4096 个单元格，且总计不超过 120000 个单元格。实例属于对应客户端，客户端断开后结束。列表是某一时刻的快照：服务器重启后，打开或关闭实例前应重新列出。过期的 `boot_id` 返回 `stale_boot`，不会更改实例；关闭已不存在的实例返回 `closed: false`。这些方法管理客户端使用的同一组运行时实例，不改变 Tab 布局，也不将实例变为普通 Pane。
+
+每台服务器最多有 16 个运行中或正在回收的插件终端；配额已满时新增 open 返回 `terminal_host_capacity`，其他客户端仍可使用。直接控制终端期间，所属面板暂停；控制释放后恢复尺寸，确认型入口还会等待新的上下文确认。
 
 `agent.wait` 由服务器拥有并由事件驱动。它会固定到已解析的窗格占用者,因此替换后的智能体不能满足该等待。`agent.prompt` 接受可选的 `wait` 对象,其中包含 `until` 和 `timeout_ms`;这样可在一个请求中提交提示并开始等待,避免两个独立调用之间的竞态。如果解析出的智能体已经是 `blocked`,`agent.prompt` 不会发送输入或开始等待,而是返回 `agent_blocked`。
 

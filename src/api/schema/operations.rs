@@ -205,6 +205,8 @@ mod tests {
             "plugin.pane.open",
             "plugin.pane.focus",
             "plugin.pane.close",
+            "terminal.instance.open",
+            "terminal.instance.close",
         ]
         .into_iter()
         .collect::<BTreeSet<_>>();

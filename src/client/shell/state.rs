@@ -3,6 +3,10 @@ use super::*;
 pub(super) const MIN_TAB_WIDTH: u16 = 8;
 pub(super) const NEW_TAB_WIDTH: u16 = 3;
 pub(super) const WORKSPACE_HEADER_ROWS: u16 = 2;
+pub(super) const DEFAULT_DOCK_WIDTH: u16 = 28;
+pub(super) const MIN_DOCK_WIDTH: u16 = 12;
+pub(super) const MAX_DOCK_WIDTH: u16 = 80;
+pub(super) const MIN_DOCK_MAIN_WIDTH: u16 = 16;
 const ENDPOINT_ERROR_TIMEOUT_SECS: u64 = 5;
 
 pub(super) fn suppress_upstream_update_presentation(snapshot: &mut ClientShellSnapshot) {
@@ -74,6 +78,8 @@ pub(super) struct ClientShellLayout {
     pub tab_bar: Rect,
     pub mobile_header: Rect,
     pub pane_surface: Rect,
+    pub dock_divider: Rect,
+    pub dock_surface: Rect,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +124,8 @@ pub(super) struct ShellHitMap {
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
+    pub(super) dock_divider: Rect,
+    pub(super) dock_surface: Rect,
     pub(super) new_workspace: Rect,
     pub(super) new_tab: Rect,
     pub(super) tab_scroll_left: Rect,
@@ -187,6 +195,16 @@ pub(super) struct ClientPaneMouseGesture {
     pub(super) last_position: crate::protocol::ClientMousePosition,
 }
 
+pub(super) struct ClientDockMouseGesture {
+    pub(super) instance_id: String,
+    pub(super) rect: Rect,
+    pub(super) button: crossterm::event::MouseButton,
+    pub(super) last_event: crossterm::event::MouseEvent,
+    pub(super) last_position: ClientMousePosition,
+    pub(super) geometry: Option<crate::protocol::ClientMouseGeometry>,
+    pub(super) pixel_geometry: Option<crate::protocol::ClientMouseGeometry>,
+}
+
 pub(super) struct ClientWorkspacePress {
     pub(super) endpoint_id: ClientEndpointId,
     pub(super) workspace_id: String,
@@ -204,6 +222,7 @@ pub(super) struct ClientTabPress {
 pub(super) enum ClientChromeDrag {
     SidebarWidth,
     SidebarSection,
+    DockWidth,
     WorkspaceScrollbar {
         grab_row_offset: u16,
     },
@@ -279,6 +298,8 @@ pub(crate) struct ClientShellInput {
     pub query_host_appearance: bool,
     pub query_host_theme: bool,
     pub requests: Vec<ClientMessage>,
+    /// Semantic input bound to the exact independent terminal instance.
+    pub dock_events: Vec<(String, ClientPaneInputEvent)>,
     pub actions: Vec<ClientShellAction>,
 }
 
@@ -769,6 +790,7 @@ pub(super) struct ClientVisibleNotification {
 pub(super) enum ClientInputTarget {
     Pane(String),
     Popup(String),
+    Dock(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -777,6 +799,7 @@ pub(super) struct ClientInputContext {
     pub(super) overlay: Option<ClientShellOverlayKind>,
     pub(super) popup_terminal_id: Option<String>,
     pub(super) popup_pending: bool,
+    pub(super) dock_instance_id: Option<String>,
     pub(super) retained_selection: bool,
 }
 
@@ -885,6 +908,21 @@ pub(crate) struct ClientShellState {
     pub(super) graphics: crate::kitty_graphics::surface::ClientState,
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) popup_terminal_id: Option<String>,
+    pub(super) dock_available: bool,
+    pub(super) dock_visible: bool,
+    pub(super) dock_width: u16,
+    pub(super) dock_focused: bool,
+    pub(super) dock_focus_when_ready: bool,
+    pub(super) dock_instance_id: Option<String>,
+    pub(super) dock_frame: Option<crate::protocol::terminal_host::Frame>,
+    pub(super) dock_notice: Option<String>,
+    pub(super) dock_mouse_gesture: Option<ClientDockMouseGesture>,
+    pub(super) dock_layout_size: Option<(u16, u16)>,
+    pub(super) dock_context: Option<crate::protocol::terminal_host::Context>,
+    pub(super) dock_last_context_revision: Option<u64>,
+    pub(super) dock_min_context_revision: u64,
+    pub(super) dock_frame_revision: u64,
+    pub(super) dock_transition_pending: bool,
     pub(super) sidebar_collapsed: bool,
     pub(super) sidebar_collapsed_manual: bool,
     pub(super) sidebar_width: u16,
@@ -1061,6 +1099,24 @@ impl ClientShellState {
                 height_px: 1,
             },
             popup_terminal_id: None,
+            dock_available: false,
+            dock_visible: preferences.dock_visible.unwrap_or(false),
+            dock_width: preferences
+                .dock_width
+                .unwrap_or(DEFAULT_DOCK_WIDTH)
+                .clamp(MIN_DOCK_WIDTH, MAX_DOCK_WIDTH),
+            dock_focused: false,
+            dock_focus_when_ready: false,
+            dock_instance_id: None,
+            dock_frame: None,
+            dock_notice: None,
+            dock_mouse_gesture: None,
+            dock_layout_size: None,
+            dock_context: None,
+            dock_last_context_revision: None,
+            dock_min_context_revision: 0,
+            dock_frame_revision: 0,
+            dock_transition_pending: false,
             sidebar_collapsed,
             sidebar_collapsed_manual: preferences.sidebar_collapsed.is_some(),
             sidebar_width,
@@ -1245,6 +1301,7 @@ impl ClientShellState {
             self.sidebar_collapsed,
             self.focused_tab_count(),
             self.sidebar_width,
+            (self.dock_available && self.dock_visible).then_some(self.dock_width),
         )
     }
 
@@ -1254,6 +1311,14 @@ impl ClientShellState {
             cols: surface.width.max(1),
             rows: surface.height.max(1),
         }
+    }
+
+    pub(crate) fn dock_surface_size(&self, cols: u16, rows: u16) -> Option<ClientSurfaceSize> {
+        let surface = self.layout(cols, rows).dock_surface;
+        (!surface.is_empty()).then_some(ClientSurfaceSize {
+            cols: surface.width,
+            rows: surface.height,
+        })
     }
 
     pub(super) fn reset_endpoint_projection(&mut self) {

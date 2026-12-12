@@ -95,6 +95,7 @@ herdr pane read w1:p2 --source recent --lines 50
 | サーバー | `ping`、`server.stop`、`server.reload_config`、`server.agent_manifests`、`server.reload_agent_manifests` |
 | 通知 | `notification.show` |
 | クライアント | `client.window_title.set`、`client.window_title.clear` |
+| ターミナルインスタンス | `terminal.instance.list`、`terminal.instance.open`、`terminal.instance.close` |
 | セッション | `session.snapshot` |
 | ワークスペース | `workspace.create`、`workspace.list`、`workspace.get`、`workspace.focus`、`workspace.rename`、`workspace.move`、`workspace.move_block`、`workspace.report_metadata`、`workspace.close` |
 | Worktree | `worktree.list`、`worktree.create`、`worktree.open`、`worktree.remove` |
@@ -106,6 +107,18 @@ herdr pane read w1:p2 --source recent --lines 50
 | イベント | `events.subscribe`、`events.wait` |
 | インテグレーション | `integration.install`、`integration.uninstall` |
 | プラグイン | `plugin.link`、`plugin.list`、`plugin.unlink`、`plugin.enable`、`plugin.disable`、`plugin.action.list`、`plugin.action.invoke`、`plugin.log.list`、`plugin.pane.open`、`plugin.pane.focus`、`plugin.pane.close` |
+
+**独立したプラグインターミナル。** `terminal.instance.list` は現在のサーバーの `boot_id`、接続中の shell `clients`、既存の `instances` を返します。各クライアントには `client_id`、`surface_active`、`host_supported` が含まれ、インスタンスがまだなくても一覧に表示されます。アクティブでホスト対応のクライアントを選び、返された `boot_id` と `client_id` を使って、インストール済みで有効な `[[terminal_surfaces]]` プラグインのエントリーポイントを開きます。
+
+```json
+{"id":"list","method":"terminal.instance.list","params":{}}
+{"id":"open","method":"terminal.instance.open","params":{"boot_id":"boot-from-list","client_id":1,"plugin_id":"fork.terminal-surface-demo","entrypoint":"demo","cols":30,"rows":24}}
+{"id":"close","method":"terminal.instance.close","params":{"boot_id":"boot-from-list","instance_id":"instance-from-open"}}
+```
+
+各クライアントが所有できるインスタンスは 1 つです。サイズは最低 4 列×2 行、各辺は最大 4096 セル、合計で最大 120000 セルです。インスタンスは所有クライアントの切断時に終了します。一覧は取得時点のスナップショットです。サーバー再起動後は、開くか閉じる前に再取得してください。古い `boot_id` は `stale_boot` を返し、インスタンスを変更しません。存在しないインスタンスを閉じると `closed: false` が返ります。これらのメソッドはクライアントと同じランタイムインスタンスを管理し、Tab レイアウトを変更したり、通常の Pane に変えたりしません。
+
+サーバーごとの稼働中または終了処理中のプラグインターミナルは最大 16 個です。空きがない間の追加 open は `terminal_host_capacity` を返し、他のクライアントは利用を続けられます。直接制御中は所有者のパネルを一時停止し、解放後にサイズを復元します。確認型サーフェスでは新しいコンテキストの確認も待ちます。
 
 `agent.wait` はサーバー所有でイベント駆動です。解決したペイン占有者に固定されるため、置換されたエージェントが待機を満たすことはありません。`agent.prompt` は `until` と `timeout_ms` を持つ省略可能な `wait` オブジェクトを受け付けます。これにより、プロンプト送信と待機開始を 1 つのリクエストで行い、別々の呼び出し間の競合を避けられます。解決したエージェントがすでに `blocked` の場合、`agent.prompt` は入力を送信せず、待機も開始せずに `agent_blocked` を返します。
 

@@ -242,6 +242,24 @@ impl HeadlessServer {
         )
     }
 
+    // UI-changing transactions may alter a host's Space, Tab, or first Pane.
+    // Default to rechecking new methods; exclude only frequent operations whose
+    // handlers cannot change those identities. The check reads cached state and
+    // never performs process or filesystem I/O.
+    pub(super) fn terminal_host_context_may_change(request: &api::schema::Request) -> bool {
+        use api::schema::Method;
+
+        api::request_changes_ui(request)
+            && !matches!(
+                &request.method,
+                Method::LayoutSetSplitRatio(_)
+                    | Method::PaneClear(_)
+                    | Method::PaneInputSet(_)
+                    | Method::PaneResize(_)
+                    | Method::PaneScroll(_)
+            )
+    }
+
     fn shell_endpoint_claims_geometry(method: &api::schema::Method) -> bool {
         use api::schema::Method;
 
@@ -811,6 +829,7 @@ impl HeadlessServer {
         &mut self,
         mut msg: api::ApiRequestMessage,
     ) -> bool {
+        let context_may_change = Self::terminal_host_context_may_change(&msg.request);
         let target_before = self.default_shell_target();
         let popup_before = self.app.state.popup_pane.is_some();
         let method_claims_geometry = Self::public_request_may_change_geometry(&msg.request.method);
@@ -843,6 +862,19 @@ impl HeadlessServer {
                         tab_index: workspace.find_tab_index_for_pane(pane_id)?,
                     })
                 }),
+            api::schema::Method::PluginPaneFocus(params) => self
+                .app
+                .parse_pane_id(&params.pane_id)
+                .and_then(|(workspace_index, pane_id)| {
+                    if !self.app.state.plugin_panes.contains_key(&pane_id) {
+                        return None;
+                    }
+                    let workspace = self.app.state.workspaces.get(workspace_index)?;
+                    Some(crate::ui::TabSurfaceTarget {
+                        workspace_index,
+                        tab_index: workspace.find_tab_index_for_pane(pane_id)?,
+                    })
+                }),
             _ => None,
         };
         let agent_focus_target = match &msg.request.method {
@@ -854,15 +886,20 @@ impl HeadlessServer {
             api::schema::Method::TabCreate(params) => params.focus,
             _ => false,
         };
+        let inspect_plugin_pane_open =
+            matches!(&msg.request.method, api::schema::Method::PluginPaneOpen(_));
         let inspect_pane_move = matches!(
             &msg.request.method,
             api::schema::Method::PaneMove(params) if params.focus
         );
-        let response_proxy = (agent_focus_target.is_some() || inspect_pane_move).then(|| {
-            let (proxy_tx, proxy_rx) = std::sync::mpsc::channel();
-            let original = std::mem::replace(&mut msg.respond_to, proxy_tx);
-            (original, proxy_rx)
-        });
+        let response_proxy = (agent_focus_target.is_some()
+            || inspect_pane_move
+            || inspect_plugin_pane_open)
+            .then(|| {
+                let (proxy_tx, proxy_rx) = std::sync::mpsc::channel();
+                let original = std::mem::replace(&mut msg.respond_to, proxy_tx);
+                (original, proxy_rx)
+            });
         let reconcile = Self::shell_locations_may_need_reconcile(&msg.request.method);
         let changed = self.handle_api_request_with_shutdown_check_inner(msg, false, false);
         let proxied_result = forward_proxied_api_response(response_proxy);
@@ -891,7 +928,15 @@ impl HeadlessServer {
             .is_some_and(|target| self.default_shell_target() == Some(target));
         let public_focus_succeeded = explicit_focus_succeeded
             || (create_focus_requested && target_changed)
-            || pane_move_focus_succeeded;
+            || pane_move_focus_succeeded
+            // Zoomed plugin panes can focus despite `focus=false`. Project
+            // only a successful open that actually changed the target.
+            || (target_changed
+                && inspect_plugin_pane_open
+                && matches!(
+                    &proxied_result,
+                    Some(api::schema::ResponseResult::PluginPaneOpened { .. })
+                ));
         if public_focus_succeeded {
             self.focus_all_shell_clients_on_default_target();
         }
@@ -904,6 +949,9 @@ impl HeadlessServer {
         }
         let geometry_changed =
             method_claims_geometry && self.reapply_controlled_shell_tab_geometry(false);
+        if context_may_change {
+            self.refresh_terminal_host_contexts_after_state_change();
+        }
         changed | geometry_changed
     }
 
@@ -912,6 +960,7 @@ impl HeadlessServer {
         client_id: u64,
         msg: api::ApiRequestMessage,
     ) -> bool {
+        let context_may_change = Self::terminal_host_context_may_change(&msg.request);
         let focus_before = self.shell_focus_target(client_id);
         let focused_tabs_before = self.focused_shell_tabs();
         let method_claims_geometry = Self::shell_endpoint_claims_geometry(&msg.request.method);
@@ -956,6 +1005,9 @@ impl HeadlessServer {
                 self.claim_shell_tab_geometry(client_id, false)
                     || self.resize_shell_tab_if_controller(client_id, false)
             };
+        if context_may_change {
+            self.refresh_terminal_host_contexts_after_state_change();
+        }
         changed | navigation_changed | geometry_changed
     }
 }

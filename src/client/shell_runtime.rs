@@ -99,6 +99,71 @@ pub(super) fn client_shell_resize_message(
     }
 }
 
+/// Synchronize the optional terminal host without sending host traffic to remote
+/// or older endpoints. Its input lease is always released before geometry changes.
+pub(super) fn reconcile_terminal_host(
+    state: &mut ClientState,
+    endpoints: &mut endpoint::EndpointRegistry,
+    activation_pending: bool,
+) {
+    if reconcile_terminal_host_inner(state, endpoints, activation_pending) {
+        repaint_terminal_host(state);
+    }
+}
+
+/// Reconcile without presenting, so a batch of input events can paint once.
+fn reconcile_terminal_host_inner(
+    state: &mut ClientState,
+    endpoints: &mut endpoint::EndpointRegistry,
+    activation_pending: bool,
+) -> bool {
+    let Some(shell) = state.shell.as_mut() else {
+        return false;
+    };
+    let outcome =
+        state
+            .terminal_host
+            .reconcile(shell, endpoints, state.reported_size, activation_pending);
+    if outcome.resize && !activation_pending && endpoints.active_surface_available() {
+        let resize = client_shell_resize_message(
+            shell,
+            state.reported_size.0,
+            state.reported_size.1,
+            state.reported_cell_size.0,
+            state.reported_cell_size.1,
+            state.pixel_geometry_exact && state.host_sgr_pixel_mouse == Some(true),
+        );
+        let _ = endpoints.send(&resize);
+    }
+    outcome.repaint
+}
+
+pub(super) fn repaint_terminal_host(state: &mut ClientState) {
+    if state.presentation_frozen {
+        return;
+    }
+    let (cleanup, frame) = match state.shell.as_mut() {
+        Some(shell) => (
+            shell.take_pending_graphics_cleanup(),
+            shell.compose(state.reported_size.0, state.reported_size.1),
+        ),
+        None => return,
+    };
+    state.present_graphics(&cleanup);
+    if let Some(frame) = frame {
+        state.present_frame(frame);
+    }
+}
+
+fn retire_terminal_host(state: &mut ClientState, endpoints: &mut endpoint::EndpointRegistry) {
+    if let Some(shell) = state.shell.as_mut() {
+        let outcome = state.terminal_host.retire(shell, endpoints);
+        if outcome.repaint {
+            state.request_repaint();
+        }
+    }
+}
+
 pub(super) fn sync_client_shell_keyboard_report_all(
     state: &mut ClientState,
 ) -> Result<(), ClientError> {
@@ -314,7 +379,7 @@ pub(super) fn begin_endpoint_activation(
         state.reported_cell_size.1,
         state.pixel_mouse_available(),
     );
-    match endpoint::PendingEndpointActivation::prepare(
+    let prepared = endpoint::PendingEndpointActivation::prepare(
         shell,
         endpoints,
         endpoint_id.clone(),
@@ -322,8 +387,24 @@ pub(super) fn begin_endpoint_activation(
         resize,
         *next_surface_serial,
         now,
-    )
-    .and_then(|activation| {
+    );
+    match prepared.and_then(|mut activation| {
+        // Close and release the old dock before source-off/focus loss. Prepare
+        // has already validated the handoff, so failed preflight leaves it alone.
+        retire_terminal_host(state, endpoints);
+        if let Some(shell) = state.shell.as_ref() {
+            let resize = client_shell_resize_message(
+                shell,
+                state.reported_size.0,
+                state.reported_size.1,
+                state.reported_cell_size.0,
+                state.reported_cell_size.1,
+                state.pixel_mouse_available(),
+            );
+            activation
+                .update_resize(resize, endpoints)
+                .map_err(endpoint::ActivationBeginError::Preflight)?;
+        }
         // Preserve the old transaction if Local fails preflight. After retiring it,
         // all send failures belong to the prepared replacement's rollback path.
         if replace_pending {
@@ -451,6 +532,7 @@ pub(super) fn complete_endpoint_activation(
         | endpoint::ActivationCompletion::AwaitingPresentationEffects => unreachable!(),
     };
     state.unfreeze_presentation();
+    reconcile_terminal_host(state, endpoints, false);
     if successor.is_none() {
         let active_endpoint = endpoints.active_id().clone();
         let cancelled = endpoint_commands.send_next(&active_endpoint, endpoints);
@@ -570,6 +652,9 @@ pub(super) fn handle_endpoint_disconnect(
     now: std::time::Instant,
     notice: &str,
 ) -> bool {
+    if state.terminal_host.owns_connection(endpoint_id, generation) {
+        retire_terminal_host(state, endpoints);
+    }
     supervisors.disconnected(endpoint_id, generation, now);
     #[cfg(unix)]
     state.retire_endpoint_graphics(endpoint_id, generation);
@@ -625,6 +710,9 @@ pub(super) fn handle_endpoint_attention(
     now: std::time::Instant,
     message: String,
 ) -> bool {
+    if state.terminal_host.owns_connection(endpoint_id, generation) {
+        retire_terminal_host(state, endpoints);
+    }
     endpoints.disconnect(endpoint_id);
     supervisors.record_status(
         endpoint_id,
@@ -687,6 +775,10 @@ pub(super) fn install_client_shell_snapshot(
     let generation = connection.generation;
     let project_snapshot =
         !projection_pending && endpoints.active_id() == endpoint_id && connection.surface_active;
+    let snapshot_focus = (
+        snapshot.focused_workspace_id.clone(),
+        snapshot.focused_tab_id.clone(),
+    );
     let pixel_mouse_available = state.pixel_mouse_available();
     let (composed, resize, graphics_cleanup) = if let Some(shell) = &mut state.shell {
         let waits_for_selected_surface = projection_pending
@@ -699,6 +791,9 @@ pub(super) fn install_client_shell_snapshot(
         }
         if project_snapshot {
             shell.set_endpoint_snapshot_for_generation(endpoint_id, generation, snapshot);
+            state
+                .terminal_host
+                .snapshot_changed(shell, snapshot_focus.0, snapshot_focus.1);
         } else {
             shell.cache_endpoint_snapshot_inactive_for_generation(
                 endpoint_id,
@@ -750,10 +845,80 @@ pub(super) fn finish_client_shell_input(
     prefix_input_source: &mut impl crate::platform::PrefixInputSource,
     scheduled_activation: &mut Option<ClientLoopEvent>,
 ) -> Result<bool, ClientError> {
+    finish_client_shell_input_inner(
+        state,
+        outcome,
+        frame,
+        endpoints,
+        pending_activation,
+        endpoint_commands,
+        prefix_input_source,
+        scheduled_activation,
+        false,
+        None,
+    )
+    .map(|(detach, _)| detach)
+}
+
+// Batching parsed input still needs each event's focus and target to be sent
+// in order; presentation can be deferred until the complete batch is handled.
+#[allow(clippy::too_many_arguments)] // The batch and single-event paths share the same transport state.
+fn finish_client_shell_input_inner(
+    state: &mut ClientState,
+    mut outcome: shell::ClientShellInput,
+    frame: Option<super::frame_output::ComposedFrame>,
+    endpoints: &mut endpoint::EndpointRegistry,
+    pending_activation: &mut Option<endpoint::PendingEndpointActivation>,
+    endpoint_commands: &mut endpoint_commands::EndpointCommands,
+    prefix_input_source: &mut impl crate::platform::PrefixInputSource,
+    scheduled_activation: &mut Option<ClientLoopEvent>,
+    defer_repaint: bool,
+    captured_focus: Option<bool>,
+) -> Result<(bool, bool), ClientError> {
     apply_client_shell_input_source_changes(state, prefix_input_source);
+    let mut repaint = defer_repaint && outcome.repaint;
+    let had_actions = !outcome.actions.is_empty();
+    let reconcile = outcome.repaint || outcome.resize || had_actions;
+    let had_host_instance = state.terminal_host.has_instance();
+    let mut dock_events = std::mem::take(&mut outcome.dock_events);
+    // Releases belong to the previous focus/geometry. Send them before any
+    // focus or size change, and send focus-in before new host input.
+    let first_input = dock_events
+        .iter()
+        .position(|(_, event)| {
+            !matches!(
+                event,
+                crate::protocol::ClientPaneInputEvent::Key {
+                    kind: crate::protocol::ClientKeyKind::Release,
+                    ..
+                } | crate::protocol::ClientPaneInputEvent::Mouse {
+                    kind: crate::protocol::ClientMouseKind::Up(_),
+                    ..
+                }
+            )
+        })
+        .unwrap_or(dock_events.len());
+    let new_input = dock_events.split_off(first_input);
+    state.terminal_host.send_input(endpoints, dock_events);
+    if reconcile && had_host_instance {
+        let changed = reconcile_terminal_host_inner(state, endpoints, pending_activation.is_some());
+        if defer_repaint {
+            repaint |= changed;
+        } else if changed {
+            repaint_terminal_host(state);
+        }
+    }
+    if pending_activation.is_none() {
+        if let (Some((instance_id, _)), Some(shell)) = (new_input.first(), state.shell.as_ref()) {
+            state
+                .terminal_host
+                .focus_for_input(endpoints, instance_id, shell, captured_focus);
+        }
+    }
+    state.terminal_host.send_input(endpoints, new_input);
     if outcome.detach {
         let _ = write_to_server(endpoints, &ClientMessage::Detach);
-        return Ok(true);
+        return Ok((true, repaint));
     }
     if outcome.resize {
         let shell = state.shell.as_ref().expect("shell mode remains active");
@@ -789,7 +954,10 @@ pub(super) fn finish_client_shell_input(
         &mut state.detached_process_children,
         scheduled_activation,
     )?;
-    let frame = if dispatch_repaint {
+    let frame = if dispatch_repaint && defer_repaint {
+        repaint = true;
+        None
+    } else if dispatch_repaint {
         state
             .shell
             .as_mut()
@@ -863,12 +1031,264 @@ pub(super) fn finish_client_shell_input(
             state.present_frozen_chrome(frame);
         }
     }
+    if reconcile && (!had_host_instance || had_actions) {
+        let changed = reconcile_terminal_host_inner(state, endpoints, pending_activation.is_some());
+        if defer_repaint {
+            repaint |= changed;
+        } else if changed {
+            repaint_terminal_host(state);
+        }
+    }
+    Ok((false, repaint))
+}
+
+#[derive(PartialEq, Eq)]
+enum InputBatchTarget {
+    Pane(String),
+    Dock(String),
+}
+
+/// Even individually valid events can exceed the endpoint's payload or
+/// expanded-event limits when combined. This bound leaves room for JSON
+/// escaping when 256 events are carried by a terminal-host control message.
+fn input_event_can_batch(event: &crate::protocol::ClientPaneInputEvent) -> bool {
+    use crate::protocol::{ClientMouseKind, ClientPaneInputEvent};
+
+    match event {
+        ClientPaneInputEvent::Paste(_) => false,
+        ClientPaneInputEvent::TextCommit(text) => text.len() <= 256,
+        ClientPaneInputEvent::Key {
+            repeat_count,
+            generated_text,
+            ..
+        } => *repeat_count <= 1 && generated_text.as_ref().is_none_or(|text| text.len() <= 256),
+        ClientPaneInputEvent::Mouse {
+            kind: ClientMouseKind::ScrollUp | ClientMouseKind::ScrollDown,
+            lines,
+            ..
+        } => *lines <= 16,
+        ClientPaneInputEvent::Mouse { .. } => true,
+    }
+}
+
+/// Only outcomes containing pure input may be delayed and combined. Actions,
+/// focus transitions, paint, resize, and host effects are ordering barriers.
+fn input_batch_target(outcome: &shell::ClientShellInput) -> Option<(InputBatchTarget, usize)> {
+    if outcome.detach
+        || outcome.repaint
+        || outcome.resize
+        || outcome.query_host_appearance
+        || outcome.query_host_theme
+        || !outcome.actions.is_empty()
+    {
+        return None;
+    }
+    match (outcome.requests.as_slice(), outcome.dock_events.as_slice()) {
+        ([ClientMessage::ClientShellPaneInput { pane_id, events }], [])
+            if !events.is_empty() && events.iter().all(input_event_can_batch) =>
+        {
+            Some((InputBatchTarget::Pane(pane_id.clone()), events.len()))
+        }
+        ([], [(instance_id, _), ..])
+            if outcome
+                .dock_events
+                .iter()
+                .all(|(id, event)| id == instance_id && input_event_can_batch(event)) =>
+        {
+            Some((
+                InputBatchTarget::Dock(instance_id.clone()),
+                outcome.dock_events.len(),
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn append_input_batch(target: &mut shell::ClientShellInput, mut next: shell::ClientShellInput) {
+    if let (
+        [ClientMessage::ClientShellPaneInput { events, .. }],
+        [ClientMessage::ClientShellPaneInput {
+            events: next_events,
+            ..
+        }],
+    ) = (target.requests.as_mut_slice(), next.requests.as_mut_slice())
+    {
+        events.append(next_events);
+    } else {
+        target.dock_events.append(&mut next.dock_events);
+    }
+}
+
+/// Interpret parsed events in order, combining only contiguous input for one
+/// target; present once after the complete batch.
+#[allow(clippy::too_many_arguments)] // Shares the single-event transport and activation state.
+pub(super) fn finish_ordered_raw_events(
+    state: &mut ClientState,
+    events: Vec<crate::raw_input::RawInputEvent>,
+    endpoints: &mut endpoint::EndpointRegistry,
+    pending_activation: &mut Option<endpoint::PendingEndpointActivation>,
+    endpoint_commands: &mut endpoint_commands::EndpointCommands,
+    prefix_input_source: &mut impl crate::platform::PrefixInputSource,
+    scheduled_activation: &mut Option<ClientLoopEvent>,
+) -> Result<bool, ClientError> {
+    if !state.terminal_host.has_instance() {
+        // There cannot be a dock input target until an asynchronous Opened
+        // message installs an instance. Preserve the original fast path.
+        let shell = state.shell.as_mut().expect("shell mode remains active");
+        let outcome = shell.handle_raw_events(events);
+        let frame = outcome
+            .repaint
+            .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
+            .flatten();
+        return finish_client_shell_input(
+            state,
+            outcome,
+            frame,
+            endpoints,
+            pending_activation,
+            endpoint_commands,
+            prefix_input_source,
+            scheduled_activation,
+        );
+    }
+    let mut repaint = false;
+    {
+        let mut send = |state: &mut ClientState, outcome, captured_focus| {
+            let (detach, changed) = finish_client_shell_input_inner(
+                state,
+                outcome,
+                None,
+                endpoints,
+                pending_activation,
+                endpoint_commands,
+                prefix_input_source,
+                scheduled_activation,
+                true,
+                captured_focus,
+            )?;
+            repaint |= changed;
+            Ok::<_, ClientError>(detach)
+        };
+        let mut pending: Option<(
+            InputBatchTarget,
+            usize,
+            Option<bool>,
+            shell::ClientShellInput,
+        )> = None;
+        if events.is_empty() {
+            let outcome = state
+                .shell
+                .as_mut()
+                .expect("shell mode remains active")
+                .handle_raw_events(Vec::new());
+            if send(state, outcome, None)? {
+                return Ok(true);
+            }
+        } else {
+            for event in events {
+                let outcome = state
+                    .shell
+                    .as_mut()
+                    .expect("shell mode remains active")
+                    .handle_raw_events(vec![event]);
+                let target = input_batch_target(&outcome)
+                    .filter(|(_, len)| *len <= crate::protocol::terminal_host::MAX_INPUT_EVENTS);
+                if let Some((target, count)) = target {
+                    let joins = pending.as_ref().is_some_and(|(old, len, _, _)| {
+                        *old == target
+                            && len + count <= crate::protocol::terminal_host::MAX_INPUT_EVENTS
+                    });
+                    if joins {
+                        let (_, len, _, batch) = pending.as_mut().expect("checked pending batch");
+                        *len += count;
+                        append_input_batch(batch, outcome);
+                    } else {
+                        if let Some((_, _, focus, batch)) = pending.take() {
+                            if send(state, batch, focus)? {
+                                return Ok(true);
+                            }
+                        }
+                        // Handling the next event can change focus before this
+                        // batch is sent; retain the focus at input time.
+                        let focus = matches!(&target, InputBatchTarget::Dock(_)).then(|| {
+                            state
+                                .shell
+                                .as_ref()
+                                .is_some_and(|shell| shell.dock_is_focused())
+                        });
+                        pending = Some((target, count, focus, outcome));
+                    }
+                } else {
+                    if let Some((_, _, focus, batch)) = pending.take() {
+                        if send(state, batch, focus)? {
+                            return Ok(true);
+                        }
+                    }
+                    if send(state, outcome, None)? {
+                        return Ok(true);
+                    }
+                }
+            }
+            if let Some((_, _, focus, batch)) = pending {
+                if send(state, batch, focus)? {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    if repaint {
+        let frame = state
+            .shell
+            .as_mut()
+            .and_then(|shell| shell.compose(state.reported_size.0, state.reported_size.1));
+        if let Some(frame) = frame {
+            if pending_activation.is_some() {
+                state.present_frame(frame);
+            } else {
+                state.present_frozen_chrome(frame);
+            }
+        }
+    }
     Ok(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_batch_limits_utf8_bytes_repeats_and_scroll_expansion() {
+        use crate::protocol::{ClientMouseKind, ClientMousePosition, ClientPaneInputEvent};
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        assert!(input_event_can_batch(&ClientPaneInputEvent::TextCommit(
+            "é".repeat(128)
+        )));
+        assert!(!input_event_can_batch(&ClientPaneInputEvent::TextCommit(
+            "é".repeat(129)
+        )));
+        assert!(!input_event_can_batch(&ClientPaneInputEvent::Paste(
+            "x".into()
+        )));
+        let key = |count| {
+            ClientPaneInputEvent::from_terminal_key(
+                crate::input::TerminalKey::new(KeyCode::Left, KeyModifiers::empty())
+                    .with_repeat_count(count),
+            )
+            .unwrap()
+        };
+        assert!(input_event_can_batch(&key(1)));
+        assert!(!input_event_can_batch(&key(2)));
+        let scroll = |lines| ClientPaneInputEvent::Mouse {
+            kind: ClientMouseKind::ScrollUp,
+            position: ClientMousePosition::Cell { column: 0, row: 0 },
+            geometry: None,
+            modifiers: 0,
+            lines,
+        };
+        assert!(input_event_can_batch(&scroll(16)));
+        assert!(!input_event_can_batch(&scroll(17)));
+    }
 
     #[test]
     fn host_color_reaches_server_before_first_snapshot() {

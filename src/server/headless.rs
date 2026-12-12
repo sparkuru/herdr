@@ -83,6 +83,7 @@ mod notifications;
 mod render;
 mod retained_surface;
 mod surface_interest;
+mod terminal_host;
 
 // Producers can refill even a bounded channel while it is being drained.
 // Yield to scheduled work and rendering between batches; select! below
@@ -201,6 +202,7 @@ pub struct HeadlessServer {
     client_socket_path: PathBuf,
     client_socket_identity: SocketFileIdentity,
     clients: HashMap<u64, ClientConnection>,
+    terminal_host_reaper: crate::server::terminal_host::Reaper,
     native_graphics: native_graphics::NativeGraphics,
     interactive_input_deadlines: HashMap<crate::layout::PaneId, Instant>,
     interactive_render_budget: Option<(Instant, u8)>,
@@ -358,6 +360,7 @@ impl HeadlessServer {
             client_socket_path: client_path,
             client_socket_identity,
             clients: HashMap::new(),
+            terminal_host_reaper: Default::default(),
             native_graphics: Default::default(),
             interactive_input_deadlines: HashMap::new(),
             interactive_render_budget: None,
@@ -466,6 +469,7 @@ impl HeadlessServer {
             // 2. Drain a bounded internal-event batch. API handlers perform an
             // exhaustive forwarding-aware drain before reading pane/runtime state.
             if self.drain_internal_events_with_forwarding() {
+                self.refresh_terminal_host_contexts_after_state_change();
                 needs_render = true;
                 needs_full_render = true;
                 needs_graphics_render = false;
@@ -508,6 +512,7 @@ impl HeadlessServer {
 
             // 6. Handle scheduled tasks.
             let now = Instant::now();
+            self.refresh_terminal_host_contexts(now);
             if self.handle_scheduled_tasks_headless(now, needs_render) {
                 needs_render = true;
                 needs_full_render = true;
@@ -537,6 +542,7 @@ impl HeadlessServer {
 
             self.drain_client_config_reload_request();
             self.sync_immediate_pty_sources();
+            self.sync_terminal_host_focuses();
             self.stream_host_mouse_capture_mode();
             self.stream_direct_terminal_keyboard_mode();
 
@@ -552,7 +558,9 @@ impl HeadlessServer {
                 && self.can_render_interactive(now);
             if needs_render && (render_cadence_due || presentation_due || interactive_due) {
                 crate::render_prof::event("render.attempt");
-                let render_request = self.app.render_dirty.take();
+                let mut render_request = self.app.render_dirty.take();
+                let host_presented =
+                    self.stream_terminal_host_sources(&mut render_request.pty_sources);
                 let pty_dirty = !render_request.pty_sources.is_empty();
                 if pty_dirty {
                     crate::render_prof::event("render.attempt.pty_dirty");
@@ -578,6 +586,7 @@ impl HeadlessServer {
                     // A synchronized-output OSC title can be the only pending work.
                     // Its deferred PTY repaint has its own signal; do not manufacture
                     // a full UI render for this client-local side effect.
+                    self.app.record_render_attempt(now, host_presented);
                     needs_render = false;
                     continue;
                 }
@@ -668,6 +677,7 @@ impl HeadlessServer {
                 LoopEvent::Timer => {}
                 LoopEvent::Internal(ev) => {
                     if self.handle_internal_event_with_forwarding(ev) {
+                        self.refresh_terminal_host_contexts_after_state_change();
                         needs_render = true;
                         needs_full_render = true;
                         needs_graphics_render = false;
@@ -963,11 +973,15 @@ impl HeadlessServer {
         });
         let was_foreground = self.foreground_client_id == Some(client_id);
         let removed = self.clients.remove(&client_id);
+        let mut detached_terminal = None;
         self.tab_geometry_controllers
             .retain(|_, controller_id| *controller_id != client_id);
         if let Some(mut removed) = removed {
             let held_inputs = removed.drain_shell_held_inputs();
             self.release_client_shell_inputs(client_id, held_inputs);
+            if let Some(host) = removed.terminal_host.take() {
+                self.cleanup_terminal_host(host);
+            }
             crate::server::clipboard_image::remove_files(removed.staged_clipboard_files);
             if let ClientConnectionMode::TerminalAttach { terminal_id } = removed.mode {
                 self.terminal_attach_owners.remove(&terminal_id);
@@ -977,7 +991,11 @@ impl HeadlessServer {
                         .direct_attach_resize_locks
                         .remove(&terminal_id);
                 }
+                detached_terminal = Some(terminal_id);
             }
+        }
+        if let Some(terminal_id) = detached_terminal {
+            self.restore_terminal_host_geometry(&terminal_id);
         }
         if should_release_focus {
             if let Some(target) = disconnected_focus.as_ref() {
@@ -1013,6 +1031,12 @@ impl HeadlessServer {
                     apply_client_pane_input_events(runtime, &[held.release])
                 }
                 ClientShellInputTarget::Popup(terminal_id) => {
+                    let Some(runtime) = self.runtime_for_terminal_id_string(&terminal_id) else {
+                        continue;
+                    };
+                    apply_client_popup_input_events(runtime, &[held.release])
+                }
+                ClientShellInputTarget::TerminalHost(terminal_id) => {
                     let Some(runtime) = self.runtime_for_terminal_id_string(&terminal_id) else {
                         continue;
                     };
@@ -1831,6 +1855,7 @@ impl HeadlessServer {
             .state
             .direct_attach_resize_locks
             .insert(real_terminal_id.clone());
+        self.suspend_terminal_host_for_control(&terminal_id);
         self.app
             .start_pending_agent_resume_for_terminal(&real_terminal_id, rows, cols, true);
         if let Some(runtime) = self.app.terminal_runtimes.get(&real_terminal_id) {
@@ -2057,6 +2082,30 @@ impl HeadlessServer {
                 image_id,
             } => {
                 self.native_started(client_id, transfer_id, image_id);
+                false
+            }
+            ServerEvent::ClientTerminalHostRequest { client_id, data } => {
+                self.handle_terminal_host_request(client_id, data)
+            }
+            ServerEvent::TerminalHostRuntimeEvent {
+                client_id,
+                instance_id,
+                event,
+            } => self.handle_terminal_host_runtime_event(client_id, instance_id, *event),
+            ServerEvent::TerminalHostCwdObserved(observation) => {
+                self.handle_terminal_host_cwd_observed(observation);
+                false
+            }
+            ServerEvent::TerminalHostResizeCompleted(completion) => {
+                self.handle_terminal_host_resize_completed(completion);
+                false
+            }
+            ServerEvent::TerminalHostContextFailed {
+                client_id,
+                instance_id,
+                message,
+            } => {
+                self.handle_terminal_host_context_failed(client_id, instance_id, message);
                 false
             }
             ServerEvent::ClientAttachTerminal {
@@ -2310,6 +2359,7 @@ impl HeadlessServer {
                 if let Some(client) = self.clients.get_mut(&client_id) {
                     client.outer_terminal_focus = Some(focused);
                 }
+                self.sync_terminal_host_focus(client_id);
                 if focused {
                     self.promote_client_to_foreground(client_id);
                     self.claim_shell_tab_geometry(client_id, false);
@@ -2661,6 +2711,7 @@ impl HeadlessServer {
                 true
             }
             ServerEvent::ClientWriterDrained { client_id } => {
+                self.send_terminal_host_frame(client_id);
                 let Some(client) = self.clients.get_mut(&client_id) else {
                     return false;
                 };
@@ -2930,6 +2981,17 @@ impl HeadlessServer {
             return false;
         }
 
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::TerminalInstanceList(_)
+                | api::schema::Method::TerminalInstanceOpen(_)
+                | api::schema::Method::TerminalInstanceClose(_)
+        ) {
+            let (response, changed) = self.handle_terminal_instance_api(&msg.request);
+            let _ = msg.respond_to.send(response);
+            return changed;
+        }
+
         let frozen_alt_screen_read = match self.alt_screen_read_conflict(&msg.request) {
             AltScreenReadConflict::None => None,
             AltScreenReadConflict::Frozen(snapshot) => Some(snapshot),
@@ -2995,7 +3057,11 @@ impl HeadlessServer {
                 &msg.request.method,
                 api::schema::Method::ServerStop(_) | api::schema::Method::ServerLiveHandoff(_)
             );
-        changed |= self.drain_all_internal_events_with_forwarding();
+        let internal_changed = self.drain_all_internal_events_with_forwarding();
+        if internal_changed {
+            self.refresh_terminal_host_contexts_after_state_change();
+        }
+        changed |= internal_changed;
         if self.host_shutdown_requested() {
             Self::reject_api_request_for_shutdown(msg);
             return changed;

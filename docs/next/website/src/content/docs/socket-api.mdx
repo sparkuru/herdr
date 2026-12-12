@@ -99,6 +99,7 @@ Raw socket method names use dot notation:
 | Server | `ping`, `server.stop`, `server.reload_config`, `server.agent_manifests`, `server.reload_agent_manifests` |
 | Notification | `notification.show` |
 | Client | `client.window_title.set`, `client.window_title.clear` |
+| Terminal instances | `terminal.instance.list`, `terminal.instance.open`, `terminal.instance.close` |
 | Session | `session.snapshot` |
 | Workspace | `workspace.create`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
 | Worktree | `worktree.list`, `worktree.create`, `worktree.open`, `worktree.remove` |
@@ -110,6 +111,34 @@ Raw socket method names use dot notation:
 | Events | `events.subscribe`, `events.wait` |
 | Integrations | `integration.install`, `integration.uninstall` |
 | Plugins | `plugin.link`, `plugin.list`, `plugin.unlink`, `plugin.enable`, `plugin.disable`, `plugin.action.list`, `plugin.action.invoke`, `plugin.log.list`, `plugin.pane.open`, `plugin.pane.focus`, `plugin.pane.close` |
+
+**Independent plugin terminals.** `terminal.instance.list` returns the current
+server `boot_id`, connected shell `clients`, and existing `instances`. Each
+client has a `client_id`, `surface_active`, and `host_supported`; a client may
+be listed even before it has an instance. Select an active client with host
+support and use the returned `boot_id` and `client_id` to open an installed,
+enabled `[[terminal_surfaces]]` plugin entrypoint:
+
+```json
+{"id":"list","method":"terminal.instance.list","params":{}}
+{"id":"open","method":"terminal.instance.open","params":{"boot_id":"boot-from-list","client_id":1,"plugin_id":"fork.terminal-surface-demo","entrypoint":"demo","cols":30,"rows":24}}
+{"id":"close","method":"terminal.instance.close","params":{"boot_id":"boot-from-list","instance_id":"instance-from-open"}}
+```
+
+Each client can own one instance. The requested dimensions must be at least
+4 columns by 2 rows, each at most 4096 cells, and at most 120000 cells in total. An instance is tied
+to its owning client and ends when that client disconnects. The list is a
+point-in-time snapshot: after a server restart, list again before opening or
+closing an instance. A stale `boot_id` returns `stale_boot` without changing an
+instance. Closing an instance that no longer exists returns `closed: false`.
+These methods manage the same runtime instances as the client; they do not
+change Tab layouts or turn the instances into ordinary Panes.
+
+At most 16 plugin terminals may be active or completing shutdown per server.
+An additional open returns `terminal_host_capacity` until a slot is freed;
+other clients remain usable. While a direct terminal controller holds an
+instance, its owner's plugin panel pauses. On release, Herdr restores its
+geometry and, for an acknowledged surface, waits for context confirmation.
 
 `agent.wait` is server-owned and event-driven. It pins the resolved pane occupant so a replacement cannot satisfy the wait. `agent.prompt` accepts an optional `wait` object with `until` and `timeout_ms`; this submits the prompt and starts the wait in one request, avoiding a race between separate calls. If the resolved agent is already `blocked`, `agent.prompt` returns `agent_blocked` without sending input or starting the wait.
 

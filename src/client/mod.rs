@@ -36,6 +36,8 @@ mod shell_runtime;
 mod startup;
 mod state;
 mod terminal_geometry;
+#[path = "endpoint/terminal_host.rs"]
+mod terminal_host;
 mod terminal_sessions;
 mod terminal_setup;
 mod timer;
@@ -489,6 +491,7 @@ async fn run_client_loop(
         repaint_pending: false,
         presentation_frozen: false,
         deferred_local_activation: None,
+        terminal_host: terminal_host::TerminalHostClient::new(!is_remote_client),
         draw_host_cursor,
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
@@ -921,19 +924,9 @@ async fn run_client_loop(
                             false,
                         );
                     }
-                    let (outcome, frame) = {
-                        let shell = state.shell.as_mut().expect("checked shell mode");
-                        let outcome = shell.handle_raw_events(events);
-                        let frame = outcome
-                            .repaint
-                            .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
-                            .flatten();
-                        (outcome, frame)
-                    };
-                    if finish_client_shell_input(
+                    if finish_ordered_raw_events(
                         &mut state,
-                        outcome,
-                        frame,
+                        events,
                         &mut write_stream,
                         &mut pending_activation,
                         &mut endpoint_commands,
@@ -1223,19 +1216,12 @@ async fn run_client_loop(
                             continue;
                         }
                     }
-                    let (outcome, frame) = {
-                        let shell = state.shell.as_mut().expect("checked shell mode");
-                        let outcome = shell.handle_client_events(&events);
-                        let frame = outcome
-                            .repaint
-                            .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
-                            .flatten();
-                        (outcome, frame)
-                    };
-                    if finish_client_shell_input(
+                    if finish_ordered_raw_events(
                         &mut state,
-                        outcome,
-                        frame,
+                        events
+                            .iter()
+                            .map(crate::protocol::ClientInputEvent::to_raw_input_event)
+                            .collect(),
                         &mut write_stream,
                         &mut pending_activation,
                         &mut endpoint_commands,
@@ -1285,6 +1271,15 @@ async fn run_client_loop(
                 cell_height_px,
                 pixel_geometry_exact,
             ) => {
+                // Revoke a dock gesture against its original owner before the
+                // new layout can hide it or the server sees the resize.
+                let mut dock_resize = shell::ClientShellInput::default();
+                if let Some(shell) = state.shell.as_mut() {
+                    shell.set_dock_layout_size(new_cols, new_rows, &mut dock_resize);
+                }
+                state
+                    .terminal_host
+                    .send_input(&mut write_stream, dock_resize.dock_events);
                 // On Unix, palette changes may lack a color-scheme notification.
                 // Re-query on redraw, including SIGWINCH without a resize.
                 #[cfg(unix)]
@@ -1352,6 +1347,11 @@ async fn run_client_loop(
                 } else if let Err(e) = write_to_server(&mut write_stream, &msg) {
                     return Err(ClientError::ConnectionLost(e));
                 }
+                reconcile_terminal_host(
+                    &mut state,
+                    &mut write_stream,
+                    pending_activation.is_some(),
+                );
             }
             ClientLoopEvent::EndpointSupervisor(event) => match event {
                 endpoint::EndpointSupervisorEvent::Status {
@@ -2146,6 +2146,56 @@ async fn run_client_loop(
                                 }
                                 continue;
                             }
+                            Ok(endpoint::EndpointControlMessage::TerminalHostStatus(status)) => {
+                                if let Some(shell) = state.shell.as_mut() {
+                                    let outcome = state.terminal_host.status(
+                                        &endpoint_id,
+                                        generation,
+                                        status,
+                                        shell,
+                                        &mut write_stream,
+                                    );
+                                    if outcome.resize
+                                        && pending_activation.is_none()
+                                        && write_stream.active_surface_available()
+                                    {
+                                        let resize = client_shell_resize_message(
+                                            shell,
+                                            state.reported_size.0,
+                                            state.reported_size.1,
+                                            state.reported_cell_size.0,
+                                            state.reported_cell_size.1,
+                                            state.pixel_geometry_exact
+                                                && state.host_sgr_pixel_mouse == Some(true),
+                                        );
+                                        let _ = write_stream.send(&resize);
+                                    }
+                                    if outcome.repaint {
+                                        repaint_terminal_host(&mut state);
+                                    }
+                                }
+                                reconcile_terminal_host(
+                                    &mut state,
+                                    &mut write_stream,
+                                    pending_activation.is_some(),
+                                );
+                                continue;
+                            }
+                            Ok(endpoint::EndpointControlMessage::TerminalHostFrame(frame)) => {
+                                let repaint = state.shell.as_mut().is_some_and(|shell| {
+                                    state.terminal_host.frame(
+                                        &endpoint_id,
+                                        generation,
+                                        *frame,
+                                        shell,
+                                        &write_stream,
+                                    )
+                                });
+                                if repaint {
+                                    repaint_terminal_host(&mut state);
+                                }
+                                continue;
+                            }
                             Ok(endpoint::EndpointControlMessage::Ignored) => {
                                 debug!(%kind, "ignoring unknown endpoint control message");
                                 continue;
@@ -2196,6 +2246,11 @@ async fn run_client_loop(
                             &mut write_stream,
                             &mut prefix_input_source,
                         )?;
+                        reconcile_terminal_host(
+                            &mut state,
+                            &mut write_stream,
+                            pending_activation.is_some(),
+                        );
                         if matches!(
                             activation_progress,
                             Some(endpoint::SurfaceActivationProgress::Ready)

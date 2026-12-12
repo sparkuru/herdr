@@ -112,11 +112,18 @@ impl HeadlessServer {
                         .shell_surface_active
                         .then(|| self.shell_focused_runtime(client_id))
                         .flatten();
-                    let child_requests_mouse =
-                        focused.is_some_and(|(runtime, _)| runtime.mouse_reporting_enabled());
+                    let host = client
+                        .terminal_host
+                        .as_ref()
+                        .filter(|host| host.context.visible)
+                        .and_then(|host| self.app.terminal_runtimes.get(&host.terminal_id));
+                    let child_requests_mouse = focused
+                        .is_some_and(|(runtime, _)| runtime.mouse_reporting_enabled())
+                        || host.is_some_and(|runtime| runtime.mouse_reporting_enabled());
                     let sgr_pixels = client.pixel_mouse
                         && client.shell_surface_active
-                        && self.shell_visible_pane_wants_sgr_pixels(client_id);
+                        && (self.shell_visible_pane_wants_sgr_pixels(client_id)
+                            || host.is_some_and(|runtime| runtime.sgr_pixel_mouse_enabled()));
                     Some((
                         client_id,
                         client.shell_surface_active
@@ -185,10 +192,18 @@ impl HeadlessServer {
             .iter()
             .filter(|(_, client)| client.is_shell_client())
             .map(|(&client_id, client)| {
+                let host = client
+                    .terminal_host
+                    .as_ref()
+                    .filter(|host| host.focus_active)
+                    .and_then(|host| self.app.terminal_runtimes.get(&host.terminal_id));
                 let report_all = client.shell_surface_active
-                    && self
-                        .shell_focused_runtime(client_id)
-                        .is_some_and(|(runtime, _)| {
+                    && host
+                        .or_else(|| {
+                            self.shell_focused_runtime(client_id)
+                                .map(|(runtime, _)| runtime)
+                        })
+                        .is_some_and(|runtime| {
                             let protocol = runtime.keyboard_protocol();
                             protocol.reports_all_keys()
                                 || (protocol.reports_event_types()
@@ -299,6 +314,13 @@ impl HeadlessServer {
                 if !client.is_active_shell_client() || client.writer.is_none() {
                     continue;
                 }
+                if let Some(host) = client
+                    .terminal_host
+                    .as_ref()
+                    .filter(|host| host.context.visible)
+                {
+                    pane_ids.insert(host.pane_id);
+                }
                 let Some(target) = self.shell_target_for_client(client_id) else {
                     continue;
                 };
@@ -324,6 +346,13 @@ impl HeadlessServer {
             }
         }
         if !direct_terminal_targets.is_empty() {
+            for client in self.clients.values() {
+                if let Some(host) = &client.terminal_host {
+                    if direct_terminal_targets.contains(host.terminal_id.as_str()) {
+                        pane_ids.insert(host.pane_id);
+                    }
+                }
+            }
             for workspace in &self.app.state.workspaces {
                 for tab in &workspace.tabs {
                     pane_ids.extend(tab.panes.iter().filter_map(|(&pane_id, pane)| {
@@ -398,6 +427,14 @@ impl HeadlessServer {
         &self,
         pane_id: crate::layout::PaneId,
     ) -> Option<&crate::terminal::TerminalId> {
+        if let Some(host) = self
+            .clients
+            .values()
+            .filter_map(|client| client.terminal_host.as_ref())
+            .find(|host| host.pane_id == pane_id)
+        {
+            return Some(&host.terminal_id);
+        }
         if let Some(popup) = self
             .app
             .state
@@ -416,6 +453,13 @@ impl HeadlessServer {
         self.clients.iter().any(|(&client_id, client)| {
             if !client.is_active_shell_client() || client.writer.is_none() {
                 return false;
+            }
+            if client
+                .terminal_host
+                .as_ref()
+                .is_some_and(|host| host.pane_id == pane_id && host.context.visible)
+            {
+                return true;
             }
             if self
                 .app

@@ -36,6 +36,137 @@ struct RenderPipeline {
     graphics_delivery: crate::kitty_graphics::surface::DeliveryCache,
 }
 
+/// A populated independent terminal surface, driven through the same full-frame
+/// encoding and client composition as a visible terminal host. This intentionally
+/// excludes process launch and filesystem polling from the render measurements.
+struct DockRenderPipeline {
+    base: RenderPipeline,
+    terminal: TerminalRuntime,
+    context: crate::protocol::terminal_host::Context,
+    revision: u64,
+}
+
+impl DockRenderPipeline {
+    fn new(workspaces: Vec<Workspace>) -> Self {
+        let mut base = RenderPipeline::new(workspaces);
+        let snapshot = super::client_shell::snapshot(&base.app, "bench-boot", 1, None, None);
+        let mut outcome = Default::default();
+        base.client.set_dock_available(true, &mut outcome);
+        base.client.set_dock_visible(true, &mut outcome);
+        base.client.set_dock_layout_size(COLS, ROWS, &mut outcome);
+        base.client
+            .set_dock_instance(Some("bench-terminal".into()), &mut outcome);
+        let size = base
+            .client
+            .dock_surface_size(COLS, ROWS)
+            .expect("benchmark dock geometry");
+        let context = crate::protocol::terminal_host::Context {
+            version: 1,
+            revision: 1,
+            endpoint: "local".into(),
+            workspace_id: snapshot.focused_workspace_id,
+            tab_id: snapshot.focused_tab_id,
+            first_pane_id: None,
+            cwd: None,
+            visible: true,
+            cols: size.cols,
+            rows: size.rows,
+        };
+        assert!(base.client.set_dock_context("bench-terminal", &context));
+        let terminal = TerminalRuntime::test_with_scrollback_bytes(
+            size.cols,
+            size.rows,
+            1024 * 1024,
+            history().as_bytes(),
+        );
+        Self {
+            base,
+            terminal,
+            context,
+            revision: 0,
+        }
+    }
+
+    fn render_once(&mut self) -> (Duration, Duration) {
+        let size = self.base.client.surface_size(COLS, ROWS);
+        let started = Instant::now();
+        let target =
+            self.base
+                .app
+                .state
+                .active
+                .map(|workspace_index| crate::ui::TabSurfaceTarget {
+                    workspace_index,
+                    tab_index: self.base.app.state.workspaces[workspace_index].active_tab_index(),
+                });
+        let rendered = super::client_shell::render_pane_surface(
+            &mut self.base.app,
+            target,
+            Rect::new(0, 0, size.cols, size.rows),
+            true,
+            true,
+            HostCellSize {
+                width_px: 1,
+                height_px: 1,
+            },
+            &self.base.graphics_delivery,
+            1,
+        )
+        .expect("benchmark surface");
+        self.base.graphics_delivery = rendered.graphics_delivery;
+
+        let area = Rect::new(0, 0, self.context.cols, self.context.rows);
+        let (buffer, cursor) = super::render_stream::render_terminal_virtual(&self.terminal, area);
+        let links = self.terminal.visible_hyperlinks(area);
+        self.revision += 1;
+        let frame = crate::protocol::terminal_host::Frame {
+            boot_id: "bench-boot".into(),
+            instance_id: "bench-terminal".into(),
+            revision: self.revision,
+            context_revision: self.context.revision,
+            frame: crate::protocol::FrameData::from_ratatui_buffer_with_hyperlinks(
+                &buffer, cursor, &links,
+            ),
+            mouse_reporting: false,
+            sgr_pixel_mouse: false,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let message = crate::protocol::terminal_host::frame_message(&frame)
+            .expect("encode benchmark host frame");
+        let mut bytes = Vec::new();
+        crate::protocol::write_message(&mut bytes, &message).expect("frame host message");
+        let server_elapsed = started.elapsed();
+
+        let started = Instant::now();
+        self.base.client.set_pane_surface(PaneSurfaceFrame {
+            boot_id: "bench-boot".into(),
+            projection_revision: 1,
+            surface_revision: 0,
+            frame: rendered.frame,
+            panes: rendered.panes,
+            splits: rendered.splits,
+            popup: rendered.popup,
+            graphics: rendered.graphics,
+        });
+        let message: crate::protocol::ServerMessage =
+            crate::protocol::read_message(&mut bytes.as_slice(), crate::protocol::MAX_FRAME_SIZE)
+                .expect("read benchmark host message");
+        let crate::protocol::ServerMessage::EndpointControl { data, .. } = message else {
+            panic!("expected host frame control");
+        };
+        let frame = serde_json::from_str(&data).expect("decode benchmark host frame");
+        assert!(self.base.client.set_dock_frame(frame));
+        black_box(
+            self.base
+                .client
+                .compose(COLS, ROWS)
+                .expect("compose benchmark dock"),
+        );
+        (server_elapsed, started.elapsed())
+    }
+}
+
 impl RenderPipeline {
     fn new(workspaces: Vec<Workspace>) -> Self {
         Self::with_config(workspaces, &Config::default())
@@ -189,15 +320,19 @@ fn profile(build: fn(usize) -> Vec<Workspace>, count: usize) -> PipelineStats {
 }
 
 fn profile_pipeline(mut pipeline: RenderPipeline) -> PipelineStats {
+    profile_render(|| pipeline.render_once())
+}
+
+fn profile_render(mut render: impl FnMut() -> (Duration, Duration)) -> PipelineStats {
     for _ in 0..WARMUP_COUNT {
-        black_box(pipeline.render_once());
+        black_box(render());
     }
 
     let mut server = Vec::with_capacity(SAMPLE_COUNT);
     let mut client = Vec::with_capacity(SAMPLE_COUNT);
     let mut total = Vec::with_capacity(SAMPLE_COUNT);
     for _ in 0..SAMPLE_COUNT {
-        let (server_elapsed, client_elapsed) = pipeline.render_once();
+        let (server_elapsed, client_elapsed) = render();
         server.push(server_elapsed);
         client.push(client_elapsed);
         total.push(server_elapsed + client_elapsed);
@@ -644,6 +779,47 @@ async fn render_scale_profile() {
     print_token_rule_profiles();
     print_surface_reuse_profiles();
     print_surface_damage_profiles();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "manual visible terminal host scaling profile"]
+async fn dock_render_scale_profile() {
+    println!("fixed outer geometry: {COLS}x{ROWS}; host renders, frames, and composes each sample");
+    for (label, build) in [
+        (
+            "background workspaces",
+            workspaces as fn(usize) -> Vec<Workspace>,
+        ),
+        ("active panes", active_panes),
+    ] {
+        let hidden = [1, 15].map(|count| (count, profile(build, count)));
+        let visible = [1, 15].map(|count| {
+            let mut pipeline = DockRenderPipeline::new(build(count));
+            (count, profile_render(|| pipeline.render_once()))
+        });
+        println!("{label}, host hidden");
+        print_stage("server pane surface", &hidden, |stats| stats.server);
+        print_stage("client shell composition", &hidden, |stats| stats.client);
+        print_stage("combined pipeline", &hidden, |stats| stats.total);
+        println!("{label}, host visible and producing frames");
+        print_stage(
+            "server pane + host surface and encoding",
+            &visible,
+            |stats| stats.server,
+        );
+        print_stage(
+            "client host decoding and shell composition",
+            &visible,
+            |stats| stats.client,
+        );
+        print_stage("combined pipeline", &visible, |stats| stats.total);
+        for ((count, hidden), (_, visible)) in hidden.iter().zip(&visible) {
+            println!(
+                "  {count} panes: visible / hidden median total {:.2}x",
+                visible.total.median_us as f64 / hidden.total.median_us.max(1) as f64
+            );
+        }
+    }
 }
 
 /// Dirty-row collection while output scrolls a large pane, the host's hot path

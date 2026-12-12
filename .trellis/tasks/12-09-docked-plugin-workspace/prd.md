@@ -48,4 +48,4 @@
 - 当前布局无独立右栏；现有 popup 为会话级模态终端弹窗：src/client/shell/state.rs:72，src/client/shell/config.rs:426，docs/next/website/src/content/docs/plugins.mdx:299，src/client/shell/composition.rs:585。
 - Kitty 管线已有 popup 图像与遮挡测试，但并不等于本功能已可用：src/kitty_graphics/surface.rs:650，src/client/shell/tests/graphics.rs:498。
 - 实施和检查时须完整读取根目录 AGENTS.md；该文件超过当前单文件自动注入限额，不能把截断内容视为完整规则。
-- 当前仅获授权创建和规划任务；评审通过前不得启动实施、修改产品代码、发布或提交。
+- 用户于 2026-12-11 批准启动阶段 1；文件树、Git 和预览仍按各自前置条件分阶段推进。发布和提交须遵守项目既有授权与提交消息对齐规则。

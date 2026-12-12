@@ -20,7 +20,11 @@ fn restore_mode_bar(
 }
 
 impl ClientShellState {
-    fn compose_unavailable(&mut self, cols: u16, rows: u16) -> FrameData {
+    fn compose_unavailable(
+        &mut self,
+        cols: u16,
+        rows: u16,
+    ) -> crate::client::frame_output::ComposedFrame {
         let layout = self.layout(cols, rows);
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
         buffer.set_style(
@@ -146,6 +150,7 @@ impl ClientShellState {
             false,
             &self.config.keybinds,
             &self.config.palette,
+            self.dock_shortcut_available(),
         );
         if let Some(notice) = &self.visible_endpoint_notice {
             self.hits.notification_toast = endpoint_notices::render_notice(
@@ -156,7 +161,20 @@ impl ClientShellState {
                 &self.config.palette,
             );
         }
-        FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[])
+        let frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
+        let graphics = if self.dock_transition_pending {
+            self.dock_transition_pending = false;
+            self.graphics.encode_output(
+                crate::kitty_graphics::surface::Visibility::Hidden,
+                (0, 0),
+                None,
+                self.graphics_cell_size,
+                &crate::kitty_graphics::surface::Occlusion::default(),
+            )
+        } else {
+            Default::default()
+        };
+        crate::client::frame_output::ComposedFrame { frame, graphics }
     }
 
     pub(crate) fn compose(
@@ -165,6 +183,9 @@ impl ClientShellState {
         rows: u16,
     ) -> Option<crate::client::frame_output::ComposedFrame> {
         self.last_composed_at = Some(std::time::Instant::now());
+        if self.dock_layout_size.is_none() {
+            self.dock_layout_size = Some((cols, rows));
+        }
         self.selection_repaint_deadline = None;
         if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {
             self.reveal_navigation_workspace = true;
@@ -183,7 +204,7 @@ impl ClientShellState {
                     && self.navigation_target_valid(&pending.target)
             });
         if self.snapshot.is_none() || self.pane_surface.is_none() {
-            return Some(self.compose_unavailable(cols, rows).into());
+            return Some(self.compose_unavailable(cols, rows));
         }
         let snapshot = self.snapshot.as_deref()?;
         // Do not compose a retained surface while waiting for its matching snapshot or
@@ -247,6 +268,36 @@ impl ClientShellState {
                 workspace_drop_indicator_row,
             },
         );
+        if !layout.dock_surface.is_empty() {
+            if self.config.mouse_capture {
+                self.hits.dock_divider = layout.dock_divider;
+                self.hits.dock_surface = layout.dock_surface;
+            }
+            for row in layout.dock_divider.y..layout.dock_divider.bottom() {
+                render::put_text(
+                    &mut buffer,
+                    layout.dock_divider.x,
+                    row,
+                    1,
+                    "│",
+                    Style::default()
+                        .fg(self.config.palette.overlay0)
+                        .bg(self.config.palette.panel_bg),
+                );
+            }
+            if self.dock_frame.is_none() {
+                render::put_text(
+                    &mut buffer,
+                    layout.dock_surface.x,
+                    layout.dock_surface.y,
+                    layout.dock_surface.width,
+                    self.dock_notice.as_deref().unwrap_or("Opening plugin…"),
+                    Style::default()
+                        .fg(self.config.palette.overlay0)
+                        .bg(self.config.palette.panel_bg),
+                );
+            }
+        }
         if self.config.auto_space_colors
             && self.config.mouse_capture
             && super::space_colors::background_available(
@@ -354,6 +405,7 @@ impl ClientShellState {
                 snapshot.update_available.is_some(),
                 &self.config.keybinds,
                 &self.config.palette,
+                self.dock_shortcut_available(),
             )
         };
         if mode_bar == Some(layout.tab_bar) {
@@ -368,8 +420,21 @@ impl ClientShellState {
             frame.cells[start..start + usize::from(bar.width)].to_vec()
         });
         blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
+        if let Some(dock) = self
+            .dock_frame
+            .as_ref()
+            .filter(|_| !layout.dock_surface.is_empty())
+        {
+            let pane_cursor = frame.cursor.clone();
+            blit_pane_surface(&mut frame, &dock.frame, layout.dock_surface);
+            if !self.dock_is_focused() {
+                frame.cursor = pane_cursor;
+            }
+        }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         let mut occlusion = crate::kitty_graphics::surface::Occlusion::default();
+        occlusion.cover(layout.dock_divider);
+        occlusion.cover(layout.dock_surface);
         let has_selection = self
             .selection
             .as_ref()
@@ -681,6 +746,8 @@ impl ClientShellState {
                     menu,
                     snapshot,
                     &self.config.palette,
+                    self.dock_available,
+                    self.dock_visible,
                 )?;
                 occlusion.cover(rendered.area);
                 self.hits.global_menu_rows = rendered.menu_rows;
@@ -745,6 +812,7 @@ impl ClientShellState {
             self.hits.popup = None;
         }
         let graphics = self.compose_graphics(layout, &occlusion);
+        self.dock_transition_pending = false;
         Some(crate::client::frame_output::ComposedFrame { frame, graphics })
     }
 }

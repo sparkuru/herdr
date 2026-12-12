@@ -179,7 +179,9 @@ impl ClientShellState {
         outcome
     }
 
-    #[cfg(windows)]
+    // Production Windows input is routed through the ordered raw-event path;
+    // retain this adapter for Windows input-conformance tests.
+    #[cfg(all(windows, test))]
     pub(crate) fn handle_client_events(
         &mut self,
         events: &[crate::protocol::ClientInputEvent],
@@ -223,6 +225,9 @@ impl ClientShellState {
     pub(crate) fn handle_raw_events(&mut self, events: Vec<RawInputEvent>) -> ClientShellInput {
         let mut outcome = ClientShellInput::default();
         let mut host_palette_changed = false;
+        if self.dock_focused && !self.dock_is_focused() {
+            self.set_dock_focused(false, &mut outcome);
+        }
         if !events.is_empty() && self.endpoint_error.take().is_some() {
             self.endpoint_error_deadline = None;
             outcome.repaint = true;
@@ -504,6 +509,13 @@ impl ClientShellState {
                 outcome,
             );
         }
+        if let Some(instance_id) = self
+            .dock_mouse_gesture
+            .as_ref()
+            .map(|gesture| gesture.instance_id.clone())
+        {
+            self.release_dock_input(&instance_id, outcome);
+        }
         self.copy_input_queue.clear();
     }
 
@@ -516,8 +528,11 @@ impl ClientShellState {
     ) {
         match plan {
             crate::input::RepeatPlan::Forwarded(target) => {
-                let pane_blocked_by_popup = matches!(&target, ClientInputTarget::Pane(_))
-                    && (self.popup_pending || self.popup_terminal_id.is_some());
+                let pane_blocked_by_popup = matches!(
+                    &target,
+                    ClientInputTarget::Pane(_) | ClientInputTarget::Dock(_)
+                ) && (self.popup_pending
+                    || self.popup_terminal_id.is_some());
                 if !pane_blocked_by_popup {
                     self.push_pane_key(target, key, outcome);
                 }
@@ -685,7 +700,8 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return None;
                 }
-                self.focused_pane_id().map(ClientInputTarget::Pane)
+                self.dock_input_target()
+                    .or_else(|| self.focused_pane_id().map(ClientInputTarget::Pane))
             }
             ClientShellMode::Prefix => {
                 let return_mode = if self.copy_mode.as_ref().is_some_and(|copy_mode| {
@@ -698,7 +714,9 @@ impl ClientShellState {
                 if self.config.keybinds.matches_prefix(key) {
                     self.mode = return_mode;
                     outcome.repaint = true;
-                    return self.focused_pane_id().map(ClientInputTarget::Pane);
+                    return self
+                        .dock_input_target()
+                        .or_else(|| self.focused_pane_id().map(ClientInputTarget::Pane));
                 }
                 if key.code == KeyCode::Esc {
                     self.mode = return_mode;
@@ -711,6 +729,15 @@ impl ClientShellState {
                     self.mode = return_mode;
                     outcome.repaint = true;
                     self.record_binding(binding, outcome);
+                    return None;
+                }
+                if key.kind == KeyEventKind::Press
+                    && key.code == KeyCode::Char('u')
+                    && key.modifiers.is_empty()
+                    && self.dock_shortcut_available()
+                {
+                    self.mode = ClientShellMode::Terminal;
+                    self.set_dock_visible(!self.dock_visible, outcome);
                     return None;
                 }
                 self.mode = return_mode;
@@ -1079,9 +1106,14 @@ impl ClientShellState {
             overlay: self.overlay.as_ref().map(ClientShellOverlay::kind),
             popup_terminal_id: self.popup_input_target().and_then(|target| match target {
                 ClientInputTarget::Popup(terminal_id) => Some(terminal_id),
-                ClientInputTarget::Pane(_) => None,
+                ClientInputTarget::Pane(_) | ClientInputTarget::Dock(_) => None,
             }),
             popup_pending: self.popup_pending,
+            dock_instance_id: if self.dock_is_focused() {
+                self.dock_instance_id.clone()
+            } else {
+                None
+            },
             retained_selection: self
                 .selection
                 .as_ref()
@@ -1114,13 +1146,16 @@ impl ClientShellState {
         }
         if let Some(terminal_id) = self.popup_input_target().and_then(|target| match target {
             ClientInputTarget::Popup(terminal_id) => Some(terminal_id),
-            ClientInputTarget::Pane(_) => None,
+            ClientInputTarget::Pane(_) | ClientInputTarget::Dock(_) => None,
         }) {
             return Some(crate::protocol::ClientClipboardImageTarget::Popup(
                 terminal_id,
             ));
         }
         if self.popup_pending || self.overlay.is_some() || self.mode != ClientShellMode::Terminal {
+            return None;
+        }
+        if self.dock_is_focused() {
             return None;
         }
         self.focused_pane_id()
@@ -1187,6 +1222,10 @@ impl ClientShellState {
     }
 
     fn push_focused_pane_event(&self, event: ClientPaneInputEvent, outcome: &mut ClientShellInput) {
+        if let Some(target) = self.dock_input_target() {
+            super::push_target_event(target, event, outcome);
+            return;
+        }
         if let Some(pane_id) = self.focused_pane_id() {
             super::push_target_event(ClientInputTarget::Pane(pane_id), event, outcome);
         }

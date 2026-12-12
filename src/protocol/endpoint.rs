@@ -193,6 +193,7 @@ impl EndpointServerWelcome {
                 AGENT_VIEW_PROJECTION_CAPABILITY.into(),
                 AGENT_COMPLETIONS_CAPABILITY.into(),
                 AGENT_QUESTIONS_CAPABILITY.into(),
+                super::terminal_host::CAPABILITY.into(),
             ],
             error: None,
         }
@@ -405,6 +406,7 @@ mod tests {
                 AGENT_VIEW_PROJECTION_CAPABILITY.to_string(),
                 AGENT_COMPLETIONS_CAPABILITY.to_string(),
                 AGENT_QUESTIONS_CAPABILITY.to_string(),
+                super::super::terminal_host::CAPABILITY.to_string(),
             ]
         );
     }

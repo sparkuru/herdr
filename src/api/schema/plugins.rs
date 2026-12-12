@@ -70,6 +70,8 @@ pub struct InstalledPluginInfo {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panes: Vec<PluginManifestPane>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminal_surfaces: Vec<PluginManifestTerminalSurface>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_handlers: Vec<PluginManifestLinkHandler>,
     #[serde(default)]
     pub source: PluginSourceInfo,
@@ -288,6 +290,27 @@ pub struct PluginManifestPane {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<PopupSize>,
     pub command: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PluginManifestTerminalSurface {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platforms: Option<Vec<PluginPlatform>>,
+    pub context_mode: PluginTerminalSurfaceContextMode,
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginTerminalSurfaceContextMode {
+    /// Display does not depend on the selected workspace, tab, pane or cwd.
+    Independent,
+    /// Display confirms the visible context revision after drawing it.
+    Acknowledged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

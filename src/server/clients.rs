@@ -28,6 +28,7 @@ pub(crate) type RenderTarget = (
 pub(crate) enum ClientShellInputTarget {
     Pane(String),
     Popup(String),
+    TerminalHost(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -175,6 +176,10 @@ pub(crate) struct ClientConnection {
     pub(crate) staged_clipboard_files: Vec<PathBuf>,
     /// Connection-local workspace and tab projection for a client-owned shell.
     pub(crate) shell_location: Option<ClientShellLocation>,
+    /// Optional terminal resource owned by this one negotiated connection.
+    pub(crate) terminal_host: Option<crate::server::terminal_host::Instance>,
+    /// A `List` request explicitly opts this connection into the host contract.
+    pub(crate) terminal_host_enabled: bool,
     /// Last coherent shell replacement sent to this client.
     pub(crate) shell_snapshot: Option<crate::protocol::ClientShellSnapshot>,
     pub(crate) shell_agent_completions: Option<crate::protocol::endpoint::EndpointAgentCompletions>,
@@ -247,6 +252,8 @@ impl ClientConnection {
             shell_held_inputs: HashMap::new(),
             staged_clipboard_files: Vec::new(),
             shell_location: None,
+            terminal_host: None,
+            terminal_host_enabled: false,
             shell_snapshot: None,
             shell_agent_completions: None,
             shell_agent_questions: None,
@@ -374,6 +381,22 @@ impl ClientConnection {
             .drain()
             .map(|(_, held)| held)
             .collect()
+    }
+
+    pub(crate) fn drain_shell_inputs_for_target(
+        &mut self,
+        target: &ClientShellInputTarget,
+    ) -> Vec<ClientShellHeldInput> {
+        let mut released = Vec::new();
+        self.shell_held_inputs.retain(|_, held| {
+            if &held.target == target {
+                released.push(held.clone());
+                false
+            } else {
+                true
+            }
+        });
+        released
     }
 
     pub(crate) fn update_host_theme(

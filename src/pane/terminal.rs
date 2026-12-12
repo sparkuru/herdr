@@ -39,7 +39,8 @@ use super::{
         current_transient_default_color_owner, parse_reported_cwd,
         restore_host_terminal_theme_if_needed, write_host_terminal_theme_selective,
         AgentOscStateTracker, DefaultColorEvent, DefaultColorEventTracker, DefaultColorOscTracker,
-        DefaultColorQuery, DefaultColorTrackedEvent, OscDebugTracker, ProgramStatusQuery,
+        DefaultColorQuery, DefaultColorTrackedEvent, HostContextAckTracker, OscDebugTracker,
+        ProgramStatusQuery,
     },
     xtgettcap::{C1XtgettcapQueryTracker, C1XtgettcapResponse},
 };
@@ -178,6 +179,7 @@ pub(crate) struct ProcessBytesResult {
     pub reported_cwd: Option<std::path::PathBuf>,
     pub terminal_responses: Vec<Bytes>,
     pub program_status_reports: Vec<Option<ProgramStatus>>,
+    pub host_context_ack: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -223,6 +225,7 @@ pub(crate) struct GhosttyPaneCore {
     pub child_default_background_changed: bool,
     pub osc_debug_tracker: OscDebugTracker,
     pub agent_osc_state: AgentOscStateTracker,
+    host_context_ack: Option<HostContextAckTracker>,
     decscusr_tracker: DecscusrTracker,
     cursor_settle_state: CursorPositionSettleState,
     windows_powershell_prompt_cwd_reporting: bool,
@@ -1324,6 +1327,7 @@ impl GhosttyPaneTerminal {
                 child_default_background_changed: false,
                 osc_debug_tracker: OscDebugTracker::default(),
                 agent_osc_state: AgentOscStateTracker::default(),
+                host_context_ack: None,
                 decscusr_tracker: DecscusrTracker::default(),
                 cursor_settle_state: CursorPositionSettleState::default(),
                 windows_powershell_prompt_cwd_reporting: false,
@@ -1331,6 +1335,12 @@ impl GhosttyPaneTerminal {
             key_encoder: Mutex::new(key_encoder),
             pending_pty_responses,
         })
+    }
+
+    pub(super) fn enable_host_context_ack(&self, ack: Arc<super::HostContextAck>) {
+        if let Ok(mut core) = self.core.lock() {
+            core.host_context_ack = Some(HostContextAckTracker::new(ack));
+        }
     }
 
     pub(super) fn set_windows_powershell_prompt_cwd_reporting(&self, enabled: bool) {
@@ -1492,6 +1502,7 @@ impl GhosttyPaneTerminal {
                 reported_cwd: None,
                 terminal_responses: Vec::new(),
                 program_status_reports: Vec::new(),
+                host_context_ack: None,
             };
         };
 
@@ -1521,6 +1532,10 @@ impl GhosttyPaneTerminal {
             );
         }
         let terminal_title_changed = core.agent_osc_state.observe(bytes);
+        let host_context_ack = core
+            .host_context_ack
+            .as_mut()
+            .and_then(|tracker| tracker.observe(bytes));
 
         core.kitty_keyboard.observe(bytes);
         let mut terminal_responses = Vec::new();
@@ -1626,6 +1641,7 @@ impl GhosttyPaneTerminal {
             reported_cwd,
             terminal_responses,
             program_status_reports,
+            host_context_ack,
         }
     }
 

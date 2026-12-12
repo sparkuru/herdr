@@ -975,6 +975,15 @@ impl App {
         };
 
         let response = match request.method {
+            Method::TerminalInstanceList(_)
+            | Method::TerminalInstanceOpen(_)
+            | Method::TerminalInstanceClose(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "unsupported_in_app_mode",
+                    "independent terminal instances require the headless server",
+                );
+            }
             Method::ServerStop(_) => {
                 self.state.should_quit = true;
                 SuccessResponse {

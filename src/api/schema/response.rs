@@ -18,6 +18,7 @@ use super::plugins::{
 use super::server::ServerCapabilities;
 use super::session::SessionSnapshot;
 use super::tabs::TabInfo;
+use super::terminal_instances::{TerminalInstanceClient, TerminalInstanceInfo};
 use super::workspaces::WorkspaceInfo;
 use super::worktrees::{WorktreeInfo, WorktreeSourceInfo};
 
@@ -278,6 +279,18 @@ pub enum ResponseResult {
         projection_revision: u64,
     },
     Ok {},
+    TerminalInstanceList {
+        boot_id: String,
+        clients: Vec<TerminalInstanceClient>,
+        instances: Vec<TerminalInstanceInfo>,
+    },
+    TerminalInstanceOpen {
+        instance: TerminalInstanceInfo,
+    },
+    TerminalInstanceClose {
+        instance_id: String,
+        closed: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

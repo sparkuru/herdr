@@ -59,6 +59,16 @@ impl HeadlessServer {
             self.release_client_shell_inputs(client_id, held_inputs);
             self.retire_native_graphics_for_client(client_id);
         }
+        if !active {
+            let instance_id = self
+                .clients
+                .get(&client_id)
+                .and_then(|client| client.terminal_host.as_ref())
+                .map(|host| host.terminal_id.to_string());
+            if let Some(instance_id) = instance_id {
+                self.close_terminal_host(client_id, &instance_id);
+            }
+        }
         if changed {
             self.finish_shell_location_reconciliation(focus_before, &focused_tabs_before);
         }

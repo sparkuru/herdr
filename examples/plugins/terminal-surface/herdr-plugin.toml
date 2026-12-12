@@ -1,0 +1,12 @@
+id = "fork.terminal-surface-demo"
+name = "Terminal Surface Demo"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Displays the current client context in a plugin terminal."
+platforms = ["linux", "macos"]
+
+[[terminal_surfaces]]
+id = "demo"
+title = "Context Demo"
+context_mode = "acknowledged"
+command = ["./demo.py"]

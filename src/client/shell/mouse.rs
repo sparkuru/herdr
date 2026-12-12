@@ -5,6 +5,30 @@ const SELECTION_AUTOSCROLL_INTERVAL: std::time::Duration = std::time::Duration::
 const SELECTION_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
 impl ClientShellState {
+    fn set_dock_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
+        let Some((cols, rows)) = self.dock_layout_size.or(self.last_composed_size) else {
+            return;
+        };
+        let width = cols
+            .saturating_sub(column.saturating_add(1))
+            .clamp(MIN_DOCK_WIDTH, MAX_DOCK_WIDTH);
+        if self.dock_width != width {
+            let previous = self.layout(cols, rows).dock_surface;
+            self.dock_width = width;
+            let next = self.layout(cols, rows).dock_surface;
+            if previous != next {
+                self.invalidate_dock_context();
+                self.dock_transition_pending = true;
+                if let Some(instance_id) = self.dock_instance_id.clone() {
+                    self.release_dock_input(&instance_id, outcome);
+                }
+            }
+            self.invalidate_pane_surface();
+            outcome.repaint = true;
+            outcome.resize = true;
+        }
+    }
+
     fn set_sidebar_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
         let (min, max) = crate::config::validated_sidebar_bounds(
             self.config.sidebar_min_width,
@@ -927,6 +951,9 @@ impl ClientShellState {
                 return;
             }
         }
+        if self.handle_dock_mouse_gesture(mouse, outcome) {
+            return;
+        }
         if self.popup_pending {
             return;
         }
@@ -1041,6 +1068,10 @@ impl ClientShellState {
             match self.chrome_drag.as_ref() {
                 Some(ClientChromeDrag::SidebarWidth) => {
                     self.set_sidebar_width_from_column(mouse.column, outcome);
+                    return;
+                }
+                Some(ClientChromeDrag::DockWidth) => {
+                    self.set_dock_width_from_column(mouse.column, outcome);
                     return;
                 }
                 Some(ClientChromeDrag::SidebarSection) => {
@@ -1374,7 +1405,9 @@ impl ClientShellState {
                             );
                         }
                     }
-                    ClientChromeDrag::SidebarWidth | ClientChromeDrag::SidebarSection => {
+                    ClientChromeDrag::SidebarWidth
+                    | ClientChromeDrag::SidebarSection
+                    | ClientChromeDrag::DockWidth => {
                         self.persist_chrome_preferences(outcome);
                     }
                     ClientChromeDrag::WorkspaceScrollbar { .. }
@@ -1752,6 +1785,10 @@ impl ClientShellState {
                 self.overlay = None;
                 outcome.repaint = true;
             }
+            return;
+        }
+
+        if self.mode == ClientShellMode::Terminal && self.handle_dock_mouse(mouse, outcome) {
             return;
         }
 

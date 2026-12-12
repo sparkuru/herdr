@@ -10,6 +10,7 @@ mod composition;
 mod config;
 mod context_menu;
 mod copy_mode;
+mod dock;
 mod endpoint_agent_state;
 mod endpoint_agents;
 mod endpoint_navigation;
@@ -68,19 +69,6 @@ use crate::protocol::{
 #[cfg(test)]
 use crate::raw_input::RawInputEvent;
 
-fn target_event_message(target: ClientInputTarget, event: ClientPaneInputEvent) -> ClientMessage {
-    match target {
-        ClientInputTarget::Pane(pane_id) => ClientMessage::ClientShellPaneInput {
-            pane_id,
-            events: vec![event],
-        },
-        ClientInputTarget::Popup(terminal_id) => ClientMessage::ClientShellPopupInput {
-            terminal_id,
-            events: vec![event],
-        },
-    }
-}
-
 fn push_target_event(
     target: ClientInputTarget,
     event: ClientPaneInputEvent,
@@ -98,10 +86,10 @@ fn push_target_event(
                     return;
                 }
             }
-            outcome.requests.push(target_event_message(
-                ClientInputTarget::Pane(pane_id),
-                event,
-            ));
+            outcome.requests.push(ClientMessage::ClientShellPaneInput {
+                pane_id,
+                events: vec![event],
+            });
         }
         ClientInputTarget::Popup(terminal_id) => {
             if let Some(ClientMessage::ClientShellPopupInput {
@@ -114,11 +102,12 @@ fn push_target_event(
                     return;
                 }
             }
-            outcome.requests.push(target_event_message(
-                ClientInputTarget::Popup(terminal_id),
-                event,
-            ));
+            outcome.requests.push(ClientMessage::ClientShellPopupInput {
+                terminal_id,
+                events: vec![event],
+            });
         }
+        ClientInputTarget::Dock(instance_id) => outcome.dock_events.push((instance_id, event)),
     }
 }
 

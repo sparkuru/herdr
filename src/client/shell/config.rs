@@ -92,6 +92,8 @@ impl ClientShellState {
             .collect::<Vec<_>>();
         remote_collapsed_groups.sort_by(|left, right| left.profile_id.cmp(&right.profile_id));
         let preferences = preferences::ClientChromePreferences {
+            dock_width: Some(self.dock_width),
+            dock_visible: Some(self.dock_visible),
             sidebar_width: self.sidebar_width_manual.then_some(self.sidebar_width),
             sidebar_section_split: self
                 .sidebar_section_split_manual
@@ -430,6 +432,7 @@ impl ClientShellConfig {
         sidebar_collapsed: bool,
         tab_count: usize,
         sidebar_width: u16,
+        dock_width: Option<u16>,
     ) -> ClientShellLayout {
         if cols <= self.mobile_width_threshold {
             let header_height = rows.min(2);
@@ -438,6 +441,8 @@ impl ClientShellConfig {
                 tab_bar: Rect::default(),
                 mobile_header: Rect::new(0, 0, cols, header_height),
                 pane_surface: Rect::new(0, header_height, cols, rows.saturating_sub(header_height)),
+                dock_divider: Rect::default(),
+                dock_surface: Rect::default(),
             };
         }
 
@@ -455,7 +460,21 @@ impl ClientShellConfig {
             sidebar_width.clamp(min, max)
         }
         .min(cols.saturating_sub(1));
-        let main = Rect::new(sidebar_width, 0, cols.saturating_sub(sidebar_width), rows);
+        let available = cols.saturating_sub(sidebar_width);
+        let dock_width =
+            dock_width.filter(|_| rows >= 2 && available > MIN_DOCK_MAIN_WIDTH + MIN_DOCK_WIDTH);
+        let dock_width = dock_width.map(|width| {
+            width
+                .clamp(MIN_DOCK_WIDTH, MAX_DOCK_WIDTH)
+                .min(available.saturating_sub(MIN_DOCK_MAIN_WIDTH + 1))
+        });
+        let reserved = dock_width.map_or(0, |width| width + 1);
+        let main = Rect::new(sidebar_width, 0, available.saturating_sub(reserved), rows);
+        let (dock_divider, dock_surface) =
+            dock_width.map_or((Rect::default(), Rect::default()), |width| {
+                let divider = Rect::new(main.right(), 0, 1, rows);
+                (divider, Rect::new(divider.right(), 0, width, rows))
+            });
         let show_tab_bar = rows > 1 && !(self.hide_tab_bar_when_single_tab && tab_count == 1);
         let tab_height = u16::from(show_tab_bar);
         let (tab_bar, pane_surface) = match self.tab_bar_position {
@@ -484,6 +503,8 @@ impl ClientShellConfig {
             tab_bar,
             mobile_header: Rect::default(),
             pane_surface,
+            dock_divider,
+            dock_surface,
         }
     }
 
@@ -501,7 +522,7 @@ impl ClientShellConfig {
             .unwrap_or(self.sidebar_width)
             .clamp(min_width, max_width);
         let surface = self
-            .layout(cols, rows, sidebar_collapsed, 0, sidebar_width)
+            .layout(cols, rows, sidebar_collapsed, 0, sidebar_width, None)
             .pane_surface;
         ClientSurfaceSize {
             cols: surface.width.max(1),

@@ -4357,6 +4357,60 @@
           ],
           "type": "object"
         },
+        "TerminalInstanceCloseParams": {
+          "properties": {
+            "boot_id": {
+              "type": "string"
+            },
+            "instance_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "boot_id",
+            "instance_id"
+          ],
+          "type": "object"
+        },
+        "TerminalInstanceOpenParams": {
+          "properties": {
+            "boot_id": {
+              "type": "string"
+            },
+            "client_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "entrypoint": {
+              "type": "string"
+            },
+            "plugin_id": {
+              "type": "string"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "boot_id",
+            "client_id",
+            "plugin_id",
+            "entrypoint",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
         "ToastHerdrPosition": {
           "enum": [
             "top-left",
@@ -6312,6 +6366,54 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "terminal.instance.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "terminal.instance.open",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TerminalInstanceOpenParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "terminal.instance.close",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TerminalInstanceCloseParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -7563,6 +7665,12 @@
             "startup": {
               "items": {
                 "$ref": "#/schemas/success_response/$defs/PluginManifestStartup"
+              },
+              "type": "array"
+            },
+            "terminal_surfaces": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/PluginManifestTerminalSurface"
               },
               "type": "array"
             },
@@ -9040,6 +9148,47 @@
           ],
           "type": "object"
         },
+        "PluginManifestTerminalSurface": {
+          "properties": {
+            "command": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "context_mode": {
+              "$ref": "#/schemas/success_response/$defs/PluginTerminalSurfaceContextMode"
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "platforms": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/PluginPlatform"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "context_mode",
+            "command"
+          ],
+          "type": "object"
+        },
         "PluginPaneInfo": {
           "properties": {
             "entrypoint": {
@@ -9136,6 +9285,20 @@
             "github"
           ],
           "type": "string"
+        },
+        "PluginTerminalSurfaceContextMode": {
+          "oneOf": [
+            {
+              "const": "independent",
+              "description": "Display does not depend on the selected workspace, tab, pane or cwd.",
+              "type": "string"
+            },
+            {
+              "const": "acknowledged",
+              "description": "Display confirms the visible context revision after drawing it.",
+              "type": "string"
+            }
+          ]
         },
         "PopupSize": {
           "oneOf": [
@@ -10418,6 +10581,72 @@
                 "type"
               ],
               "type": "object"
+            },
+            {
+              "properties": {
+                "boot_id": {
+                  "type": "string"
+                },
+                "clients": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/TerminalInstanceClient"
+                  },
+                  "type": "array"
+                },
+                "instances": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/TerminalInstanceInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "terminal_instance_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "boot_id",
+                "clients",
+                "instances"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "instance": {
+                  "$ref": "#/schemas/success_response/$defs/TerminalInstanceInfo"
+                },
+                "type": {
+                  "const": "terminal_instance_open",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "instance"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "closed": {
+                  "type": "boolean"
+                },
+                "instance_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "terminal_instance_close",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "instance_id",
+                "closed"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -10573,6 +10802,129 @@
             "focused",
             "pane_count",
             "agent_status"
+          ],
+          "type": "object"
+        },
+        "TerminalInstanceClient": {
+          "description": "A connected client eligible to own an independent terminal instance.",
+          "properties": {
+            "client_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "host_supported": {
+              "type": "boolean"
+            },
+            "surface_active": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "client_id",
+            "surface_active",
+            "host_supported"
+          ],
+          "type": "object"
+        },
+        "TerminalInstanceContext": {
+          "description": "A complete replacement context for one client's plugin terminal.",
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "endpoint": {
+              "type": "string"
+            },
+            "first_pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "revision": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tab_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "version": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "workspace_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "revision",
+            "endpoint",
+            "visible",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        "TerminalInstanceInfo": {
+          "description": "Runtime identity and current context of an independent plugin terminal.",
+          "properties": {
+            "client_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "context": {
+              "$ref": "#/schemas/success_response/$defs/TerminalInstanceContext"
+            },
+            "entrypoint": {
+              "type": "string"
+            },
+            "instance_id": {
+              "type": "string"
+            },
+            "plugin_id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "instance_id",
+            "client_id",
+            "plugin_id",
+            "entrypoint",
+            "title",
+            "context"
           ],
           "type": "object"
         },

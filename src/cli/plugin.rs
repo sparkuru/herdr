@@ -982,6 +982,7 @@ fn print_install_preview(
     eprintln!("  startup commands: {}", plugin.startup.len());
     eprintln!("  events: {}", plugin.events.len());
     eprintln!("  panes: {}", plugin.panes.len());
+    eprintln!("  terminal surfaces: {}", plugin.terminal_surfaces.len());
     eprintln!("  link handlers: {}", plugin.link_handlers.len());
     eprintln!("  build commands: {}", plugin.build.len());
     for build in &plugin.build {
@@ -1006,6 +1007,18 @@ fn print_install_preview(
     }
     for pane in &plugin.panes {
         eprintln!("    pane {}: {}", pane.id, pane.command.join(" "));
+    }
+    for surface in &plugin.terminal_surfaces {
+        let context_mode = match surface.context_mode {
+            crate::api::schema::PluginTerminalSurfaceContextMode::Independent => "independent",
+            crate::api::schema::PluginTerminalSurfaceContextMode::Acknowledged => "acknowledged",
+        };
+        eprintln!(
+            "    terminal surface {} (context: {}): {}",
+            surface.id,
+            context_mode,
+            surface.command.join(" ")
+        );
     }
     for warning in &plugin.warnings {
         eprintln!("  warning: {warning}");
@@ -1410,6 +1423,7 @@ mod tests {
             actions: vec![],
             events: vec![],
             panes: vec![],
+            terminal_surfaces: vec![],
             link_handlers: vec![],
             source: PluginSourceInfo {
                 kind: PluginSourceKind::Github,
@@ -1423,6 +1437,29 @@ mod tests {
             },
             warnings: vec![],
         }
+    }
+
+    #[test]
+    fn terminal_surface_changes_after_install_preview_abort_build() {
+        let before = github_plugin("example.surface", "example", "repo", None);
+        assert!(ensure_manifest_unchanged_after_build(&before, &before).is_ok());
+        let mut after = before.clone();
+        after
+            .terminal_surfaces
+            .push(crate::api::schema::PluginManifestTerminalSurface {
+                id: "demo".into(),
+                title: "Demo".into(),
+                description: None,
+                platforms: None,
+                context_mode: crate::api::schema::PluginTerminalSurfaceContextMode::Acknowledged,
+                command: vec!["./demo".into()],
+            });
+        let error = ensure_manifest_unchanged_after_build(&before, &after).unwrap_err();
+        assert!(error.to_string().contains("after install preview"));
+        let mut changed_mode = after.clone();
+        changed_mode.terminal_surfaces[0].context_mode =
+            crate::api::schema::PluginTerminalSurfaceContextMode::Independent;
+        assert!(ensure_manifest_unchanged_after_build(&after, &changed_mode).is_err());
     }
 
     #[test]

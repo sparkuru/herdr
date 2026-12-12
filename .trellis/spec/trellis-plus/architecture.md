@@ -73,3 +73,61 @@ wrong:   screen question -> agent_status = blocked -> API wait behavior changes
 correct: screen question -> pending_question = true -> Agent indicator only
          program lifecycle remains working until the agent reports otherwise
 ```
+
+## Scenario: Per-client plugin terminal hosts
+
+### 1. Scope / trigger
+
+A plugin terminal is independent of Tab layouts. Its process, terminal state and instance identity belong to the server; visibility, width, focus and composition belong to the owning client. Apply this contract when changing terminal surfaces, their endpoint controls, plugin context or client input routing.
+
+### 2. Signatures
+
+- A plugin declares `[[terminal_surfaces]]` with `id`, `title`, `command` and required `context_mode = "independent" | "acknowledged"`. The example under `examples/plugins/terminal-surface/` exercises the latter.
+- `terminal.instance.list` returns a server `boot_id`, eligible clients and instances. `terminal.instance.open` requires `boot_id`, `client_id`, `plugin_id`, `entrypoint`, `cols` and `rows`; `terminal.instance.close` requires `boot_id` and `instance_id`.
+- A plugin receives the private `HERDR_PLUGIN_CONTEXT_PATH` JSON file with `version`, `revision`, `endpoint`, `workspace_id`, `tab_id`, `first_pane_id`, `cwd`, `visible`, `cols` and `rows`.
+- An acknowledged plugin redraws and flushes, then writes `\x1b]5150;herdr-context-ack-v1;<revision>\x07` to the same PTY and flushes again. Revision is a nonzero canonical decimal `u64` without leading zeroes; ST is also accepted.
+- Optional `terminal_host_v1` endpoint capability uses the named request, status and frame controls in `src/protocol/terminal_host.rs`; it does not extend the frozen generation-1 codecs.
+
+### 3. Contracts
+
+Bind every instance, input and side effect to the actual connection and its current boot/instance identity. Clients reject stale endpoint generations, context revisions, dimensions and frames. The authoritative first Pane comes from the current client's unzoomed layout, not a global focus or zoomed surface. Invalidate affected contexts at layout/navigation transactions; perform cwd probes outside the render/resize path and reject stale probe results by instance, Pane, process, revision and probe ID.
+
+Publish a changed context only after the actual PTY resize completes; superseded or failed completions cannot publish it. While an external terminal controller owns the resize lock, pause the owning panel; after release restore geometry and publish a new revision. Acknowledged surfaces cannot display a new context's frame until the current revision is confirmed after PTY parsing. The plugin must not pre-send acknowledgements or claim it redrew when it did not; the host cannot prove plugin honesty. Independent surfaces declare that their displayed content does not depend on Space, Tab, Pane or cwd.
+
+Preserve per-target input order and release leases through focus, popup, resize, endpoint switch and disconnect. Batch only adjacent safe events for one target, with event-count, byte-size and expansion limits; do not merge large pastes or change existing prefix bindings. Existing popup and central graphics behavior must remain intact. A visible host has a separate bounded, fairly scheduled frame slot; hidden or unchanged sources do not trigger presentation. Retire processes outside the headless event loop, keeping installation and capacity leases until cleanup finishes.
+
+### 4. Validation and error matrix
+
+| Condition | Required behavior |
+| --- | --- |
+| Missing or unknown `context_mode` on a terminal surface | Reject that manifest; old plugins with no surfaces remain valid. |
+| Old endpoint, remote workspace or missing capability | Disable only the host action and preserve the connection and terminal. |
+| Stale boot, instance, connection, context, geometry or ACK | Reject the affected action/data without disturbing another client. |
+| ACK or resize not yet complete | Show a waiting or local failure state; keep input and close available, never relabel old content. |
+| Dimensions below 4×2, above 4096 in either direction, or above 120,000 cells | Reject locally; do not resize an unrelated terminal. |
+| More than 16 active or closing hosts, or a frame exceeds the transport bound | Report a local capacity/display error; preserve other clients and central frames. |
+| Owner disconnects | Detach its instance and start asynchronous cleanup; release/focus-out delivery is best-effort during termination. |
+
+### 5. Good / base / bad cases
+
+- Good: a context-sensitive demo draws Tab B, acknowledges B's revision, and only then is B's frame shown.
+- Base: a context-independent terminal remains usable without sending acknowledgements.
+- Bad: treat publishing B's context file as proof that a plugin has consumed it, or route its clipboard/bell to the globally foreground client.
+
+### 6. Tests required
+
+Cover real PTY ACK fragmentation, stale revisions and resize completion; two clients with different Space/Tab, swap/zoom and delayed cwd results; startup/exit/disable/disconnect and bounded cleanup; direct observe/control and geometry restoration; input ordering, batching limits, popup priority and Kitty scene preservation. Keep generation-1 fixtures and method-shape tests unchanged. When widening render/PTY paths, compare fixed-geometry 1/15-Pane baselines, including an active host, and state unsupported platform/filesystem scenarios separately.
+
+### 7. Wrong vs correct
+
+```text
+wrong:   new context published -> immediately display old PTY screen as new
+correct: invalidate old frame -> PTY resize completes -> context published
+         -> plugin redraws and confirms -> current frame may display
+```
+
+## Independent plugin terminal hosts
+
+A host instance belongs to one connected client and remains distinct from the workspace Pane graph. Preserve the generation-1 endpoint codecs, reject stale boot/connection/instance data, and route input, focus, bell and clipboard effects only to that owner. Each server permits at most 16 active or closing host instances. A capacity failure is local to the attempted open; detach the instance from routing immediately on close, then reap its process off the server loop while retaining the installation lease and capacity slot until reaping completes.
+
+Surface declarations must explicitly choose context-independent output or the acknowledged context protocol. For acknowledged output, do not present a context revision until the plugin's ordered PTY marker confirms it. Publish changed geometry only after the PTY resize completes; superseded completions, stale cwd probes and old confirmations must not update a newer revision. Direct terminal control suspends the owner's host presentation until control is released and the host geometry and context are restored. Layout transactions must invalidate changed first-Pane context before the next central frame; process cwd lookup stays rate-limited and off the rendering loop. An absent confirmation must leave an explicit waiting/error state with usable input and close controls.

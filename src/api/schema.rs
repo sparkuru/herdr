@@ -12,6 +12,7 @@ pub mod response;
 pub mod server;
 pub mod session;
 pub mod tabs;
+pub mod terminal_instances;
 pub mod workspaces;
 pub mod worktrees;
 
@@ -26,6 +27,7 @@ pub use response::*;
 pub use server::*;
 pub use session::*;
 pub use tabs::*;
+pub use terminal_instances::*;
 pub use workspaces::*;
 pub use worktrees::*;
 
@@ -145,6 +147,9 @@ operations::define_operations! {
     PluginPaneOpen(PluginPaneOpenParams) => "plugin.pane.open", true, false;
     PluginPaneFocus(PluginPaneFocusParams) => "plugin.pane.focus", true, false;
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
+    TerminalInstanceList(EmptyParams) => "terminal.instance.list", false, false;
+    TerminalInstanceOpen(TerminalInstanceOpenParams) => "terminal.instance.open", true, false;
+    TerminalInstanceClose(TerminalInstanceCloseParams) => "terminal.instance.close", true, false;
 }
 
 #[cfg(test)]

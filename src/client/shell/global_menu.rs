@@ -4,6 +4,7 @@ use super::*;
 pub(super) enum ClientGlobalMenuAction {
     Binding(crate::input::KeybindAction),
     WhatsNew,
+    ToggleDock,
 }
 
 pub(super) fn global_menu_attention(snapshot: &ClientShellSnapshot) -> bool {
@@ -53,6 +54,25 @@ pub(super) fn global_menu_items(
     items
 }
 
+pub(super) fn global_menu_items_with_dock(
+    snapshot: &ClientShellSnapshot,
+    available: bool,
+    visible: bool,
+) -> Vec<(&'static str, ClientGlobalMenuAction)> {
+    let mut items = global_menu_items(snapshot);
+    if available {
+        items.push((
+            if visible {
+                "hide plugin panel"
+            } else {
+                "show plugin panel"
+            },
+            ClientGlobalMenuAction::ToggleDock,
+        ));
+    }
+    items
+}
+
 impl ClientShellState {
     pub(super) fn toggle_global_menu(&mut self) {
         if matches!(self.overlay, Some(ClientShellOverlay::GlobalMenu(_))) {
@@ -68,7 +88,9 @@ impl ClientShellState {
         let item_count = self
             .snapshot
             .as_deref()
-            .map(global_menu_items)
+            .map(|snapshot| {
+                global_menu_items_with_dock(snapshot, self.dock_available, self.dock_visible)
+            })
             .map_or(0, |items| items.len());
         let Some(ClientShellOverlay::GlobalMenu(menu)) = self.overlay.as_mut() else {
             return;
@@ -83,7 +105,7 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         let Some(action) = self.snapshot.as_deref().and_then(|snapshot| {
-            global_menu_items(snapshot)
+            global_menu_items_with_dock(snapshot, self.dock_available, self.dock_visible)
                 .get(index)
                 .map(|(_, action)| *action)
         }) else {
@@ -104,6 +126,9 @@ impl ClientShellState {
                 self.record_binding(crate::input::KeybindMatch::Action(binding), outcome)
             }
             ClientGlobalMenuAction::WhatsNew => self.open_release_notes(),
+            ClientGlobalMenuAction::ToggleDock => {
+                self.set_dock_visible(!self.dock_visible, outcome);
+            }
         }
         outcome.repaint = true;
     }

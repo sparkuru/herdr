@@ -167,6 +167,7 @@ impl ClientWriter {
         }
         frames.extend(state.ordered.drain(..));
         frames.extend(state.render.take());
+        frames.extend(state.terminal_host_render.take());
         state.retained_bytes = 0;
         frames
     }
@@ -294,6 +295,23 @@ impl ClientRenderWriter {
     pub(crate) fn send_ordered(&self, data: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
         self.queue.send_ordered(data)
     }
+
+    /// A second bounded replacement slot, independent from the main surface.
+    pub(crate) fn try_send_terminal_host(
+        &self,
+        data: Vec<u8>,
+    ) -> Result<(), TrySendError<Vec<u8>>> {
+        #[cfg(test)]
+        if let Some(sender) = &self.test_render {
+            return sender.try_send(data);
+        }
+        self.queue.try_send_terminal_host_render(data)
+    }
+
+    /// Remove only a host frame that the writer has not started sending.
+    pub(crate) fn discard_pending_terminal_host(&self) {
+        self.queue.lock_state().terminal_host_render = None;
+    }
 }
 
 #[derive(Debug)]
@@ -311,7 +329,10 @@ struct ClientWriterQueueState {
     pending_state: Option<Vec<u8>>,
     controls_before_state: usize,
     ordered: VecDeque<Vec<u8>>,
+    ordered_batch_in_progress: bool,
     render: Option<Vec<u8>>,
+    terminal_host_render: Option<Vec<u8>>,
+    last_render_was_terminal_host: bool,
     retained_bytes: usize,
     senders: usize,
     writer_alive: bool,
@@ -441,10 +462,25 @@ impl ClientWriterQueue {
         Ok(())
     }
 
+    fn try_send_terminal_host_render(&self, data: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
+        let mut state = self.lock_state();
+        if !state.writer_alive {
+            return Err(TrySendError::Disconnected(data));
+        }
+        if state.terminal_host_render.is_some() {
+            return Err(TrySendError::Full(data));
+        }
+        state.terminal_host_render = Some(data);
+        self.ready.notify_one();
+        Ok(())
+    }
+
     fn discard_pending_render(&self) {
         let mut state = self.lock_state();
         state.render = None;
+        state.terminal_host_render = None;
         state.ordered.clear();
+        state.ordered_batch_in_progress = false;
         self.ready.notify_all();
     }
 
@@ -473,11 +509,28 @@ impl ClientWriterQueue {
             if let Some(item) = state.take_control() {
                 return Some(item);
             }
+            // Do not interrupt an ordered batch, but give a waiting host frame
+            // a turn at its boundary even if another batch arrived meanwhile.
+            if !state.ordered_batch_in_progress && !state.last_render_was_terminal_host {
+                if let Some(data) = state.terminal_host_render.take() {
+                    state.last_render_was_terminal_host = true;
+                    return Some(ClientWriteItem::Render(data));
+                }
+            }
             if let Some(data) = state.ordered.pop_front() {
+                state.ordered_batch_in_progress = !state.ordered.is_empty();
+                state.last_render_was_terminal_host = false;
                 self.ready.notify_one();
                 return Some(ClientWriteItem::Render(data));
             }
+            if !state.last_render_was_terminal_host || state.render.is_none() {
+                if let Some(data) = state.terminal_host_render.take() {
+                    state.last_render_was_terminal_host = true;
+                    return Some(ClientWriteItem::Render(data));
+                }
+            }
             if let Some(data) = state.render.take() {
+                state.last_render_was_terminal_host = false;
                 return Some(ClientWriteItem::Render(data));
             }
             if state.senders == 0 {
@@ -516,7 +569,9 @@ impl ClientWriterQueue {
         state.pending_state = None;
         state.controls_before_state = 0;
         state.render = None;
+        state.terminal_host_render = None;
         state.ordered.clear();
+        state.ordered_batch_in_progress = false;
         state.retained_bytes = 0;
         self.ready.notify_all();
     }
@@ -558,8 +613,29 @@ pub(crate) enum ServerEvent {
         surface_scroll: bool,
         writer: ClientWriter,
     },
+    /// Optional terminal-host control from the actual owning connection.
+    ClientTerminalHostRequest {
+        client_id: u64,
+        data: String,
+    },
+    /// Runtime event tagged at its source with the owning connection and instance.
+    TerminalHostRuntimeEvent {
+        client_id: u64,
+        instance_id: String,
+        event: Box<crate::events::AppEvent>,
+    },
+    TerminalHostCwdObserved(crate::server::terminal_host::CwdObservation),
+    TerminalHostResizeCompleted(crate::server::terminal_host::ResizeCompletion),
+    TerminalHostContextFailed {
+        client_id: u64,
+        instance_id: String,
+        message: String,
+    },
     /// A client sent an input message.
-    ClientInput { client_id: u64, data: Vec<u8> },
+    ClientInput {
+        client_id: u64,
+        data: Vec<u8>,
+    },
     /// A client reported the one armed Kitty regular-file response.
     GraphicsTransmissionResult {
         client_id: u64,
@@ -592,7 +668,10 @@ pub(crate) enum ServerEvent {
         takeover: bool,
     },
     /// A client requested read-only observation of one terminal.
-    ClientObserveTerminal { client_id: u64, target: String },
+    ClientObserveTerminal {
+        client_id: u64,
+        target: String,
+    },
     /// A client requested writable control of one terminal.
     ClientControlTerminal {
         client_id: u64,
@@ -654,11 +733,20 @@ pub(crate) enum ServerEvent {
         update: crate::protocol::ClientHostThemeUpdate,
     },
     /// A client-owned shell reported whether its outer terminal has focus.
-    ClientShellFocus { client_id: u64, focused: bool },
+    ClientShellFocus {
+        client_id: u64,
+        focused: bool,
+    },
     /// A client-owned shell updated its local mouse-capture preference.
-    ClientShellMouseCapture { client_id: u64, enabled: bool },
+    ClientShellMouseCapture {
+        client_id: u64,
+        enabled: bool,
+    },
     /// The committed shell asks the server to replay presentation effects before input resumes.
-    ClientShellPresentationSync { client_id: u64, token: String },
+    ClientShellPresentationSync {
+        client_id: u64,
+        token: String,
+    },
     /// A client-owned shell invoked one endpoint operation through this connection.
     ClientShellEndpointRequest {
         client_id: u64,
@@ -682,11 +770,17 @@ pub(crate) enum ServerEvent {
         data: Vec<u8>,
     },
     /// A client detached gracefully.
-    ClientDetach { client_id: u64 },
+    ClientDetach {
+        client_id: u64,
+    },
     /// A client connection was lost.
-    ClientDisconnected { client_id: u64 },
+    ClientDisconnected {
+        client_id: u64,
+    },
     /// A client writer drained its render slot and can accept another render.
-    ClientWriterDrained { client_id: u64 },
+    ClientWriterDrained {
+        client_id: u64,
+    },
     /// Ctrl+C or external shutdown signal received.
     QuitSignal,
 }
@@ -1491,6 +1585,15 @@ fn client_read_loop_with_endpoint_controls(
                     token: data,
                 }
             }
+            ClientMessage::EndpointControl { kind, data }
+                if kind == crate::protocol::terminal_host::REQUEST_KIND =>
+            {
+                if data.len() > crate::server::client_commands::MAX_ENDPOINT_COMMAND_BYTES {
+                    warn!(client_id, "oversized terminal host request ignored");
+                    continue;
+                }
+                ServerEvent::ClientTerminalHostRequest { client_id, data }
+            }
             ClientMessage::EndpointControl { kind, data } => {
                 let Some(response) = crate::server::client_endpoint_control::response(&kind, data)
                 else {
@@ -1722,6 +1825,78 @@ mod tests {
         queue.release(claimed.retained_control_bytes().unwrap());
         assert_eq!(queue.recv(), Some(ClientWriteItem::Control(state(250))));
         drop(control);
+        assert_eq!(queue.recv(), None);
+    }
+
+    #[test]
+    fn terminal_host_and_main_render_slots_are_bounded_and_alternate() {
+        let (writer, queue) = test_queue_writer();
+        writer.render.try_send(b"main-1".to_vec()).unwrap();
+        writer
+            .render
+            .try_send_terminal_host(b"host-1".to_vec())
+            .unwrap();
+        assert!(matches!(
+            writer.render.try_send_terminal_host(b"host-2".to_vec()),
+            Err(TrySendError::Full(_))
+        ));
+        assert_eq!(
+            queue.recv(),
+            Some(ClientWriteItem::Render(b"host-1".to_vec()))
+        );
+        writer
+            .render
+            .try_send_terminal_host(b"host-2".to_vec())
+            .unwrap();
+        assert_eq!(
+            queue.recv(),
+            Some(ClientWriteItem::Render(b"main-1".to_vec()))
+        );
+        writer.render.try_send(b"main-2".to_vec()).unwrap();
+        assert_eq!(
+            queue.recv(),
+            Some(ClientWriteItem::Render(b"host-2".to_vec()))
+        );
+        assert_eq!(
+            queue.recv(),
+            Some(ClientWriteItem::Render(b"main-2".to_vec()))
+        );
+        drop(writer);
+        assert_eq!(queue.recv(), None);
+    }
+
+    #[test]
+    fn terminal_host_waits_for_ordered_batch_but_not_the_next_batch() {
+        let (writer, queue) = test_queue_writer();
+        writer.render.try_send(b"main-1".to_vec()).unwrap();
+        writer.render.send_ordered(b"graphics-1".to_vec()).unwrap();
+        assert_eq!(
+            queue.recv(),
+            Some(ClientWriteItem::Render(b"main-1".to_vec()))
+        );
+        writer
+            .render
+            .try_send_terminal_host(b"host".to_vec())
+            .unwrap();
+        assert_eq!(
+            queue.recv(),
+            Some(ClientWriteItem::Render(b"graphics-1".to_vec()))
+        );
+        writer.render.try_send(b"main-2".to_vec()).unwrap();
+        writer.render.send_ordered(b"graphics-2".to_vec()).unwrap();
+        assert_eq!(
+            queue.recv(),
+            Some(ClientWriteItem::Render(b"host".to_vec()))
+        );
+        assert_eq!(
+            queue.recv(),
+            Some(ClientWriteItem::Render(b"main-2".to_vec()))
+        );
+        assert_eq!(
+            queue.recv(),
+            Some(ClientWriteItem::Render(b"graphics-2".to_vec()))
+        );
+        drop(writer);
         assert_eq!(queue.recv(), None);
     }
 

@@ -199,6 +199,7 @@ impl TerminalRuntime {
         argv: &[String],
         launch_env: &crate::pane::PaneLaunchEnv,
         agent_detection: crate::pane::AgentDetection,
+        host_context_ack: Option<Arc<crate::pane::HostContextAck>>,
         scrollback_limit_bytes: usize,
         host_terminal_theme: crate::terminal_theme::TerminalTheme,
         host_terminal_appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -214,6 +215,7 @@ impl TerminalRuntime {
             argv,
             launch_env,
             agent_detection,
+            host_context_ack,
             scrollback_limit_bytes,
             host_terminal_theme,
             host_terminal_appearance,
@@ -279,6 +281,17 @@ impl TerminalRuntime {
 
     pub fn resize(&self, rows: u16, cols: u16, cell_width_px: u32, cell_height_px: u32) {
         self.0.resize(rows, cols, cell_width_px, cell_height_px);
+    }
+
+    pub(crate) fn resize_with_completion(
+        &self,
+        rows: u16,
+        cols: u16,
+        cell_width_px: u32,
+        cell_height_px: u32,
+    ) -> tokio::sync::oneshot::Receiver<std::io::Result<()>> {
+        self.0
+            .resize_with_completion(rows, cols, cell_width_px, cell_height_px)
     }
 
     #[cfg(unix)]
@@ -602,6 +615,10 @@ impl TerminalRuntime {
         self.0.cwd()
     }
 
+    pub(crate) fn reported_cwd(&self) -> Option<std::path::PathBuf> {
+        self.0.reported_cwd()
+    }
+
     pub fn cwd_for_persistence(&self) -> Option<std::path::PathBuf> {
         self.0.cwd_for_persistence()
     }
@@ -679,6 +696,10 @@ impl TerminalRuntime {
         Self(crate::pane::PaneRuntime::test_with_screen_bytes(
             cols, rows, bytes,
         ))
+    }
+
+    pub(crate) fn test_set_child_pid(&self, pid: u32) {
+        self.0.test_set_child_pid(pid);
     }
 
     pub(crate) fn test_process_pty_bytes(&self, bytes: &[u8]) -> Vec<Bytes> {

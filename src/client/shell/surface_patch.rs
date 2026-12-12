@@ -186,15 +186,20 @@ impl ClientShellState {
                     cells: row.cells.clone(),
                 })
                 .collect(),
-            cursor: patch
-                .cursor
-                .clone()
-                .map(|cursor| crate::protocol::CursorState {
-                    x: area.x.saturating_add(cursor.x),
-                    y: area.y.saturating_add(cursor.y),
-                    visible: cursor.visible,
-                    shape: cursor.shape,
-                }),
+            cursor: if self.dock_is_focused() {
+                let (cols, rows) = self.last_composed_size.unwrap_or_default();
+                self.dock_cursor(self.layout(cols, rows).dock_surface)
+            } else {
+                patch
+                    .cursor
+                    .clone()
+                    .map(|cursor| crate::protocol::CursorState {
+                        x: area.x.saturating_add(cursor.x),
+                        y: area.y.saturating_add(cursor.y),
+                        visible: cursor.visible,
+                        shape: cursor.shape,
+                    })
+            },
         });
         if let Some(area) = fast_path_area {
             let applied = self

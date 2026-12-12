@@ -20,6 +20,39 @@ impl ClientShellState {
                 self.persist_chrome_preferences(outcome);
             }
             crate::input::KeybindMatch::Action(action) => {
+                if matches!(
+                    action,
+                    crate::input::KeybindAction::CyclePaneNext
+                        | crate::input::KeybindAction::CyclePanePrevious
+                ) && self.dock_available
+                    && self.dock_visible
+                    && self.dock_instance_id.is_some()
+                    && self
+                        .dock_layout_size
+                        .is_some_and(|(cols, rows)| self.dock_surface_size(cols, rows).is_some())
+                {
+                    if self.dock_is_focused() {
+                        self.set_dock_focused(false, outcome);
+                        return;
+                    }
+                    let at_boundary = self.snapshot.as_deref().is_some_and(|snapshot| {
+                        let mut panes = snapshot.panes.iter().filter(|pane| {
+                            Some(pane.tab_id.as_str()) == snapshot.focused_tab_id.as_deref()
+                        });
+                        let pane = if action == crate::input::KeybindAction::CyclePanePrevious {
+                            panes.next()
+                        } else {
+                            panes.next_back()
+                        };
+                        pane.is_some_and(|pane| {
+                            Some(pane.pane_id.as_str()) == snapshot.focused_pane_id.as_deref()
+                        })
+                    });
+                    if at_boundary {
+                        self.set_dock_focused(true, outcome);
+                        return;
+                    }
+                }
                 if self.workspace_preview_action_blocked()
                     && matches!(
                         action,

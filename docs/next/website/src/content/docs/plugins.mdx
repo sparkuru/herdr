@@ -32,6 +32,63 @@ Runtime action registration and native non-terminal plugin UI are not part of
 plugin v1. Actions, event hooks, panes, and link handlers are all declared in
 the manifest.
 
+## Docked terminal surfaces
+
+An installed local plugin can declare an independent terminal surface:
+
+```toml
+[[terminal_surfaces]]
+id = "panel"
+title = "Plugin panel"
+context_mode = "independent"
+command = ["./panel"]
+```
+
+Open **Show plugin panel** in the global menu. The default shortcut is the
+prefix followed by `u`, unless a custom binding already uses it. Use prefix then
+`Tab` to move focus between the panel and the terminal, and drag the divider to
+resize the panel. The first enabled, supported surface sorted by plugin and
+entrypoint ID opens. The panel is available for local workspaces on compatible
+endpoints; older or remote endpoints keep their existing terminal behavior.
+Each server allows up to 16 active or closing plugin terminals. When all slots
+are occupied, opening another panel reports a local capacity error; existing
+clients continue working. Direct terminal control temporarily pauses the owning
+panel until the controller releases it and its geometry is restored.
+
+The command receives `HERDR_PLUGIN_CONTEXT_PATH`, a private UTF-8 JSON file
+containing `version`, `revision`, `endpoint`, `workspace_id`, `tab_id`,
+`first_pane_id`, `cwd`, `visible`, `cols`, and `rows`. The file is replaced
+atomically when the context changes; read the newest revision and suspend
+unnecessary work while hidden. Keyboard input remains on the plugin's PTY.
+The file and process are removed when the instance or owning client closes.
+
+Each terminal surface must declare its `context_mode`. Use `"independent"`
+only when its displayed content does not depend on the Space, Tab, Pane, or
+working directory. An independent surface may still use visibility and size.
+Use `"acknowledged"` when the display depends on that context. After fully
+drawing each visible revision, flush the drawing, write this OSC sequence to
+the same PTY, and flush again:
+
+```text
+\x1b]5150;herdr-context-ack-v1;<revision>\x07
+```
+
+Replace `<revision>` with the displayed nonzero `u64` in canonical decimal
+notation: 1–20 digits without leading zeroes. The OSC string terminator
+(`\x1b\\`) is also accepted in place of BEL (`\x07`). A previous revision
+cannot confirm a newer one. Do not send an acknowledgement for a revision
+before reading that revision and finishing its drawing; never pre-send future
+revisions. Until the
+current revision is confirmed, the host shows a waiting state while retaining
+keyboard input and close controls. An unknown or omitted `context_mode` is
+rejected when the plugin manifest is loaded.
+
+When a plugin enables CSI 1004, focus reports follow the panel, host window,
+and modal popups. On disconnect, the instance is detached immediately and its
+process begins shutting down; releases and focus-out are best-effort.
+The first version displays terminal text; plugin Kitty graphics are unsupported.
+The repository example is `examples/plugins/terminal-surface`.
+
 ## Trust and security
 
 A plugin is ordinary code that runs on your machine. Its build and runtime

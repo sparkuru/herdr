@@ -1,0 +1,475 @@
+use super::*;
+use crossterm::event::{KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
+
+impl ClientShellState {
+    /// Capabilities belong to the active endpoint, while the visibility preference
+    /// belongs to this client. Missing capabilities never reserve screen space.
+    pub(crate) fn set_dock_available(&mut self, available: bool, outcome: &mut ClientShellInput) {
+        if self.dock_available == available {
+            return;
+        }
+        if !available {
+            self.set_dock_instance(None, outcome);
+        }
+        self.dock_available = available;
+        if self.dock_visible {
+            self.invalidate_dock_context();
+            self.dock_transition_pending = true;
+            self.invalidate_pane_surface();
+            outcome.resize = true;
+        }
+        outcome.repaint = true;
+    }
+
+    /// Instance identity is set by the negotiated lifecycle, never by a frame.
+    /// This prevents a late frame from replacing the current terminal.
+    pub(crate) fn set_dock_instance(
+        &mut self,
+        instance_id: Option<String>,
+        outcome: &mut ClientShellInput,
+    ) {
+        let instance_id = if self.dock_available {
+            instance_id
+        } else {
+            None
+        };
+        if self.dock_instance_id == instance_id {
+            return;
+        }
+        if let Some(previous) = self.dock_instance_id.take() {
+            self.release_dock_input(&previous, outcome);
+        }
+        self.dock_instance_id = instance_id;
+        self.dock_frame = None;
+        self.dock_notice = None;
+        self.dock_context = None;
+        self.dock_last_context_revision = None;
+        self.dock_min_context_revision = 0;
+        self.dock_frame_revision = 0;
+        self.dock_focused = self.dock_instance_id.is_some() && self.dock_focus_when_ready;
+        self.dock_focus_when_ready = false;
+        outcome.repaint = true;
+    }
+
+    /// Apply real outer dimensions before processing subsequent input or frames.
+    pub(crate) fn set_dock_layout_size(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        outcome: &mut ClientShellInput,
+    ) {
+        let previous = self
+            .dock_layout_size
+            .map(|(old_cols, old_rows)| self.layout(old_cols, old_rows).dock_surface);
+        self.dock_layout_size = Some((cols, rows));
+        let next = self.layout(cols, rows).dock_surface;
+        if let Some(previous) = previous.filter(|rect| *rect != next) {
+            if (previous.width, previous.height) != (next.width, next.height) {
+                self.invalidate_dock_context();
+            }
+            self.dock_transition_pending = true;
+            if next.is_empty() {
+                self.set_dock_focused(false, outcome);
+            } else if let Some(instance_id) = self.dock_instance_id.clone() {
+                self.release_dock_input(&instance_id, outcome);
+            }
+            outcome.repaint = true;
+        }
+    }
+
+    pub(crate) fn invalidate_dock_context(&mut self) {
+        if let Some(revision) = self.dock_last_context_revision {
+            self.dock_min_context_revision = revision.saturating_add(1);
+        }
+        self.dock_context = None;
+        self.dock_frame = None;
+    }
+
+    /// Context is the server's full, ordered replacement for this instance.
+    /// Reject stale, hidden, wrong-size, or wrong-workspace notifications.
+    pub(crate) fn set_dock_context(
+        &mut self,
+        instance_id: &str,
+        context: &crate::protocol::terminal_host::Context,
+    ) -> bool {
+        let expected = self
+            .dock_layout_size
+            .and_then(|(cols, rows)| self.dock_surface_size(cols, rows));
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        if !self.dock_available
+            || self.dock_instance_id.as_deref() != Some(instance_id)
+            || !context.visible
+            || context.version != 1
+            || context.endpoint != "local"
+            || context.workspace_id != snapshot.focused_workspace_id
+            || context.tab_id != snapshot.focused_tab_id
+            || expected
+                != Some(ClientSurfaceSize {
+                    cols: context.cols,
+                    rows: context.rows,
+                })
+            || context.revision < self.dock_min_context_revision
+            || self
+                .dock_last_context_revision
+                .is_some_and(|last| context.revision < last)
+            || self
+                .dock_context
+                .as_ref()
+                .is_some_and(|current| current.revision == context.revision && current != context)
+        {
+            return false;
+        }
+        if self.dock_context.as_ref() != Some(context) {
+            self.dock_frame = None;
+        }
+        self.dock_last_context_revision = Some(context.revision);
+        self.dock_context = Some(context.clone());
+        true
+    }
+
+    pub(crate) fn set_dock_frame(&mut self, frame: crate::protocol::terminal_host::Frame) -> bool {
+        let expected = self
+            .dock_layout_size
+            .and_then(|(cols, rows)| self.dock_surface_size(cols, rows));
+        if !self.dock_available
+            || !self.dock_visible
+            || self.dock_instance_id.as_deref() != Some(frame.instance_id.as_str())
+            || !crate::protocol::terminal_host::valid_frame(&frame)
+            || expected
+                != Some(ClientSurfaceSize {
+                    cols: frame.frame.width,
+                    rows: frame.frame.height,
+                })
+            || self.dock_context.as_ref().map(|context| context.revision)
+                != Some(frame.context_revision)
+            || frame.revision <= self.dock_frame_revision
+        {
+            return false;
+        }
+        self.dock_frame_revision = frame.revision;
+        self.dock_frame = Some(frame);
+        self.dock_notice = None;
+        true
+    }
+
+    pub(crate) fn set_dock_notice(&mut self, notice: Option<String>) -> bool {
+        if self.dock_notice == notice {
+            return false;
+        }
+        self.dock_notice = notice;
+        true
+    }
+
+    /// Keep the context and revision so a later valid replacement can recover.
+    pub(crate) fn clear_dock_frame(&mut self) -> bool {
+        self.dock_frame.take().is_some()
+    }
+
+    pub(crate) fn dock_is_focused(&self) -> bool {
+        self.dock_focused
+            && self.dock_available
+            && self.dock_visible
+            && self.dock_instance_id.is_some()
+            && self
+                .dock_layout_size
+                .is_some_and(|(cols, rows)| self.dock_surface_size(cols, rows).is_some())
+    }
+
+    pub(super) fn dock_cursor(&self, area: Rect) -> Option<crate::protocol::CursorState> {
+        let frame = &self.dock_frame.as_ref()?.frame;
+        let cursor = frame.cursor.as_ref()?;
+        (cursor.x < frame.width.min(area.width) && cursor.y < frame.height.min(area.height)).then(
+            || crate::protocol::CursorState {
+                x: area.x + cursor.x,
+                y: area.y + cursor.y,
+                visible: cursor.visible,
+                shape: cursor.shape,
+            },
+        )
+    }
+
+    pub(super) fn dock_shortcut_available(&self) -> bool {
+        let key = crate::input::TerminalKey::new(
+            KeyCode::Char('u'),
+            crossterm::event::KeyModifiers::empty(),
+        );
+        self.dock_available
+            && self.dock_layout_size.is_some_and(|(cols, rows)| {
+                !self
+                    .config
+                    .layout(
+                        cols,
+                        rows,
+                        self.sidebar_collapsed,
+                        self.focused_tab_count(),
+                        self.sidebar_width,
+                        Some(self.dock_width),
+                    )
+                    .dock_surface
+                    .is_empty()
+            })
+            && !self.config.keybinds.matches_prefix(&key)
+            && crate::input::resolve_prefix_binding(&self.config.keybinds.keybinds, &key).is_none()
+    }
+
+    pub(super) fn dock_input_target(&self) -> Option<ClientInputTarget> {
+        if self.dock_is_focused() {
+            self.dock_instance_id.clone().map(ClientInputTarget::Dock)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn set_dock_visible(&mut self, visible: bool, outcome: &mut ClientShellInput) {
+        if !self.dock_available || self.dock_visible == visible {
+            return;
+        }
+        if !visible {
+            if let Some(instance_id) = self.dock_instance_id.clone() {
+                self.release_dock_input(&instance_id, outcome);
+            }
+            self.dock_focused = false;
+        }
+        self.invalidate_dock_context();
+        self.dock_focus_when_ready = visible && self.dock_instance_id.is_none();
+        if visible && self.dock_instance_id.is_some() {
+            self.dock_focused = true;
+        }
+        self.dock_visible = visible;
+        self.dock_transition_pending = true;
+        self.invalidate_pane_surface();
+        outcome.repaint = true;
+        outcome.resize = true;
+        self.persist_chrome_preferences(outcome);
+    }
+
+    pub(super) fn set_dock_focused(&mut self, focused: bool, outcome: &mut ClientShellInput) {
+        let focused =
+            focused && self.dock_available && self.dock_visible && self.dock_instance_id.is_some();
+        if self.dock_focused == focused {
+            return;
+        }
+        if !focused {
+            if let Some(instance_id) = self.dock_instance_id.clone() {
+                self.release_dock_input(&instance_id, outcome);
+            }
+        }
+        self.dock_focused = focused;
+        outcome.repaint = true;
+    }
+
+    pub(super) fn release_dock_input(&mut self, instance_id: &str, outcome: &mut ClientShellInput) {
+        let target = ClientInputTarget::Dock(instance_id.to_owned());
+        for lease in self.input_leases.remove_target(&target) {
+            let plain_text_press = lease.key.generated_text.is_some()
+                && lease
+                    .key
+                    .vt_bytes()
+                    .is_some_and(|bytes| bytes.first().is_some_and(|byte| *byte != 0x1b));
+            if !plain_text_press {
+                if let Some(event) = ClientPaneInputEvent::from_terminal_key(
+                    lease.key.with_kind(KeyEventKind::Release),
+                ) {
+                    super::push_target_event(lease.target, event, outcome);
+                }
+            }
+        }
+        if self
+            .dock_mouse_gesture
+            .as_ref()
+            .is_some_and(|gesture| gesture.instance_id == instance_id)
+        {
+            if let Some(gesture) = self.dock_mouse_gesture.take() {
+                let mut event = gesture.last_event;
+                event.kind = MouseEventKind::Up(gesture.button);
+                self.push_dock_mouse_event(
+                    &gesture.instance_id,
+                    event,
+                    gesture.last_position,
+                    gesture.geometry,
+                    outcome,
+                );
+            }
+        }
+    }
+
+    fn dock_mouse_position(
+        &self,
+        rect: Rect,
+        mouse: MouseEvent,
+        geometry: Option<crate::protocol::ClientMouseGeometry>,
+    ) -> (
+        ClientMousePosition,
+        Option<crate::protocol::ClientMouseGeometry>,
+    ) {
+        let cell = ClientMousePosition::Cell {
+            column: mouse
+                .column
+                .saturating_sub(rect.x)
+                .min(rect.width.saturating_sub(1)),
+            row: mouse
+                .row
+                .saturating_sub(rect.y)
+                .min(rect.height.saturating_sub(1)),
+        };
+        let pixels = geometry.and_then(|geometry| {
+            self.host_mouse_pixels
+                .and_then(|pixels| {
+                    pixels.pane_position(rect, geometry.width_px, geometry.height_px)
+                })
+                .and_then(|position| match position {
+                    crate::input::mouse::Position::Pixels { x, y } => {
+                        Some(ClientMousePosition::Pixels {
+                            x,
+                            y,
+                            column: mouse.column.saturating_sub(rect.x),
+                            row: mouse.row.saturating_sub(rect.y),
+                        })
+                    }
+                    crate::input::mouse::Position::Cell { .. } => None,
+                })
+        });
+        match pixels {
+            Some(position) => (position, geometry),
+            None => (cell, None),
+        }
+    }
+
+    fn push_dock_mouse_event(
+        &self,
+        instance_id: &str,
+        mouse: MouseEvent,
+        position: ClientMousePosition,
+        geometry: Option<crate::protocol::ClientMouseGeometry>,
+        outcome: &mut ClientShellInput,
+    ) {
+        let Some(kind) = crate::protocol::ClientMouseKind::from_crossterm(mouse.kind) else {
+            return;
+        };
+        super::push_target_event(
+            ClientInputTarget::Dock(instance_id.to_owned()),
+            ClientPaneInputEvent::Mouse {
+                kind,
+                position,
+                geometry,
+                modifiers: mouse.modifiers.bits(),
+                lines: self.config.mouse_scroll_lines.min(u16::MAX as usize) as u16,
+            },
+            outcome,
+        );
+    }
+
+    /// Continue a press at its original target even if focus or popup state changed.
+    pub(super) fn handle_dock_mouse_gesture(
+        &mut self,
+        mouse: MouseEvent,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        let Some(gesture) = self.dock_mouse_gesture.as_ref() else {
+            return false;
+        };
+        let matches_button = matches!(
+            mouse.kind,
+            MouseEventKind::Drag(button) | MouseEventKind::Up(button) if button == gesture.button
+        );
+        if matches_button {
+            let id = gesture.instance_id.clone();
+            let rect = gesture.rect;
+            let geometry = gesture.pixel_geometry;
+            let (position, geometry) = self.dock_mouse_position(rect, mouse, geometry);
+            if let Some(gesture) = self.dock_mouse_gesture.as_mut() {
+                gesture.last_event = mouse;
+                gesture.last_position = position;
+                gesture.geometry = geometry;
+            }
+            self.push_dock_mouse_event(&id, mouse, position, geometry, outcome);
+            if matches!(mouse.kind, MouseEventKind::Up(_)) {
+                self.dock_mouse_gesture = None;
+            }
+            return true;
+        }
+        matches!(
+            mouse.kind,
+            MouseEventKind::Down(_) | MouseEventKind::Drag(_) | MouseEventKind::Up(_)
+        )
+    }
+
+    pub(super) fn handle_dock_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        let point = (mouse.column, mouse.row);
+        if !self.config.mouse_capture || !self.dock_available || !self.dock_visible {
+            return false;
+        }
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && super::contains(self.hits.dock_divider, point)
+        {
+            self.chrome_drag = Some(ClientChromeDrag::DockWidth);
+            return true;
+        }
+        if !super::contains(self.hits.dock_surface, point) {
+            if matches!(mouse.kind, MouseEventKind::Down(_))
+                && self.last_composed_size.is_some_and(|(cols, rows)| {
+                    super::contains(self.layout(cols, rows).pane_surface, point)
+                })
+            {
+                self.set_dock_focused(false, outcome);
+            }
+            return false;
+        }
+        let Some(instance_id) = self.dock_instance_id.clone() else {
+            return true;
+        };
+        let rect = self.hits.dock_surface;
+        // Focus is a client-side decision even while a fresh frame is pending.
+        // The plugin may need keyboard input before it can produce that frame.
+        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+            self.set_dock_focused(true, outcome);
+        }
+        let Some(frame) = self.dock_frame.as_ref() else {
+            return true;
+        };
+        let mouse_reporting = frame.mouse_reporting;
+        let pixel_geometry = (frame.sgr_pixel_mouse
+            && frame.pixel_width > 0
+            && frame.pixel_height > 0)
+            .then_some(crate::protocol::ClientMouseGeometry {
+                cols: rect.width,
+                rows: rect.height,
+                width_px: frame.pixel_width,
+                height_px: frame.pixel_height,
+            });
+        let (position, geometry) = self.dock_mouse_position(rect, mouse, pixel_geometry);
+        match mouse.kind {
+            MouseEventKind::Down(button) => {
+                if mouse_reporting {
+                    self.push_dock_mouse_event(&instance_id, mouse, position, geometry, outcome);
+                    self.dock_mouse_gesture = Some(ClientDockMouseGesture {
+                        instance_id,
+                        rect,
+                        button,
+                        last_event: mouse,
+                        last_position: position,
+                        geometry,
+                        pixel_geometry,
+                    });
+                }
+            }
+            MouseEventKind::Moved if mouse_reporting => {
+                self.push_dock_mouse_event(&instance_id, mouse, position, geometry, outcome);
+            }
+            MouseEventKind::ScrollUp
+            | MouseEventKind::ScrollDown
+            | MouseEventKind::ScrollLeft
+            | MouseEventKind::ScrollRight => {
+                self.push_dock_mouse_event(&instance_id, mouse, position, geometry, outcome);
+            }
+            MouseEventKind::Moved | MouseEventKind::Up(_) | MouseEventKind::Drag(_) => {}
+        }
+        true
+    }
+}
