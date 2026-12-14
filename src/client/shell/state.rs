@@ -74,6 +74,8 @@ pub(crate) struct ClientShellConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ClientShellLayout {
+    pub content: Rect,
+    pub activity: Rect,
     pub sidebar: Rect,
     pub tab_bar: Rect,
     pub mobile_header: Rect,
@@ -104,6 +106,7 @@ pub(super) enum ClientMobileTarget {
 
 #[derive(Default)]
 pub(super) struct ShellHitMap {
+    pub(super) activity: Rect,
     pub(super) machines: Vec<MachineHit>,
     pub(super) workspaces: Vec<WorkspaceHit>,
     pub(super) workspace_body: Rect,
@@ -220,6 +223,7 @@ pub(super) struct ClientTabPress {
 }
 
 pub(super) enum ClientChromeDrag {
+    ActivityWidth,
     SidebarWidth,
     SidebarSection,
     DockWidth,
@@ -909,7 +913,9 @@ pub(crate) struct ClientShellState {
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) popup_terminal_id: Option<String>,
     pub(super) dock_available: bool,
+    pub(super) search_activity: activity::SearchActivity,
     pub(super) dock_visible: bool,
+    pub(super) activity_width: u16,
     pub(super) dock_width: u16,
     pub(super) dock_focused: bool,
     pub(super) dock_focus_when_ready: bool,
@@ -1100,7 +1106,12 @@ impl ClientShellState {
             },
             popup_terminal_id: None,
             dock_available: false,
+            search_activity: activity::SearchActivity::Unavailable,
             dock_visible: preferences.dock_visible.unwrap_or(false),
+            activity_width: preferences
+                .activity_width
+                .unwrap_or(activity::MIN_WIDTH)
+                .clamp(activity::MIN_WIDTH, activity::MAX_WIDTH),
             dock_width: preferences
                 .dock_width
                 .unwrap_or(DEFAULT_DOCK_WIDTH)
@@ -1294,15 +1305,34 @@ impl ClientShellState {
         }
     }
 
+    pub(super) fn compact_width(&self) -> Option<u16> {
+        self.sidebar_collapsed
+            .then_some(if self.dock_available && self.config.mouse_capture {
+                self.activity_width
+            } else {
+                activity::MIN_WIDTH
+            })
+    }
+
     pub(super) fn layout(&self, cols: u16, rows: u16) -> ClientShellLayout {
-        self.config.layout(
-            cols,
-            rows,
-            self.sidebar_collapsed,
+        let mut layout = self.config.layout(
+            (cols, rows),
+            self.compact_width(),
+            self.dock_available.then_some(self.activity_width),
             self.focused_tab_count(),
             self.sidebar_width,
             (self.dock_available && self.dock_visible).then_some(self.dock_width),
-        )
+        );
+        // Swap just the rail for the compact keyboard picker, keeping the
+        // outer frame, plugin and running terminal at the same coordinates.
+        if self.sidebar_collapsed
+            && self.mode == ClientShellMode::Navigate
+            && !layout.activity.is_empty()
+        {
+            layout.sidebar = layout.activity;
+            layout.activity = Rect::default();
+        }
+        layout
     }
 
     pub(crate) fn surface_size(&self, cols: u16, rows: u16) -> ClientSurfaceSize {

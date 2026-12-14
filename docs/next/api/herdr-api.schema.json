@@ -10882,6 +10882,13 @@
                 "string",
                 "null"
               ]
+            },
+            "workspace_key": {
+              "description": "Opaque session-scoped key for plugin state restored with this workspace.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [

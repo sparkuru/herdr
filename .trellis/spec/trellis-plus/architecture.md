@@ -131,3 +131,51 @@ correct: invalidate old frame -> PTY resize completes -> context published
 A host instance belongs to one connected client and remains distinct from the workspace Pane graph. Preserve the generation-1 endpoint codecs, reject stale boot/connection/instance data, and route input, focus, bell and clipboard effects only to that owner. Each server permits at most 16 active or closing host instances. A capacity failure is local to the attempted open; detach the instance from routing immediately on close, then reap its process off the server loop while retaining the installation lease and capacity slot until reaping completes.
 
 Surface declarations must explicitly choose context-independent output or the acknowledged context protocol. For acknowledged output, do not present a context revision until the plugin's ordered PTY marker confirms it. Publish changed geometry only after the PTY resize completes; superseded completions, stale cwd probes and old confirmations must not update a newer revision. Direct terminal control suspends the owner's host presentation until control is released and the host geometry and context are restored. Layout transactions must invalidate changed first-Pane context before the next central frame; process cwd lookup stays rate-limited and off the rendering loop. An absent confirmation must leave an explicit waiting/error state with usable input and close controls.
+
+## Local file panel and restored Space identity
+
+### 1. Scope / trigger
+
+Apply when changing Space creation, restore, failed Pane move recovery, terminal contexts or the local Files plugin. Space IDs can recur in independent sessions.
+
+### 2. Signatures
+
+- `WorkspaceSnapshot.state_nonce: Option<[u64; 2]>` is optional persisted JSON. `WorkspaceStateIdentity::new(id, saved)` derives a key once from the session data directory, Space ID and saved or fresh nonce.
+- `TerminalInstanceContext.workspace_key: Option<String>` is optional JSON. The Files plugin accepts 64 lowercase hex digits and writes `pin-<key>.json` under `HERDR_PLUGIN_STATE_DIR` by atomic replacement.
+- `Browser.selection` returns a plugin-local `Selection(revision, root, path)` or None. Repo-wide changes may refer to a path outside the tree root. Preview transport remains a separate task.
+
+### 3. Contracts
+
+Preserve the nonce on recovery of the same Space, including a failed move that recreates the source. Read the latest host revision before applying input. Use the current client's unzoomed first Pane cwd unless pinned. Keep file and Git work off the host and rendering path. Invalidate pending work on context, root or expansion changes. Acknowledge only after drawing the new visible context.
+
+### 4. Validation and errors
+
+Missing identity disables pins. Missing cwd without a pin shows no directory. An inaccessible pin reports a directory error and allows unpinning. Unavailable Git leaves the tree usable. Hidden panels schedule no scans. Bounded scans expose truncation and never expand symlinks.
+
+### 5. Good, base and bad cases
+
+A restored Space keeps its pin when reordered. A legacy snapshot receives a fresh identity. A different session with the same short ID must never acquire that pin.
+
+### 6. Tests
+
+Run the `workspace_state_key` and `api_pane_move_recovery_restores_removed_source_workspace` tests for identity changes. Use `python3 -B -m unittest discover -s tests/file_plugin` for worktrees, dual XY states, PTY interaction, stale scans and pin isolation.
+
+### 7. Wrong vs correct
+
+Keying a pin by `w1` can mix sessions. Use the host-provided opaque key and ignore the prior scan whenever its generation differs.
+
+### Local desktop activity bar
+
+The client places the dock between the native sidebar and terminal. The width of `ClientShellLayout.activity` comes from the existing sidebar allocation and is persisted as an optional `activity_width` clamped to 4–7 columns. When both panels are collapsed, a capability change may resize the terminal. Keep the render and hit rectangles of vertical HERDR and WORKSPACE labels in sync. Reserve the bottom menu before assigning labels. Use the full-width + for workspace creation only when the activity menu is present. Local terminal host capability and mouse capture are prerequisites. Preserve native compact navigation during keyboard workspace selection, hidden mode and mobile geometry. Render and hit-test buttons against the same rectangle after overlay routing. The first two buttons toggle independent panels. Closing HERDR releases plugin input and returns to the current terminal, including from prefix or copy mode. Retain WORKSPACE visibility and cancel pending plugin autofocus. The file plugin uses the same footer geometry for click targets and highlighted key labels.
+
+When changing sidebar width or collapse state, capture the old dock rectangle before mutation. A changed origin requires a graphics transition and input release. A size change additionally invalidates the acknowledged plugin frame. Drag width is measured from the dock's left edge. Cover these transitions with the `activity_bar_` tests and `dock_resize_hides_stale_kitty_placements_and_restores_main_images`.
+
+### Workspace search surface
+
+Only expose SEARCH when the active local host lists `fork.files/search`. WORKSPACE selects the first eligible non-search surface. Reuse the ordered Close and Open actions. If a switch supersedes an outstanding Open, wait for its instance ID and close it before requesting its successor. Never route early query input to the underlying terminal. Exercise this with `switching_surfaces_retires_the_old_instance_and_superseded_open` and `activity_search_switches_in_place_without_leaking_queries_to_the_console`.
+
+The search process consumes the same acknowledged context and Space pin as files. Keep queries in memory, cancel trailing work on hide or directory changes, and suppress cancelled results. Invoke rg with an argument vector, cap output and elapsed time, and sanitize the text of matches and paths before terminal output. Missing rg affects only the search panel. Run `python3 -B -m unittest discover -s tests/file_plugin` with rg available.
+
+### Desktop frame geometry
+
+When framing a local desktop, use `ClientShellLayout.content` for menu and toast bounds. Keep the frame inset stable when keyboard navigation temporarily replaces the activity rail. Pane and plugin rectangles already include the inset. Subtract it when converting an absolute drag column to a sidebar width. A change in local host availability can resize the pane even when the dock is closed. An oversized retained surface must fall back to clipped composition until the resized surface arrives. Exercise `activity_bar_controls_left_panels_and_returns_focus_to_console` and `dock_retained_pane_patch_keeps_focused_plugin_cursor`.

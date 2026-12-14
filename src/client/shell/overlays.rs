@@ -85,6 +85,7 @@ pub(crate) fn render_client_overlay(
 
 pub(crate) fn render_global_menu(
     buffer: &mut Buffer,
+    screen: Rect,
     launcher: Rect,
     menu: &ClientGlobalMenuOverlay,
     snapshot: &ClientShellSnapshot,
@@ -97,7 +98,6 @@ pub(crate) fn render_global_menu(
         dock_available,
         dock_visible,
     );
-    let screen = buffer.area;
     let width = items
         .iter()
         .map(|(label, action)| {
@@ -116,7 +116,8 @@ pub(crate) fn render_global_menu(
     let x = launcher
         .right()
         .saturating_sub(width)
-        .min(screen.right().saturating_sub(width));
+        .min(screen.right().saturating_sub(width))
+        .max(screen.x);
     let y = launcher.y.saturating_sub(height).max(screen.y);
     let rect = Rect::new(x, y, width, height);
     let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
@@ -170,11 +171,11 @@ pub(crate) fn render_global_menu(
 
 pub(crate) fn render_context_menu(
     buffer: &mut Buffer,
+    screen: Rect,
     menu: &ClientContextMenuOverlay,
     palette: &Palette,
 ) -> Option<OverlayRender> {
     let items = menu.items();
-    let screen = buffer.area;
     let max_item_width = items
         .iter()
         .map(|item| display_width(item.label))
@@ -189,12 +190,12 @@ pub(crate) fn render_context_menu(
         .min(screen.height.max(1));
     let x = menu
         .x
-        .min(screen.x.saturating_add(screen.width.saturating_sub(width)));
-    let y = menu.y.min(
-        screen
-            .y
-            .saturating_add(screen.height.saturating_sub(height)),
-    );
+        .min(screen.right().saturating_sub(width))
+        .max(screen.x);
+    let y = menu
+        .y
+        .min(screen.bottom().saturating_sub(height))
+        .max(screen.y);
     let rect = Rect::new(x, y, width, height);
     let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
     let mut rows = Vec::new();

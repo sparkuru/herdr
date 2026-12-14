@@ -330,11 +330,15 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
         let mut buffer = Buffer::empty(Rect::new(0, 0, 106, 40));
         let snapshot = state.snapshot.as_deref().unwrap();
         let rendered = match &overlay {
-            ClientShellOverlay::ContextMenu(menu) => {
-                render::render_context_menu(&mut buffer, menu, &state.config.palette)
-            }
+            ClientShellOverlay::ContextMenu(menu) => render::render_context_menu(
+                &mut buffer,
+                layout.content,
+                menu,
+                &state.config.palette,
+            ),
             ClientShellOverlay::GlobalMenu(menu) => render::render_global_menu(
                 &mut buffer,
+                layout.content,
                 state.hits.global_launcher,
                 menu,
                 snapshot,
@@ -558,35 +562,35 @@ fn popup_terminal_keeps_own_graphics_and_hides_only_background_overlap() {
 fn dock_resize_hides_stale_kitty_placements_and_restores_main_images() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot()));
+    let mut outcome = ClientShellInput::default();
+    state.set_dock_available(true, &mut outcome);
     let original_layout = state.layout(106, 30);
-    let old_point = (100, original_layout.pane_surface.y);
+    let old_point = (
+        original_layout.pane_surface.x,
+        original_layout.pane_surface.y,
+    );
     let mut original = surface();
     add_main_image(&mut original, original_layout, old_point, 91);
     state.set_pane_surface(original.clone());
     let before = state.compose(106, 30).expect("initial graphics");
     assert!(is_placed(&before.graphics.into_inline_bytes(), old_point));
 
-    let mut outcome = ClientShellInput::default();
-    state.set_dock_available(true, &mut outcome);
     state.set_dock_visible(true, &mut outcome);
     let waiting = state.compose(106, 30).expect("waiting for resized pane");
     assert!(String::from_utf8_lossy(&waiting.graphics.into_inline_bytes()).contains("a=d,d=i"));
 
     let layout = state.layout(106, 30);
     let inside = (layout.pane_surface.x, layout.pane_surface.y);
-    // A terminal placement is relative to the pane origin. Use a dock cell
-    // on the same row so the intentionally oversized placement stays valid.
-    let covered = (layout.dock_surface.x, layout.pane_surface.y);
-    assert!(layout.dock_surface.contains(covered.into()));
+    // The previous terminal origin now belongs to the left dock. The same
+    // pane-relative placement must move with the terminal and leave no copy.
+    assert!(layout.dock_surface.contains(old_point.into()));
     let mut current = surface();
     add_main_image(&mut current, layout, inside, 92);
-    // A stale or oversized placement must not draw over client-owned chrome.
-    add_main_image(&mut current, layout, covered, 93);
     state.set_pane_surface(current);
     let composed = state.compose(106, 30).expect("resized graphics");
     let graphics = composed.graphics.into_inline_bytes();
     assert!(is_placed(&graphics, inside));
-    assert!(!is_placed(&graphics, covered));
+    assert!(!is_placed(&graphics, old_point));
 
     state.set_dock_visible(false, &mut outcome);
     let waiting = state.compose(106, 30).expect("waiting after close");

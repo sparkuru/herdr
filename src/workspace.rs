@@ -172,10 +172,47 @@ pub(crate) fn reserve_workspace_ids(workspaces: &[Workspace]) {
     }
 }
 
+/// The public handle may be reused by another session or a rebuilt workspace.
+/// Persist the nonce, then scope it to the restoring session and handle once,
+/// outside the terminal host's context refresh path.
+pub(crate) struct WorkspaceStateIdentity {
+    pub(crate) nonce: [u64; 2],
+    pub(crate) key: String,
+}
+
+impl WorkspaceStateIdentity {
+    pub(crate) fn new(id: &str, saved: Option<[u64; 2]>) -> Self {
+        Self::in_session(&crate::session::data_dir(), id, saved)
+    }
+
+    fn in_session(session: &std::path::Path, id: &str, saved: Option<[u64; 2]>) -> Self {
+        use sha2::{Digest, Sha256};
+        use std::collections::hash_map::RandomState;
+        use std::hash::BuildHasher;
+
+        let nonce = saved.unwrap_or_else(|| {
+            // A unique state namespace, never an authentication credential.
+            let random = RandomState::new();
+            [random.hash_one(0u8), random.hash_one(1u8)]
+        });
+        let mut hash = Sha256::new();
+        hash.update(session.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(id.as_bytes());
+        hash.update(nonce[0].to_le_bytes());
+        hash.update(nonce[1].to_le_bytes());
+        Self {
+            nonce,
+            key: format!("{:x}", hash.finalize()),
+        }
+    }
+}
+
 /// A named workspace containing tabs.
 pub struct Workspace {
     /// Stable public workspace identity, independent of display order.
     pub id: String,
+    pub(crate) state_identity: WorkspaceStateIdentity,
     /// User-provided override. If set, auto-derived identity stops updating.
     pub custom_name: Option<String>,
     /// Fallback workspace identity source for tests, old snapshots, or missing runtimes.
@@ -250,6 +287,7 @@ impl Workspace {
         let (cached_git_space, cached_auto_label, cached_git_status_key) =
             discover_workspace_git_identity(&identity_cwd);
         Self {
+            state_identity: WorkspaceStateIdentity::new(&id, None),
             id,
             custom_name: label,
             identity_cwd: identity_cwd.clone(),
@@ -402,6 +440,7 @@ impl Workspace {
             discover_workspace_git_identity(&initial_cwd);
         Ok((
             Self {
+                state_identity: WorkspaceStateIdentity::new(&id, None),
                 id,
                 custom_name: None,
                 identity_cwd: initial_cwd.clone(),
@@ -1190,8 +1229,10 @@ impl Workspace {
         };
         let mut public_pane_numbers = HashMap::new();
         public_pane_numbers.insert(tab.root_pane, 1);
+        let id = generate_workspace_id();
         Self {
-            id: generate_workspace_id(),
+            state_identity: WorkspaceStateIdentity::new(&id, None),
+            id,
             custom_name: Some(name.to_string()),
             identity_cwd: identity_cwd.clone(),
             cached_identity_cwd: identity_cwd.clone(),
@@ -1427,6 +1468,21 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_state_key_requires_the_same_session_handle_and_saved_identity() {
+        use std::path::Path;
+
+        let make = WorkspaceStateIdentity::in_session;
+        let session = Path::new("sessions/one");
+        let first = make(session, "w1", None);
+        let saved = Some(first.nonce);
+        assert_eq!(first.key.len(), 64);
+        assert_eq!(first.key, make(session, "w1", saved).key);
+        assert_ne!(first.key, make(session, "w1", None).key);
+        assert_ne!(first.key, make(session, "w2", saved).key);
+        assert_ne!(first.key, make(Path::new("sessions/two"), "w1", saved).key);
+    }
 
     #[test]
     fn generated_workspace_ids_are_short_base32_handles() {

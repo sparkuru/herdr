@@ -1,7 +1,8 @@
 use super::*;
 use ratatui::{
+    style::Color,
     text::Line,
-    widgets::{Paragraph, Widget},
+    widgets::{Block, BorderType, Paragraph, Widget},
 };
 
 fn workspace_selection_background(palette: &Palette) -> ratatui::style::Color {
@@ -257,6 +258,50 @@ pub(crate) fn render_collapsed_sidebar(
     );
 }
 
+pub(in crate::client::shell) fn workspace_footer_rows(area: Rect, activity: bool) -> u16 {
+    // Leave room for a complete workspace row even on short screens.
+    if activity && area.width >= 3 && area.height >= WORKSPACE_HEADER_ROWS + 6 {
+        3
+    } else {
+        1
+    }
+}
+
+pub(in crate::client::shell) fn render_new_workspace_button(
+    buffer: &mut Buffer,
+    workspace_area: Rect,
+    hits: &mut ShellHitMap,
+) {
+    if workspace_area.is_empty() {
+        return;
+    }
+    let height = workspace_footer_rows(workspace_area, true);
+    let button = Rect::new(
+        workspace_area.x,
+        workspace_area.bottom() - height,
+        workspace_area.width,
+        height,
+    );
+    hits.new_workspace = button;
+    // Match the plugin's ANSI cyan outline and red mnemonic.
+    if height == 3 {
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(Color::Indexed(6)))
+            .render(button, buffer);
+    }
+    put_text(
+        buffer,
+        button.x + button.width / 2,
+        button.y + height / 2,
+        1,
+        "+",
+        Style::default()
+            .fg(Color::Indexed(9))
+            .add_modifier(Modifier::BOLD),
+    );
+}
+
 pub(crate) fn render_sidebar(
     buffer: &mut Buffer,
     area: Rect,
@@ -264,6 +309,7 @@ pub(crate) fn render_sidebar(
     config: &ClientShellConfig,
     state: &mut ShellRenderState<'_>,
     hits: &mut ShellHitMap,
+    menu_in_activity: bool,
 ) {
     let palette = &config.palette;
     render_sidebar_background(buffer, area, palette);
@@ -288,13 +334,17 @@ pub(crate) fn render_sidebar(
     );
 
     let entries = workspace_entries(snapshot, state.collapsed_groups);
+    let footer_rows = super::sidebar::workspace_footer_rows(
+        workspace_area,
+        config.mouse_capture && menu_in_activity,
+    );
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
         workspace_area.width,
         workspace_area
             .height
-            .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
+            .saturating_sub(WORKSPACE_HEADER_ROWS + footer_rows),
     );
     hits.workspace_body = body;
     let row_heights = entries
@@ -449,10 +499,10 @@ pub(crate) fn render_sidebar(
         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
     }
 
-    if let Some(row) = state.workspace_drop_indicator_row.filter(|row| {
-        *row >= workspace_area.y.saturating_add(1)
-            && *row < workspace_area.bottom().saturating_sub(1)
-    }) {
+    if let Some(row) = state
+        .workspace_drop_indicator_row
+        .filter(|row| *row >= workspace_area.y.saturating_add(1) && *row < body.bottom())
+    {
         put_text(
             buffer,
             body.x,
@@ -463,8 +513,10 @@ pub(crate) fn render_sidebar(
         );
     }
 
-    let footer_y = workspace_area.bottom().saturating_sub(1);
-    if config.mouse_capture {
+    if config.mouse_capture && menu_in_activity {
+        render_new_workspace_button(buffer, workspace_area, hits);
+    } else if config.mouse_capture {
+        let footer_y = workspace_area.bottom().saturating_sub(1);
         hits.new_workspace = Rect::new(
             workspace_area.x,
             footer_y,
@@ -533,6 +585,9 @@ pub(crate) fn render_sidebar(
         hits,
     );
 
+    if menu_in_activity {
+        return;
+    }
     hits.sidebar_toggle = Rect::new(
         area.right().saturating_sub(2),
         area.bottom().saturating_sub(1),

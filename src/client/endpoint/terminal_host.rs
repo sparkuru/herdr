@@ -14,6 +14,10 @@ struct Lease {
     boot_id: String,
 }
 
+fn is_search_entry(entry: &Entry) -> bool {
+    entry.plugin_id == "fork.files" && entry.entrypoint == "search"
+}
+
 /// Client-local presentation lease. Every server identity is checked against the
 /// currently active connection before it can change the dock.
 pub(super) struct TerminalHostClient {
@@ -22,6 +26,8 @@ pub(super) struct TerminalHostClient {
     next_request: u64,
     list_request: Option<u64>,
     open_request: Option<u64>,
+    // Target of the current instance or outstanding Open, independent of rail clicks.
+    opening_search: bool,
     entries: Vec<Entry>,
     instance: Option<String>,
     desired: Option<ClientSurfaceSize>,
@@ -41,6 +47,7 @@ impl TerminalHostClient {
             next_request: 1,
             list_request: None,
             open_request: None,
+            opening_search: false,
             entries: Vec::new(),
             instance: None,
             desired: None,
@@ -185,6 +192,7 @@ impl TerminalHostClient {
         endpoints: &mut EndpointRegistry,
     ) -> ClientShellInput {
         let mut outcome = ClientShellInput::default();
+        shell.set_search_available(false, &mut outcome);
         shell.set_dock_available(false, &mut outcome);
         self.send_input(endpoints, std::mem::take(&mut outcome.dock_events));
         if let Some(instance_id) = self.instance.take() {
@@ -193,6 +201,7 @@ impl TerminalHostClient {
         self.lease = None;
         self.list_request = None;
         self.open_request = None;
+        self.opening_search = false;
         self.entries.clear();
         self.desired = None;
         self.sent_geometry = None;
@@ -254,6 +263,17 @@ impl TerminalHostClient {
         }
         self.send_input(endpoints, std::mem::take(&mut outcome.dock_events));
         let desired = shell.dock_surface_size(size.0, size.1);
+        if self.open_request.is_none() && self.opening_search != shell.dock_search_selected() {
+            // Close and Open share the ordered connection. Never issue a second
+            // Open while waiting for the first instance ID needed to close it.
+            if let Some(instance_id) = self.instance.take() {
+                let _ = self.send(endpoints, RequestAction::Close { instance_id });
+            }
+            self.pending_context = None;
+            self.pending_frame = None;
+            self.attempted_open = false;
+            self.opening_search = shell.dock_search_selected();
+        }
         let became_visible = desired.is_some() && self.desired.is_none();
         if became_visible {
             self.attempted_open = false;
@@ -299,7 +319,12 @@ impl TerminalHostClient {
         } else if let Some(size) = desired {
             if self.open_request.is_none() && self.list_request.is_none() && !self.attempted_open {
                 self.attempted_open = true;
-                if let Some(entry) = self.entries.first().cloned() {
+                if let Some(entry) = self
+                    .entries
+                    .iter()
+                    .find(|entry| is_search_entry(entry) == self.opening_search)
+                    .cloned()
+                {
                     self.open_request = self.send(
                         endpoints,
                         RequestAction::Open {
@@ -354,6 +379,7 @@ impl TerminalHostClient {
         match status.event {
             StatusEvent::Entries { entries } if self.list_request == Some(status.request_id) => {
                 self.list_request = None;
+                shell.set_search_available(entries.iter().any(is_search_entry), &mut outcome);
                 self.entries = entries;
                 self.attempted_open = false;
             }
@@ -362,11 +388,14 @@ impl TerminalHostClient {
                     || (status.request_id == 0 && self.instance.is_none()) =>
             {
                 self.open_request = None;
-                if status.request_id != 0 && self.desired.is_none() {
-                    // The user hid the dock while Open was in flight. Never
-                    // leave its newly spawned process running invisibly.
+                if status.request_id != 0
+                    && (self.desired.is_none()
+                        || self.opening_search != shell.dock_search_selected())
+                {
+                    // Hidden or superseded while Open was in flight. Never
+                    // present a stale instance or send it the new query.
                     let _ = self.send(endpoints, RequestAction::Close { instance_id });
-                    self.attempted_open = true;
+                    self.attempted_open = self.desired.is_none();
                     return outcome;
                 }
                 if status.request_id == 0 {
@@ -444,6 +473,10 @@ impl TerminalHostClient {
             {
                 if self.open_request == Some(status.request_id) {
                     self.open_request = None;
+                    if self.opening_search != shell.dock_search_selected() {
+                        self.attempted_open = false;
+                        return outcome;
+                    }
                 }
                 if self.list_request == Some(status.request_id) {
                     self.list_request = None;
@@ -681,6 +714,7 @@ mod tests {
             revision: 3,
             endpoint: "local".into(),
             workspace_id: Some("w2".into()),
+            workspace_key: None,
             tab_id: Some("t2".into()),
             first_pane_id: None,
             cwd: None,
@@ -745,6 +779,7 @@ mod tests {
             revision: 1,
             endpoint: "local".into(),
             workspace_id: Some("w1".into()),
+            workspace_key: None,
             tab_id: Some("t1".into()),
             first_pane_id: None,
             cwd: None,
@@ -863,6 +898,98 @@ mod tests {
         );
         host.reconcile(&mut shell, &mut old, (106, 30), false);
         assert!(capture.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn switching_surfaces_retires_the_old_instance_and_superseded_open() {
+        let (mut host, mut shell, mut endpoints, sent) = fixture();
+        let last = || request(sent.lock().unwrap().last().unwrap());
+        let status = |request_id, event| Status {
+            boot_id: "boot-a".into(),
+            request_id,
+            event,
+        };
+        let opened = |id: &str| StatusEvent::Opened {
+            instance_id: id.into(),
+            title: id.into(),
+        };
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        shell.set_dock_visible(true, &mut ClientShellInput::default());
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        let entries = ["files", "search"]
+            .map(|entrypoint| Entry {
+                plugin_id: "fork.files".into(),
+                entrypoint: entrypoint.into(),
+                title: entrypoint.into(),
+            })
+            .into();
+        host.status(
+            &ClientEndpointId::Local,
+            7,
+            status(last().request_id, StatusEvent::Entries { entries }),
+            &mut shell,
+            &mut endpoints,
+        );
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        let files = last();
+        assert!(
+            matches!(files.action, RequestAction::Open { entrypoint, .. } if entrypoint == "files")
+        );
+        host.status(
+            &ClientEndpointId::Local,
+            7,
+            status(files.request_id, opened("a")),
+            &mut shell,
+            &mut endpoints,
+        );
+        shell.toggle_dock_activity(true, &mut ClientShellInput::default());
+        sent.lock().unwrap().clear();
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        let first = request(&sent.lock().unwrap()[0]);
+        assert!(matches!(first.action, RequestAction::Close { instance_id } if instance_id == "a"));
+        let search = last();
+        assert!(
+            matches!(search.action, RequestAction::Open { entrypoint, .. } if entrypoint == "search")
+        );
+        shell.toggle_dock_activity(false, &mut ClientShellInput::default());
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        assert_eq!(last().request_id, search.request_id);
+        host.status(
+            &ClientEndpointId::Local,
+            7,
+            status(search.request_id, opened("b")),
+            &mut shell,
+            &mut endpoints,
+        );
+        assert!(host.instance.is_none());
+        assert!(
+            matches!(last().action, RequestAction::Close { instance_id } if instance_id == "b")
+        );
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        assert!(
+            matches!(last().action, RequestAction::Open { entrypoint, .. } if entrypoint == "files")
+        );
+        host.status(
+            &ClientEndpointId::Local,
+            7,
+            status(last().request_id, opened("c")),
+            &mut shell,
+            &mut endpoints,
+        );
+        host.status(
+            &ClientEndpointId::Local,
+            7,
+            status(
+                first.request_id,
+                StatusEvent::Closed {
+                    instance_id: "a".into(),
+                },
+            ),
+            &mut shell,
+            &mut endpoints,
+        );
+        assert_eq!(host.instance.as_deref(), Some("c"));
+        assert!(shell.dock_is_focused());
     }
 
     #[test]
@@ -991,6 +1118,7 @@ mod tests {
             revision: 2,
             endpoint: "local".into(),
             workspace_id: Some("w1".into()),
+            workspace_key: None,
             tab_id: Some("t1".into()),
             first_pane_id: None,
             cwd: None,
@@ -1160,6 +1288,7 @@ mod tests {
             revision: 1,
             endpoint: "local".into(),
             workspace_id: Some("w1".into()),
+            workspace_key: None,
             tab_id: Some("t1".into()),
             first_pane_id: Some("pane-a".into()),
             cwd: None,
@@ -1215,6 +1344,9 @@ mod tests {
             graphics: crate::protocol::SurfaceGraphicsScene::default(),
         });
         shell.compose(100, 30).expect("matching shell surface");
+        // One column of outer frame on the right, then target the second pane cell.
+        let pane_column = 100 - shell.surface_size(100, 30).cols;
+        let dock_column = pane_column - size.cols - 1;
         let mut state = crate::client::state::ClientState::test_new();
         state.shell = Some(shell);
         state.terminal_host = host;
@@ -1229,18 +1361,17 @@ mod tests {
             })
         };
         let text = |value| RawInputEvent::Text(crate::input::TextCommit::new(value));
-        let dock_column = 100 - size.cols + 1;
         let events = vec![
             text("initial"),
-            mouse(MouseEventKind::Down(MouseButton::Left), 27, 1),
-            mouse(MouseEventKind::Up(MouseButton::Left), 27, 1),
+            mouse(MouseEventKind::Down(MouseButton::Left), pane_column, 2),
+            mouse(MouseEventKind::Up(MouseButton::Left), pane_column, 2),
             text("P1"),
             mouse(MouseEventKind::ScrollUp, dock_column, 1),
             mouse(MouseEventKind::Down(MouseButton::Left), dock_column, 1),
             mouse(MouseEventKind::Up(MouseButton::Left), dock_column, 1),
             text("D1"),
-            mouse(MouseEventKind::Down(MouseButton::Left), 27, 1),
-            mouse(MouseEventKind::Up(MouseButton::Left), 27, 1),
+            mouse(MouseEventKind::Down(MouseButton::Left), pane_column, 2),
+            mouse(MouseEventKind::Up(MouseButton::Left), pane_column, 2),
             text("P2"),
             mouse(MouseEventKind::Down(MouseButton::Left), dock_column, 1),
             mouse(MouseEventKind::Up(MouseButton::Left), dock_column, 1),

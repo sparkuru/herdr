@@ -92,6 +92,7 @@ impl ClientShellState {
             .collect::<Vec<_>>();
         remote_collapsed_groups.sort_by(|left, right| left.profile_id.cmp(&right.profile_id));
         let preferences = preferences::ClientChromePreferences {
+            activity_width: Some(self.activity_width),
             dock_width: Some(self.dock_width),
             dock_visible: Some(self.dock_visible),
             sidebar_width: self.sidebar_width_manual.then_some(self.sidebar_width),
@@ -427,9 +428,9 @@ impl ClientShellConfig {
 
     pub(super) fn layout(
         &self,
-        cols: u16,
-        rows: u16,
-        sidebar_collapsed: bool,
+        (cols, rows): (u16, u16),
+        compact_width: Option<u16>,
+        activity_width: Option<u16>,
         tab_count: usize,
         sidebar_width: u16,
         dock_width: Option<u16>,
@@ -437,6 +438,8 @@ impl ClientShellConfig {
         if cols <= self.mobile_width_threshold {
             let header_height = rows.min(2);
             return ClientShellLayout {
+                content: Rect::new(0, 0, cols, rows),
+                activity: Rect::default(),
                 sidebar: Rect::default(),
                 tab_bar: Rect::default(),
                 mobile_header: Rect::new(0, 0, cols, header_height),
@@ -446,9 +449,9 @@ impl ClientShellConfig {
             };
         }
 
-        let sidebar_width = if sidebar_collapsed {
+        let sidebar_width = if let Some(width) = compact_width {
             match self.sidebar_collapsed_mode {
-                SidebarCollapsedModeConfig::Compact => 4,
+                SidebarCollapsedModeConfig::Compact => width,
                 SidebarCollapsedModeConfig::Hidden => 0,
             }
         } else {
@@ -460,7 +463,14 @@ impl ClientShellConfig {
             sidebar_width.clamp(min, max)
         }
         .min(cols.saturating_sub(1));
-        let available = cols.saturating_sub(sidebar_width);
+        let activity_width = activity_width
+            .filter(|&width| self.mouse_capture && sidebar_width >= width && rows >= 4)
+            .unwrap_or(0);
+        // Reserve the border only when it leaves every activity control usable.
+        let inset = u16::from(activity_width > 0 && rows >= 6 && cols >= sidebar_width + 3);
+        let rows = rows - inset * 2;
+        let content = Rect::new(inset, inset, cols - inset * 2, rows);
+        let available = content.width.saturating_sub(sidebar_width);
         let dock_width =
             dock_width.filter(|_| rows >= 2 && available > MIN_DOCK_MAIN_WIDTH + MIN_DOCK_WIDTH);
         let dock_width = dock_width.map(|width| {
@@ -469,20 +479,25 @@ impl ClientShellConfig {
                 .min(available.saturating_sub(MIN_DOCK_MAIN_WIDTH + 1))
         });
         let reserved = dock_width.map_or(0, |width| width + 1);
-        let main = Rect::new(sidebar_width, 0, available.saturating_sub(reserved), rows);
+        let main = Rect::new(
+            inset + sidebar_width + reserved,
+            inset,
+            available.saturating_sub(reserved),
+            rows,
+        );
         let (dock_divider, dock_surface) =
             dock_width.map_or((Rect::default(), Rect::default()), |width| {
-                let divider = Rect::new(main.right(), 0, 1, rows);
-                (divider, Rect::new(divider.right(), 0, width, rows))
+                let surface = Rect::new(inset + sidebar_width, inset, width, rows);
+                (Rect::new(surface.right(), inset, 1, rows), surface)
             });
         let show_tab_bar = rows > 1 && !(self.hide_tab_bar_when_single_tab && tab_count == 1);
         let tab_height = u16::from(show_tab_bar);
         let (tab_bar, pane_surface) = match self.tab_bar_position {
             TabBarPositionConfig::Top => (
-                Rect::new(main.x, 0, main.width, tab_height),
+                Rect::new(main.x, main.y, main.width, tab_height),
                 Rect::new(
                     main.x,
-                    tab_height,
+                    main.y + tab_height,
                     main.width,
                     rows.saturating_sub(tab_height),
                 ),
@@ -490,16 +505,23 @@ impl ClientShellConfig {
             TabBarPositionConfig::Bottom => (
                 Rect::new(
                     main.x,
-                    rows.saturating_sub(tab_height),
+                    main.bottom().saturating_sub(tab_height),
                     main.width,
                     tab_height,
                 ),
-                Rect::new(main.x, 0, main.width, rows.saturating_sub(tab_height)),
+                Rect::new(main.x, main.y, main.width, rows.saturating_sub(tab_height)),
             ),
         };
 
         ClientShellLayout {
-            sidebar: Rect::new(0, 0, sidebar_width, rows),
+            content,
+            activity: Rect::new(inset, inset, activity_width, rows),
+            sidebar: Rect::new(
+                inset + activity_width,
+                inset,
+                sidebar_width - activity_width,
+                rows,
+            ),
             tab_bar,
             mobile_header: Rect::default(),
             pane_surface,
@@ -522,7 +544,14 @@ impl ClientShellConfig {
             .unwrap_or(self.sidebar_width)
             .clamp(min_width, max_width);
         let surface = self
-            .layout(cols, rows, sidebar_collapsed, 0, sidebar_width, None)
+            .layout(
+                (cols, rows),
+                sidebar_collapsed.then_some(activity::MIN_WIDTH),
+                None,
+                0,
+                sidebar_width,
+                None,
+            )
             .pane_surface;
         ClientSurfaceSize {
             cols: surface.width.max(1),

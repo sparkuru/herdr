@@ -52,6 +52,8 @@ pub struct TabHistorySnapshot {
 pub struct WorkspaceSnapshot {
     #[serde(default)]
     pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_nonce: Option<[u64; 2]>,
     #[serde(default)]
     pub custom_name: Option<String>,
     pub identity_cwd: PathBuf,
@@ -166,6 +168,7 @@ impl From<LegacyWorkspaceSnapshot> for WorkspaceSnapshot {
 
         Self {
             id: None,
+            state_nonce: None,
             custom_name: snap.custom_name,
             identity_cwd,
             worktree_space: None,
@@ -304,6 +307,7 @@ fn capture_workspace(
         .unwrap_or_else(|| ws.identity_cwd.clone());
     WorkspaceSnapshot {
         id: Some(ws.id.clone()),
+        state_nonce: Some(ws.state_identity.nonce),
         custom_name: ws.custom_name.clone(),
         identity_cwd,
         worktree_space: ws.worktree_space.clone(),
@@ -725,6 +729,7 @@ mod tests {
         let snap = SessionSnapshot {
             workspaces: vec![WorkspaceSnapshot {
                 id: Some("wproj".to_string()),
+                state_nonce: None,
                 custom_name: Some("pi-mono".to_string()),
                 identity_cwd: PathBuf::from("/home/can/Projects/herdr"),
                 worktree_space: None,
@@ -1426,6 +1431,7 @@ mod tests {
             version: SNAPSHOT_VERSION,
             workspaces: vec![WorkspaceSnapshot {
                 id: Some("test-ws".to_string()),
+                state_nonce: None,
                 custom_name: Some("fallback test".to_string()),
                 identity_cwd: PathBuf::from("/tmp"),
                 worktree_space: None,

@@ -273,6 +273,7 @@ pub(super) fn render_expanded(
     config: &ClientShellConfig,
     state: &mut ShellRenderState<'_>,
     hits: &mut ShellHitMap,
+    menu_in_activity: bool,
 ) {
     let palette = &config.palette;
     super::render::render_sidebar_background(buffer, area, palette);
@@ -324,13 +325,17 @@ pub(super) fn render_expanded(
             );
         }
     }
+    let footer_rows = super::sidebar::workspace_footer_rows(
+        workspace_area,
+        config.mouse_capture && menu_in_activity,
+    );
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
         workspace_area.width,
         workspace_area
             .height
-            .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
+            .saturating_sub(WORKSPACE_HEADER_ROWS + footer_rows),
     );
     hits.workspace_body = body;
     let row_heights = rows
@@ -584,8 +589,10 @@ pub(super) fn render_expanded(
         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
     }
 
-    let footer_y = workspace_area.bottom().saturating_sub(1);
-    if config.mouse_capture {
+    if config.mouse_capture && menu_in_activity {
+        super::sidebar::render_new_workspace_button(buffer, workspace_area, hits);
+    } else if config.mouse_capture {
+        let footer_y = workspace_area.bottom().saturating_sub(1);
         let label = format!(" new · {}", active_endpoint_label(state));
         hits.new_workspace = Rect::new(
             workspace_area.x,
@@ -631,6 +638,9 @@ pub(super) fn render_expanded(
         state.agent_scroll,
         hits,
     );
+    if menu_in_activity {
+        return;
+    }
     hits.sidebar_toggle = Rect::new(
         area.right().saturating_sub(2),
         area.bottom().saturating_sub(1),

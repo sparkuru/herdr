@@ -34,7 +34,7 @@ impl ClientShellState {
                 .bg(self.config.palette.panel_bg),
         );
         self.hits = ShellHitMap::default();
-        let sidebar = if layout.sidebar.width > 0 {
+        let sidebar = if layout.sidebar.width > 0 || !layout.activity.is_empty() {
             layout.sidebar
         } else {
             Rect::new(0, 1, cols, rows.saturating_sub(2))
@@ -90,8 +90,9 @@ impl ClientShellState {
                 &self.config,
                 &mut render_state,
                 &mut self.hits,
+                !layout.activity.is_empty(),
             );
-        } else {
+        } else if !sidebar.is_empty() {
             super::endpoint_sidebar::render_expanded(
                 &mut buffer,
                 sidebar,
@@ -99,8 +100,17 @@ impl ClientShellState {
                 &self.config,
                 &mut render_state,
                 &mut self.hits,
+                !layout.activity.is_empty(),
             );
         }
+        activity::render_activity(
+            &mut buffer,
+            layout,
+            &self.config,
+            &mut self.hits,
+            self.snapshot.as_deref(),
+            self.search_activity,
+        );
         if self.config.auto_space_colors
             && self.config.mouse_capture
             && super::space_colors::background_available(
@@ -126,12 +136,15 @@ impl ClientShellState {
                 self.active_endpoint_label()
             )
         });
-        let message_area = if layout.sidebar.width > 0 {
+        let message_area = if layout.sidebar.width > 0 || !layout.activity.is_empty() {
             layout.pane_surface
         } else {
             Rect::new(0, 0, cols, 1)
         };
-        if local_snapshot.is_none() || self.endpoint_error.is_some() {
+        if self.snapshot.is_none()
+            || self.endpoint_error.is_some()
+            || (local_snapshot.is_none() && layout.activity.is_empty())
+        {
             render::put_text(
                 &mut buffer,
                 message_area.x,
@@ -143,7 +156,7 @@ impl ClientShellState {
         }
         render::render_mode_bar(
             &mut buffer,
-            Rect::new(0, 0, cols, rows),
+            layout.content,
             self.mode,
             None,
             self.endpoint_error.as_deref(),
@@ -155,7 +168,7 @@ impl ClientShellState {
         if let Some(notice) = &self.visible_endpoint_notice {
             self.hits.notification_toast = endpoint_notices::render_notice(
                 &mut buffer,
-                Rect::new(0, 0, cols, rows),
+                layout.content,
                 notice,
                 1,
                 &self.config.palette,
@@ -267,6 +280,14 @@ impl ClientShellState {
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
             },
+        );
+        activity::render_activity(
+            &mut buffer,
+            layout,
+            &self.config,
+            &mut self.hits,
+            self.snapshot.as_deref(),
+            self.search_activity,
         );
         if !layout.dock_surface.is_empty() {
             if self.config.mouse_capture {
@@ -557,7 +578,7 @@ impl ClientShellState {
             let mut composed = frame.to_ratatui_buffer()?;
             if let Some(diagnostic) = self.config_diagnostic.as_deref() {
                 let diagnostic_area = if layout.mobile_header.is_empty() {
-                    Rect::new(0, 0, cols, rows)
+                    layout.content
                 } else {
                     layout.pane_surface
                 };
@@ -572,7 +593,7 @@ impl ClientShellState {
             let lifecycle_offset = active_lifecycle.as_ref().map_or(0, |(label, status)| {
                 occlusion.cover(endpoint_notices::render_lifecycle_banner(
                     &mut composed,
-                    Rect::new(0, 0, cols, rows),
+                    layout.content,
                     label,
                     *status,
                     u16::from(has_config_diagnostic) + layout.mobile_header.height,
@@ -584,7 +605,7 @@ impl ClientShellState {
                 self.hits.notification_toast = if layout.mobile_header.is_empty() {
                     endpoint_notices::render_notice(
                         &mut composed,
-                        Rect::new(0, 0, cols, rows),
+                        layout.content,
                         notice,
                         u16::from(has_config_diagnostic) + lifecycle_offset,
                         &self.config.palette,
@@ -592,7 +613,7 @@ impl ClientShellState {
                 } else {
                     endpoint_notices::render_mobile_banner(
                         &mut composed,
-                        Rect::new(0, 0, cols, rows),
+                        layout.content,
                         notice,
                         has_config_diagnostic || lifecycle_offset > 0,
                         &self.config.palette,
@@ -602,7 +623,7 @@ impl ClientShellState {
                 self.hits.notification_toast = if layout.mobile_header.is_empty() {
                     notifications::render_visible_notification(
                         &mut composed,
-                        Rect::new(0, 0, cols, rows),
+                        layout.content,
                         notification,
                         self.config.toast_position,
                         u16::from(has_config_diagnostic) + lifecycle_offset,
@@ -611,7 +632,7 @@ impl ClientShellState {
                 } else {
                     notifications::render_mobile_notification_banner(
                         &mut composed,
-                        Rect::new(0, 0, cols, rows),
+                        layout.content,
                         notification,
                         has_config_diagnostic || lifecycle_offset > 0,
                         &self.config.palette,
@@ -628,7 +649,7 @@ impl ClientShellState {
             let feedback_area = if layout.mobile_header.is_empty() {
                 layout.pane_surface
             } else {
-                Rect::new(0, 0, cols, rows)
+                layout.content
             };
             let offset = crate::ui::copy_feedback_offset_for_toast(
                 feedback_area,
@@ -691,7 +712,7 @@ impl ClientShellState {
             occlusion.cover(composed.area);
             super::mobile::render_mobile_switcher(
                 &mut composed,
-                Rect::new(0, 0, cols, rows),
+                layout.content,
                 snapshot,
                 &self.endpoints,
                 &self.active_endpoint_id,
@@ -706,7 +727,7 @@ impl ClientShellState {
             if let Some((label, status)) = active_lifecycle.as_ref() {
                 let _ = endpoint_notices::render_lifecycle_banner(
                     &mut composed,
-                    Rect::new(0, 0, cols, rows),
+                    layout.content,
                     label,
                     *status,
                     2,
@@ -716,7 +737,7 @@ impl ClientShellState {
             if let Some(notice) = self.visible_endpoint_notice.as_ref() {
                 self.hits.notification_toast = endpoint_notices::render_mobile_banner(
                     &mut composed,
-                    Rect::new(0, 0, cols, rows),
+                    layout.content,
                     notice,
                     active_lifecycle.is_some(),
                     &self.config.palette,
@@ -734,14 +755,19 @@ impl ClientShellState {
         if let Some(overlay) = self.overlay.as_ref() {
             let mut composed = frame.to_ratatui_buffer()?;
             let cursor = if let ClientShellOverlay::ContextMenu(menu) = overlay {
-                let rendered =
-                    render::render_context_menu(&mut composed, menu, &self.config.palette)?;
+                let rendered = render::render_context_menu(
+                    &mut composed,
+                    layout.content,
+                    menu,
+                    &self.config.palette,
+                )?;
                 occlusion.cover(rendered.area);
                 self.hits.context_menu_rows = rendered.menu_rows;
                 None
             } else if let ClientShellOverlay::GlobalMenu(menu) = overlay {
                 let rendered = render::render_global_menu(
                     &mut composed,
+                    layout.content,
                     self.hits.global_launcher,
                     menu,
                     snapshot,

@@ -17,6 +17,7 @@ fn context(state: &ClientShellState, revision: u64) -> crate::protocol::terminal
         revision,
         endpoint: "local".into(),
         workspace_id: Some("ws_1".into()),
+        workspace_key: None,
         tab_id: Some("tab_1".into()),
         first_pane_id: Some("pane_1".into()),
         cwd: Some("/repo".into()),
@@ -83,6 +84,8 @@ fn dock_menu_reserves_space_only_when_available_and_wide_enough() {
 
     let mut outcome = ClientShellInput::default();
     state.set_dock_available(true, &mut outcome);
+    assert!(outcome.resize);
+    state.set_pane_surface(surface());
     state.toggle_global_menu();
     let menu = state.compose(106, 30).expect("menu");
     assert!(frame_rows(&menu.frame)
@@ -106,7 +109,7 @@ fn dock_menu_reserves_space_only_when_available_and_wide_enough() {
     );
     assert_eq!(
         state.surface_size(106, 30).cols,
-        initial.cols - DEFAULT_DOCK_WIDTH - 1
+        initial.cols - DEFAULT_DOCK_WIDTH - 1 - 2
     );
     assert!(state.dock_surface_size(30, 20).is_none());
     assert!(state.surface_size(30, 20).cols > 0);
@@ -282,7 +285,7 @@ fn dock_divider_drag_resizes_central_and_plugin_surfaces() {
     )]);
     let resized = state.handle_raw_events(vec![click(
         MouseEventKind::Drag(MouseButton::Left),
-        divider.x - 6,
+        divider.x + 6,
         divider.y + 2,
     )]);
     assert!(resized.resize);
@@ -292,7 +295,7 @@ fn dock_divider_drag_resizes_central_and_plugin_surfaces() {
     );
     state.handle_raw_events(vec![click(
         MouseEventKind::Up(MouseButton::Left),
-        divider.x - 6,
+        divider.x + 6,
         divider.y + 2,
     )]);
     assert!(state.chrome_drag.is_none());
@@ -467,6 +470,25 @@ fn dock_retained_pane_patch_keeps_focused_plugin_cursor() {
     };
     let patched = apply_composed_surface_patch(&composed.frame, patch).expect("apply patch");
     assert_eq!(patched.cursor, expected);
+
+    // A late pre-resize patch must not paint over the bottom frame.
+    let mut oversized = surface();
+    oversized.surface_revision = 3;
+    oversized.frame = FrameData::from_ratatui_buffer(&Buffer::empty(Rect::new(0, 0, 4, 28)), None);
+    state.set_pane_surface(oversized);
+    let late = crate::protocol::PaneSurfacePatch {
+        boot_id: "boot-1".into(),
+        projection_revision: 1,
+        base_surface_revision: 3,
+        surface_revision: 4,
+        rows: Vec::new(),
+        panes: Vec::new(),
+        cursor: None,
+    };
+    assert!(matches!(
+        state.apply_pane_surface_patch(late),
+        ClientPaneSurfacePatchOutcome::Applied(None)
+    ));
 }
 
 #[test]
@@ -553,4 +575,227 @@ fn dock_mouse_reporting_and_pixel_coordinates_follow_frame_metadata() {
             }
         )]
     ));
+}
+
+#[test]
+fn activity_bar_controls_left_panels_and_returns_focus_to_console() {
+    let mut state = open_dock();
+    let layout = state.layout(106, 30);
+    assert_eq!(layout.content, Rect::new(1, 1, 104, 28));
+    assert_eq!(layout.activity, Rect::new(1, 1, 4, 28));
+    assert_eq!(layout.activity.right(), layout.sidebar.x);
+    assert_eq!(layout.sidebar.right(), layout.dock_surface.x);
+    assert_eq!(layout.dock_surface.right(), layout.dock_divider.x);
+    assert_eq!(layout.dock_divider.right(), layout.pane_surface.x);
+    assert_eq!(layout.pane_surface.right(), layout.content.right());
+    assert_eq!(layout.pane_surface.bottom(), layout.content.bottom());
+    assert_eq!(layout.tab_bar.y, layout.content.y);
+    let frame = state.compose(106, 30).unwrap().to_ratatui_buffer().unwrap();
+    assert_eq!(frame[(0, 0)].symbol(), "╭");
+    assert_eq!(frame[(105, 29)].symbol(), "╯");
+    assert_eq!(frame[(layout.dock_divider.x, 0)].symbol(), "┬");
+    assert_eq!(frame[(layout.dock_divider.x, 29)].symbol(), "┴");
+    let press = |state: &mut ClientShellState, row| {
+        let outcome = state.handle_raw_events(vec![
+            click(MouseEventKind::Down(MouseButton::Left), 1, row),
+            click(MouseEventKind::Up(MouseButton::Left), 1, row),
+        ]);
+        assert!(outcome.resize);
+        assert!(outcome.dock_events.is_empty());
+        state.set_pane_surface(surface());
+        state.compose(106, 30).unwrap();
+    };
+    state.mode = ClientShellMode::Prefix;
+    press(&mut state, 1);
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    assert!(state.sidebar_collapsed);
+    assert!(state.dock_visible);
+    assert!(!state.dock_is_focused());
+    let input = state.handle_raw_events(vec![RawInputEvent::Text(crate::input::TextCommit::new(
+        "console",
+    ))]);
+    assert!(matches!(
+        input.requests.as_slice(),
+        [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1"
+    ));
+    press(&mut state, 10);
+    assert!(!state.dock_visible);
+    assert_eq!(
+        state.layout(106, 30).pane_surface.x,
+        layout.activity.right()
+    );
+    assert_eq!(state.hits.activity, layout.activity);
+    press(&mut state, 10);
+    assert!(state.dock_is_focused());
+    assert_eq!(state.hits.dock_surface.x, layout.activity.right());
+    press(&mut state, 1);
+    assert!(!state.sidebar_collapsed);
+    assert_eq!(state.layout(106, 30), layout);
+    press(&mut state, 10);
+    assert!(!state.dock_visible);
+    assert!(!state.sidebar_collapsed);
+    assert!(state.layout(30, 20).activity.is_empty());
+    state.set_dock_available(false, &mut ClientShellInput::default());
+    assert!(state.layout(106, 30).activity.is_empty());
+}
+
+#[test]
+fn activity_bar_preserves_keyboard_workspace_navigation() {
+    let mut state = open_dock();
+    state.sidebar_collapsed = true;
+    let terminal = state.layout(106, 30).pane_surface;
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::WorkspacePicker),
+        &mut ClientShellInput::default(),
+    );
+    state.compose(106, 30).unwrap();
+    assert!(state.hits.activity.is_empty());
+    assert!(!state.hits.workspaces.is_empty());
+    assert_eq!(state.layout(106, 30).pane_surface, terminal);
+
+    state.mode = ClientShellMode::Terminal;
+    state.config.mouse_capture = false;
+    let layout = state.layout(106, 30);
+    assert!(layout.activity.is_empty());
+    assert_eq!(layout.sidebar.width, 4);
+    assert_eq!(layout.content, Rect::new(0, 0, 106, 30));
+    assert_eq!(layout.pane_surface.width, terminal.width + 2);
+    assert_eq!(layout.pane_surface.height, terminal.height + 2);
+}
+
+#[test]
+fn activity_bar_native_expansion_invalidates_only_resized_dock_frames() {
+    let mut state = open_dock();
+    let toggle = crate::input::KeybindMatch::Action(crate::input::KeybindAction::ToggleSidebar);
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(toggle.clone(), &mut outcome);
+    assert!(state.dock_transition_pending);
+    assert!(state.dock_frame.is_some());
+    state.set_dock_layout_size(66, 30, &mut outcome);
+    assert!(state.dock_frame.is_some());
+    state.record_binding(toggle, &mut outcome);
+    assert!(state.dock_frame.is_none());
+    assert!(state.dock_context.is_none());
+}
+
+#[test]
+fn activity_labels_adapt_without_losing_menu_or_workspace_controls() {
+    let mut state = open_dock();
+    for height in [4, 6, 9, 14, 17, 24, 32, 47] {
+        let composed = state.compose(106, height).unwrap();
+        let lines = frame_rows(&composed.frame);
+        let names: String = lines
+            .iter()
+            .filter_map(|line| line.chars().nth(usize::from(state.hits.activity.x + 1)))
+            .filter(|c| c.is_ascii_uppercase())
+            .collect();
+        assert_eq!(
+            names,
+            match height {
+                4 | 6 => "",
+                9 | 14 => "HERDR",
+                _ => "HERDRWORKSPACE",
+            }
+        );
+        let menu = state.hits.global_launcher;
+        assert_eq!(menu.bottom(), height - u16::from(height >= 6));
+        assert!(lines.iter().any(|line| line.contains('☰')));
+    }
+    let new = state.hits.new_workspace;
+    assert!(new.width > 5);
+    let menu = state.hits.global_launcher;
+    state.handle_raw_events(vec![click(
+        MouseEventKind::Down(MouseButton::Left),
+        1,
+        menu.y,
+    )]);
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::GlobalMenu(_))
+    ));
+}
+
+#[test]
+fn activity_search_switches_in_place_without_leaking_queries_to_the_console() {
+    let mut state = open_dock();
+    state.set_search_available(true, &mut ClientShellInput::default());
+    for height in [4, 6, 10, 18, 23, 34] {
+        let frame = state.compose(106, height).unwrap();
+        let labels: String = frame_rows(&frame.frame)
+            .iter()
+            .filter_map(|line| line.chars().nth(usize::from(state.hits.activity.x + 1)))
+            .filter(|c| c.is_ascii_uppercase())
+            .collect();
+        assert_eq!(
+            labels,
+            match height {
+                4 | 6 => "",
+                10 => "HERDR",
+                18 => "HERDRWORKSPACE",
+                _ => "HERDRWORKSPACESEARCH",
+            }
+        );
+        assert_eq!(
+            state.hits.global_launcher.bottom(),
+            height - u16::from(height >= 6)
+        );
+    }
+    let press = |state: &mut ClientShellState, row| {
+        state.handle_raw_events(vec![
+            click(MouseEventKind::Down(MouseButton::Left), 1, row),
+            click(MouseEventKind::Up(MouseButton::Left), 1, row),
+        ])
+    };
+    let layout = state.layout(106, 34);
+    assert!(!press(&mut state, 22).resize);
+    assert!(state.dock_search_selected());
+    assert_eq!(state.layout(106, 34), layout);
+    assert!(state.dock_frame.is_none());
+    let early = state.handle_raw_events(vec![RawInputEvent::Paste("query".into())]);
+    assert!(early.requests.is_empty());
+    state.set_dock_instance(Some("search".into()), &mut ClientShellInput::default());
+    assert!(state.dock_is_focused());
+    let input = state.handle_raw_events(vec![RawInputEvent::Paste("query".into())]);
+    assert!(
+        matches!(input.dock_events.as_slice(), [(id, ClientPaneInputEvent::Paste(query))] if id == "search" && query == "query")
+    );
+    assert!(press(&mut state, 22).resize);
+    assert!(!state.dock_visible);
+    state.set_pane_surface(surface());
+    state.compose(106, 34).unwrap();
+    assert!(press(&mut state, 10).resize);
+    assert!(!state.dock_search_selected());
+    assert!(state.dock_visible);
+}
+
+#[test]
+fn dragging_activity_divider_keeps_controls_usable_when_collapsed() {
+    let mut state = open_dock();
+    state.sidebar_collapsed = true;
+    state.compose(106, 30).unwrap();
+    let drag = state.handle_raw_events(vec![
+        click(MouseEventKind::Down(MouseButton::Left), 4, 1),
+        click(MouseEventKind::Drag(MouseButton::Left), 6, 1),
+        click(MouseEventKind::Up(MouseButton::Left), 6, 1),
+    ]);
+    assert!(drag.resize);
+    assert!(state.sidebar_collapsed);
+    assert_eq!(state.layout(106, 30).dock_surface.x, 7);
+    assert!(state.chrome_drag.is_none());
+}
+
+#[test]
+fn restored_activity_width_resizes_the_console_on_local_handoff() {
+    let mut config = ClientShellConfig::from_config(&Config::default());
+    config.preferences.activity_width = Some(7);
+    config.preferences.sidebar_collapsed = Some(true);
+    let mut state = ClientShellState::new(config);
+    let initial = state.surface_size(100, 30);
+    for available in [true, false] {
+        let mut outcome = ClientShellInput::default();
+        state.set_dock_available(available, &mut outcome);
+        assert!(outcome.resize);
+        let size = state.surface_size(100, 30);
+        assert_eq!(size.cols, if available { 91 } else { initial.cols });
+    }
 }

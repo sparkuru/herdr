@@ -44,6 +44,14 @@ context_mode = "independent"
 command = ["./panel"]
 ```
 
+On a local desktop with mouse capture, drag the activity bar's right edge to
+resize it from 4 to 7 columns. Click **HERDR** to show Spaces and Agents.
+Click it again to hide them and return keyboard focus to the terminal.
+**WORKSPACE** toggles the docked plugin independently.
+Short windows use icons (`▦`, `▤`) as needed,
+keeping **HERDR** in full whenever possible. The bottom `☰` opens the global
+menu. Click the `+` below Spaces to create a workspace.
+
 Open **Show plugin panel** in the global menu. The default shortcut is the
 prefix followed by `u`, unless a custom binding already uses it. Use prefix then
 `Tab` to move focus between the panel and the terminal, and drag the divider to
@@ -88,6 +96,20 @@ and modal popups. On disconnect, the instance is detached immediately and its
 process begins shutting down; releases and focus-out are best-effort.
 The first version displays terminal text; plugin Kitty graphics are unsupported.
 The repository example is `examples/plugins/terminal-surface`.
+
+Link the local Files and Git panel with `herdr plugin link ./examples/plugins/files`
+(Python 3.10+). Open the panel and click a folder to expand it. Press `g` to
+switch between the tree and staged or working-tree changes. Click ⊟ or press `c` to collapse all folders. Click ↻ or press
+`r` to refresh. Press `p` to pin the displayed root, `P` to enter a path and `u` to
+follow the first Pane in the current Tab again. The optional context field
+`workspace_key` identifies a restored Space within its session. Without it,
+the plugin disables pinning. The footer offers pin, unpin and refresh. Unpin is disabled until a folder is pinned.
+
+With ripgrep (`rg`) installed, click **SEARCH** to search the pinned directory
+or the first Pane's directory. Toggle case sensitivity (`Aa`), whole words
+(`ab`) or regular expressions (`.*`). Click a filename to fold its matches.
+Ctrl+A selects the query and Ctrl+C clears it.
+Click **WORKSPACE** to return to the file tree.
 
 ## Trust and security
 

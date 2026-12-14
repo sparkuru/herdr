@@ -317,6 +317,7 @@ pub(super) fn render_shell(
                     config,
                     &mut state,
                     &mut hits,
+                    !layout.activity.is_empty(),
                 );
             }
         } else if state.sidebar_collapsed {
@@ -344,6 +345,7 @@ pub(super) fn render_shell(
                 config,
                 &mut state,
                 &mut hits,
+                !layout.activity.is_empty(),
             );
         }
     }

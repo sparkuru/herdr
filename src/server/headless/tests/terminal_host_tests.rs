@@ -229,6 +229,10 @@ async fn terminal_host_public_plugin_focus_projects_context_across_spaces_immedi
     );
     assert!(matches!(response, ResponseResult::PluginPaneFocused { .. }));
     let context = &server.clients[&7].terminal_host.as_ref().unwrap().context;
+    assert!(before.workspace_key.is_some());
+    assert!(other_before.workspace_key.is_some());
+    assert_ne!(before.workspace_key, other_before.workspace_key);
+    assert_eq!(context.workspace_key, other_before.workspace_key);
     assert!(context.revision > before.revision);
     assert_eq!(
         context.workspace_id.as_deref(),

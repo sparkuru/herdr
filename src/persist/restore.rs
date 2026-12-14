@@ -413,6 +413,10 @@ fn restore_workspace(
 
     (
         Some(Workspace {
+            state_identity: crate::workspace::WorkspaceStateIdentity::new(
+                &workspace_id,
+                snap.id.as_ref().and(snap.state_nonce),
+            ),
             id: workspace_id,
             custom_name: snap.custom_name.clone(),
             identity_cwd: snap.identity_cwd.clone(),
@@ -1538,6 +1542,7 @@ mod tests {
             version: super::super::snapshot::SNAPSHOT_VERSION,
             workspaces: vec![WorkspaceSnapshot {
                 id: Some("workspace".into()),
+                state_nonce: None,
                 custom_name: None,
                 identity_cwd: cwd.clone(),
                 worktree_space: None,
@@ -1613,12 +1618,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_state_key_survives_restore_only_with_saved_identity() {
+        let original = [Workspace::test_new("same"), Workspace::test_new("same")];
+        let mut snapshot = crate::persist::capture(
+            &original,
+            &HashMap::new(),
+            &crate::terminal::TerminalRuntimeRegistry::new(),
+            Some(0),
+            0,
+        );
+        // Old snapshots carry only the public ID, which can be reused.
+        snapshot.workspaces[1].state_nonce = None;
+        snapshot.workspaces.reverse();
+        let json = serde_json::to_string(&snapshot).unwrap();
+        let snapshot = super::super::snapshot::parse_snapshot(&json).unwrap();
+        let (events, _rx) = mpsc::channel(32);
+        let (restored, _, _) = restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            "__herdr_missing_restore_shell__",
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+        assert_eq!(restored.len(), 2);
+        for workspace in &restored {
+            workspace.assert_invariants_for_test();
+        }
+        assert_eq!(restored[0].id, original[1].id);
+        assert_ne!(
+            restored[0].state_identity.key,
+            original[1].state_identity.key
+        );
+        assert_eq!(
+            restored[1].state_identity.key,
+            original[0].state_identity.key
+        );
+    }
+
+    #[tokio::test]
     async fn restore_preserves_public_id_mapping_after_pane_id_remap() {
         let cwd = std::env::current_dir().unwrap();
         let snapshot = SessionSnapshot {
             version: super::super::snapshot::SNAPSHOT_VERSION,
             workspaces: vec![WorkspaceSnapshot {
                 id: Some("w1".into()),
+                state_nonce: None,
                 custom_name: None,
                 identity_cwd: cwd.clone(),
                 worktree_space: None,
@@ -1732,6 +1782,7 @@ mod tests {
             version: super::super::snapshot::SNAPSHOT_VERSION,
             workspaces: vec![WorkspaceSnapshot {
                 id: Some("w1".into()),
+                state_nonce: None,
                 custom_name: None,
                 identity_cwd: cwd.clone(),
                 worktree_space: None,
@@ -1815,6 +1866,7 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         let snapshot = WorkspaceSnapshot {
             id: Some("w1".into()),
+            state_nonce: None,
             custom_name: None,
             identity_cwd: cwd,
             worktree_space: None,
@@ -1854,6 +1906,7 @@ mod tests {
             version: super::super::snapshot::SNAPSHOT_VERSION,
             workspaces: vec![WorkspaceSnapshot {
                 id: Some("workspace".into()),
+                state_nonce: None,
                 custom_name: None,
                 identity_cwd: cwd.clone(),
                 worktree_space: None,
@@ -2210,6 +2263,7 @@ mod tests {
             version: super::super::snapshot::SNAPSHOT_VERSION,
             workspaces: vec![WorkspaceSnapshot {
                 id: Some("workspace".into()),
+                state_nonce: None,
                 custom_name: None,
                 identity_cwd: cwd,
                 worktree_space: None,

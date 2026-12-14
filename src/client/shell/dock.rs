@@ -11,8 +11,15 @@ impl ClientShellState {
         if !available {
             self.set_dock_instance(None, outcome);
         }
+        let size = self.dock_layout_size.or(self.last_composed_size);
+        let previous = size.map(|(cols, rows)| self.layout(cols, rows).pane_surface);
         self.dock_available = available;
-        if self.dock_visible {
+        // The local desktop frame changes the pane dimensions even with
+        // the plugin closed. Renegotiate them on connection handoff.
+        let geometry_changed = size.map_or(self.config.mouse_capture, |(cols, rows)| {
+            previous != Some(self.layout(cols, rows).pane_surface)
+        });
+        if self.dock_visible || geometry_changed {
             self.invalidate_dock_context();
             self.dock_transition_pending = true;
             self.invalidate_pane_surface();
@@ -63,18 +70,49 @@ impl ClientShellState {
             .map(|(old_cols, old_rows)| self.layout(old_cols, old_rows).dock_surface);
         self.dock_layout_size = Some((cols, rows));
         let next = self.layout(cols, rows).dock_surface;
-        if let Some(previous) = previous.filter(|rect| *rect != next) {
-            if (previous.width, previous.height) != (next.width, next.height) {
-                self.invalidate_dock_context();
-            }
-            self.dock_transition_pending = true;
-            if next.is_empty() {
-                self.set_dock_focused(false, outcome);
-            } else if let Some(instance_id) = self.dock_instance_id.clone() {
-                self.release_dock_input(&instance_id, outcome);
-            }
-            outcome.repaint = true;
+        if let Some(previous) = previous {
+            self.dock_geometry_changed(previous, next, outcome);
         }
+    }
+
+    pub(super) fn dock_geometry_changed(
+        &mut self,
+        previous: Rect,
+        next: Rect,
+        outcome: &mut ClientShellInput,
+    ) {
+        if previous == next {
+            return;
+        }
+        if (previous.width, previous.height) != (next.width, next.height) {
+            self.invalidate_dock_context();
+        }
+        self.dock_transition_pending = true;
+        if next.is_empty() {
+            self.set_dock_focused(false, outcome);
+        } else if let Some(instance_id) = self.dock_instance_id.clone() {
+            self.release_dock_input(&instance_id, outcome);
+        }
+        outcome.repaint = true;
+    }
+
+    /// Capture the dock before changing the native sidebar, even on a fixed-size terminal.
+    pub(super) fn change_sidebar_geometry(
+        &mut self,
+        outcome: &mut ClientShellInput,
+        change: impl FnOnce(&mut Self),
+    ) {
+        let previous = self
+            .dock_layout_size
+            .filter(|_| self.dock_available && self.dock_visible)
+            .map(|(cols, rows)| (cols, rows, self.layout(cols, rows).dock_surface));
+        change(self);
+        if let Some((cols, rows, previous)) = previous {
+            self.dock_geometry_changed(previous, self.layout(cols, rows).dock_surface, outcome);
+        }
+        self.invalidate_pane_surface();
+        outcome.resize = true;
+        outcome.repaint = true;
     }
 
     pub(crate) fn invalidate_dock_context(&mut self) {
@@ -200,9 +238,9 @@ impl ClientShellState {
                 !self
                     .config
                     .layout(
-                        cols,
-                        rows,
-                        self.sidebar_collapsed,
+                        (cols, rows),
+                        self.compact_width(),
+                        Some(self.activity_width),
                         self.focused_tab_count(),
                         self.sidebar_width,
                         Some(self.dock_width),
@@ -417,6 +455,7 @@ impl ClientShellState {
                     super::contains(self.layout(cols, rows).pane_surface, point)
                 })
             {
+                self.dock_focus_when_ready = false;
                 self.set_dock_focused(false, outcome);
             }
             return false;

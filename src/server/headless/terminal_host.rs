@@ -170,6 +170,7 @@ impl HeadlessServer {
             revision,
             endpoint: "local".into(),
             workspace_id: None,
+            workspace_key: None,
             tab_id: None,
             first_pane_id: None,
             cwd: None,
@@ -180,13 +181,10 @@ impl HeadlessServer {
         let Some(target) = self.shell_target_for_client(client_id) else {
             return context;
         };
-        let Some(tab) = self
-            .app
-            .state
-            .workspaces
-            .get(target.workspace_index)
-            .and_then(|workspace| workspace.tabs.get(target.tab_index))
-        else {
+        let Some(workspace) = self.app.state.workspaces.get(target.workspace_index) else {
+            return context;
+        };
+        let Some(tab) = workspace.tabs.get(target.tab_index) else {
             return context;
         };
         let mut node = tab.layout.root();
@@ -197,6 +195,7 @@ impl HeadlessServer {
             }
         };
         context.workspace_id = Some(self.app.public_workspace_id(target.workspace_index));
+        context.workspace_key = Some(workspace.state_identity.key.clone());
         context.tab_id = self
             .app
             .public_tab_id(target.workspace_index, target.tab_index);
@@ -211,7 +210,10 @@ impl HeadlessServer {
             .map(|path| path.display().to_string())
             .or_else(|| {
                 previous
-                    .filter(|previous| previous.first_pane_id == context.first_pane_id)
+                    .filter(|previous| {
+                        previous.workspace_key == context.workspace_key
+                            && previous.first_pane_id == context.first_pane_id
+                    })
                     .and_then(|previous| previous.cwd.clone())
             })
             .or_else(|| {

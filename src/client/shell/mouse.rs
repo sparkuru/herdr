@@ -9,24 +9,25 @@ impl ClientShellState {
         let Some((cols, rows)) = self.dock_layout_size.or(self.last_composed_size) else {
             return;
         };
-        let width = cols
-            .saturating_sub(column.saturating_add(1))
+        let previous = self.layout(cols, rows).dock_surface;
+        let width = column
+            .saturating_sub(previous.x)
             .clamp(MIN_DOCK_WIDTH, MAX_DOCK_WIDTH);
         if self.dock_width != width {
-            let previous = self.layout(cols, rows).dock_surface;
             self.dock_width = width;
             let next = self.layout(cols, rows).dock_surface;
-            if previous != next {
-                self.invalidate_dock_context();
-                self.dock_transition_pending = true;
-                if let Some(instance_id) = self.dock_instance_id.clone() {
-                    self.release_dock_input(&instance_id, outcome);
-                }
-            }
+            self.dock_geometry_changed(previous, next, outcome);
             self.invalidate_pane_surface();
             outcome.repaint = true;
             outcome.resize = true;
         }
+    }
+
+    fn sidebar_column(&self, column: u16) -> u16 {
+        let inset = self
+            .last_composed_size
+            .map_or(0, |(cols, rows)| self.layout(cols, rows).content.x);
+        column.saturating_sub(inset)
     }
 
     fn set_sidebar_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
@@ -35,13 +36,15 @@ impl ClientShellState {
             self.config.sidebar_max_width,
         )
         .unwrap_or((18, 36));
-        let width = column.saturating_add(1).clamp(min, max);
+        let width = self
+            .sidebar_column(column)
+            .saturating_add(1)
+            .clamp(min, max);
         if self.sidebar_width != width {
-            self.sidebar_width = width;
-            self.sidebar_width_manual = true;
-            self.invalidate_pane_surface();
-            outcome.repaint = true;
-            outcome.resize = true;
+            self.change_sidebar_geometry(outcome, |shell| {
+                shell.sidebar_width = width;
+                shell.sidebar_width_manual = true;
+            });
         }
     }
 
@@ -1066,6 +1069,23 @@ impl ClientShellState {
         }
         if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
             match self.chrome_drag.as_ref() {
+                Some(ClientChromeDrag::ActivityWidth) => {
+                    let width = self
+                        .sidebar_column(mouse.column)
+                        .saturating_add(1)
+                        .clamp(activity::MIN_WIDTH, activity::MAX_WIDTH);
+                    if self.activity_width != width {
+                        if self.sidebar_collapsed {
+                            self.change_sidebar_geometry(outcome, |shell| {
+                                shell.activity_width = width
+                            });
+                        } else {
+                            self.activity_width = width;
+                            outcome.repaint = true;
+                        }
+                    }
+                    return;
+                }
                 Some(ClientChromeDrag::SidebarWidth) => {
                     self.set_sidebar_width_from_column(mouse.column, outcome);
                     return;
@@ -1405,7 +1425,8 @@ impl ClientShellState {
                             );
                         }
                     }
-                    ClientChromeDrag::SidebarWidth
+                    ClientChromeDrag::ActivityWidth
+                    | ClientChromeDrag::SidebarWidth
                     | ClientChromeDrag::SidebarSection
                     | ClientChromeDrag::DockWidth => {
                         self.persist_chrome_preferences(outcome);
@@ -1994,14 +2015,17 @@ impl ClientShellState {
                 self.workspace_press = None;
                 self.tab_press = None;
                 self.chrome_drag = None;
+                if self.handle_activity_click(point, outcome) {
+                    return;
+                }
                 // The toggle is painted over the agent scrollbar's last cell.
                 if super::contains(self.hits.sidebar_toggle, point) {
-                    self.sidebar_collapsed = !self.sidebar_collapsed;
-                    self.sidebar_collapsed_manual = true;
-                    self.invalidate_pane_surface();
-                    outcome.repaint = true;
-                    outcome.resize = true;
-                    self.persist_chrome_preferences(outcome);
+                    self.record_binding(
+                        crate::input::KeybindMatch::Action(
+                            crate::input::KeybindAction::ToggleSidebar,
+                        ),
+                        outcome,
+                    );
                     return;
                 }
                 if super::contains(self.hits.sidebar_divider, point) {
@@ -2011,11 +2035,10 @@ impl ClientShellState {
                     });
                     self.last_sidebar_divider_click = Some(now);
                     if double_click {
-                        self.sidebar_width = self.config.sidebar_width;
-                        self.sidebar_width_manual = false;
-                        self.invalidate_pane_surface();
-                        outcome.repaint = true;
-                        outcome.resize = true;
+                        self.change_sidebar_geometry(outcome, |shell| {
+                            shell.sidebar_width = shell.config.sidebar_width;
+                            shell.sidebar_width_manual = false;
+                        });
                         self.persist_chrome_preferences(outcome);
                     } else {
                         self.chrome_drag = Some(ClientChromeDrag::SidebarWidth);

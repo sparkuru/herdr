@@ -700,8 +700,7 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return None;
                 }
-                self.dock_input_target()
-                    .or_else(|| self.focused_pane_id().map(ClientInputTarget::Pane))
+                self.focused_terminal_target()
             }
             ClientShellMode::Prefix => {
                 let return_mode = if self.copy_mode.as_ref().is_some_and(|copy_mode| {
@@ -714,9 +713,7 @@ impl ClientShellState {
                 if self.config.keybinds.matches_prefix(key) {
                     self.mode = return_mode;
                     outcome.repaint = true;
-                    return self
-                        .dock_input_target()
-                        .or_else(|| self.focused_pane_id().map(ClientInputTarget::Pane));
+                    return self.focused_terminal_target();
                 }
                 if key.code == KeyCode::Esc {
                     self.mode = return_mode;
@@ -1155,7 +1152,7 @@ impl ClientShellState {
         if self.popup_pending || self.overlay.is_some() || self.mode != ClientShellMode::Terminal {
             return None;
         }
-        if self.dock_is_focused() {
+        if self.dock_is_focused() || self.search_opening() {
             return None;
         }
         self.focused_pane_id()
@@ -1221,13 +1218,27 @@ impl ClientShellState {
         }
     }
 
-    fn push_focused_pane_event(&self, event: ClientPaneInputEvent, outcome: &mut ClientShellInput) {
-        if let Some(target) = self.dock_input_target() {
-            super::push_target_event(target, event, outcome);
-            return;
+    fn search_opening(&self) -> bool {
+        self.dock_search_selected()
+            && self.dock_focus_when_ready
+            && self.dock_notice.is_none()
+            && self
+                .dock_layout_size
+                .is_some_and(|(cols, rows)| self.dock_surface_size(cols, rows).is_some())
+    }
+
+    fn focused_terminal_target(&self) -> Option<ClientInputTarget> {
+        // A query typed before the search PTY opens must never reach the shell.
+        if self.search_opening() {
+            return None;
         }
-        if let Some(pane_id) = self.focused_pane_id() {
-            super::push_target_event(ClientInputTarget::Pane(pane_id), event, outcome);
+        self.dock_input_target()
+            .or_else(|| self.focused_pane_id().map(ClientInputTarget::Pane))
+    }
+
+    fn push_focused_pane_event(&self, event: ClientPaneInputEvent, outcome: &mut ClientShellInput) {
+        if let Some(target) = self.focused_terminal_target() {
+            super::push_target_event(target, event, outcome);
         }
     }
 }

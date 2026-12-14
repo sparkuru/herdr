@@ -65,6 +65,7 @@ impl DockRenderPipeline {
             revision: 1,
             endpoint: "local".into(),
             workspace_id: snapshot.focused_workspace_id,
+            workspace_key: None,
             tab_id: snapshot.focused_tab_id,
             first_pane_id: None,
             cwd: None,

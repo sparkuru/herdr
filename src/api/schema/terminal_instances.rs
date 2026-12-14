@@ -15,6 +15,9 @@ pub struct TerminalInstanceContext {
     pub revision: u64,
     pub endpoint: String,
     pub workspace_id: Option<String>,
+    /// Opaque session-scoped key for plugin state restored with this workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_key: Option<String>,
     pub tab_id: Option<String>,
     pub first_pane_id: Option<String>,
     pub cwd: Option<String>,
@@ -133,6 +136,7 @@ mod tests {
             revision: 2,
             endpoint: "local".into(),
             workspace_id: Some("w1".into()),
+            workspace_key: None,
             tab_id: Some("t1".into()),
             first_pane_id: Some("w1:p1".into()),
             cwd: None,

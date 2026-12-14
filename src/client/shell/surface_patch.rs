@@ -172,10 +172,17 @@ impl ClientShellState {
         if let Some(reason) = fast_path_blocker {
             crate::render_prof::event(reason);
         }
-        let fast_path_area = fast_path_blocker.is_none().then(|| {
-            let (cols, rows) = self.last_composed_size.unwrap_or_default();
-            self.layout(cols, rows).pane_surface
-        });
+        let fast_path_area = fast_path_blocker
+            .is_none()
+            .then(|| {
+                let (cols, rows) = self.last_composed_size.unwrap_or_default();
+                self.layout(cols, rows).pane_surface
+            })
+            // During a resize the retained source can still cover the new outer
+            // border. Full composition clips it to the current pane rectangle.
+            .filter(|area| {
+                current.frame.width <= area.width && current.frame.height <= area.height
+            });
         let composed_patch = fast_path_area.map(|area| ClientComposedSurfacePatch {
             rows: patch
                 .rows

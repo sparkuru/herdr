@@ -795,9 +795,14 @@ fn sidebar_row_click(screen: &str, label: &str) -> Vec<u8> {
     let sidebar_width = screen
         .lines()
         .find_map(|line| {
+            // A framed desktop has both an outer edge and an activity
+            // divider before column seven. A notice has only its own edge.
+            if line.starts_with('│') && !line.chars().skip(1).take(6).any(|c| c == '│') {
+                return None;
+            }
             line.chars()
-                .position(|character| character == '│')
-                .filter(|column| *column > 0)
+                .enumerate()
+                .find_map(|(column, character)| (column >= 7 && character == '│').then_some(column))
         })
         .expect("visible sidebar boundary");
     let row = screen
