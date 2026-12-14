@@ -1,6 +1,6 @@
 # herdr
 
-some diy impl or fix for herdr.
+diy impl and fixes for herdr.
 
 fork from [herdrdev/herdr](https://github.com/herdrdev/herdr.git) v0.9.5.
 
@@ -14,6 +14,13 @@ original readme check [herdr-README](./herdr-README.md).
 - function
   - [ ] spaces/agents sessions recover mechanism.
   - [ ] workgroup.herdr: spaces workgroup profile.
+  - [ ] append docked sidebar (vscodium view):
+    - [x] workspace files tree
+    - [x] git status
+    - [x] workspace file/context search
+    - [ ] live preview, code highlight; quick preview for md/images when clicking a URL in the agent-cli
+    - [ ] trellis/heap status plugin
+    - [ ] workspace tips
   - [ ] ...
 
 ## usage
@@ -23,9 +30,10 @@ original readme check [herdr-README](./herdr-README.md).
 git clone https://github.com/sparkuru/herdr.git herdr
 cd herdr
 ./hako just build
+
+# dist file
+target/release/herdr --version
 ```
-
-
 
 ## license
 
