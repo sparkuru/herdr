@@ -259,3 +259,38 @@ Completed stage two with a framed desktop activity bar, Space pins and read-only
 ### Next Steps
 
 - Wait for authorization for central preview.
+
+
+## Session 8: Central file preview and workspace acceptance
+<!-- trellis-session: v=2 fp=142bf5fa0fb3ac73 -->
+
+**Date**: 2026-12-14
+**Task**: Central file preview and workspace acceptance
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Delivered client-local text and image previews and reviewed all eight parent acceptance criteria.
+
+### Main Changes
+
+- Installed the Linux build and transferred the default live session. Archived stage 3 and retained the parent for separate closure.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d05b8183` | feat: add local text and image previews to the files panel |
+
+### Testing
+
+- [OK] Linux lint, 4281 Rust tests, 19 plugin tests and live Kitty interaction passed. 18 Rust tests skipped. The separate native CoW benchmark requires a supporting filesystem.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Parent acceptance is recorded. Await authorization to archive the parent.
