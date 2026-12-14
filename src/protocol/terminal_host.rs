@@ -18,6 +18,20 @@ pub(crate) const MAX_SURFACE_DIMENSION: u16 = 4096;
 /// The public API and the plugin context file use one shared contract.
 pub(crate) use crate::api::schema::TerminalInstanceContext as Context;
 
+impl Context {
+    /// A geometry or revision change alone doesn't invalidate a local file selection.
+    pub(crate) fn same_file_context(&self, other: &Self) -> bool {
+        self.visible
+            && other.visible
+            && self.endpoint == other.endpoint
+            && self.workspace_id == other.workspace_id
+            && self.workspace_key == other.workspace_key
+            && self.tab_id == other.tab_id
+            && self.first_pane_id == other.first_pane_id
+            && self.cwd == other.cwd
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Entry {
     pub plugin_id: String,
@@ -91,6 +105,8 @@ pub(crate) enum StatusEvent {
     Pending {
         instance_id: String,
         message: String,
+        #[serde(default)]
+        geometry_only: bool,
     },
     Failed {
         instance_id: String,
@@ -105,6 +121,21 @@ pub(crate) enum StatusEvent {
     },
 }
 
+/// One activation in a local terminal host, retained across coalesced frames.
+/// A missing attachment means no action. A null path explicitly closes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FilePreview {
+    pub serial: u64,
+    pub focus_request_id: u64,
+    pub path: Option<String>,
+}
+
+impl FilePreview {
+    pub(crate) fn valid_path(path: &str) -> bool {
+        path.len() <= 3000 && !path.contains('\0') && std::path::Path::new(path).is_absolute()
+    }
+}
+
 /// Every frame is a full, independently recoverable replacement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Frame {
@@ -112,6 +143,8 @@ pub(crate) struct Frame {
     pub instance_id: String,
     pub revision: u64,
     pub context_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<FilePreview>,
     pub frame: FrameData,
     pub mouse_reporting: bool,
     pub sgr_pixel_mouse: bool,
@@ -192,6 +225,7 @@ mod tests {
             instance_id: "terminal-a".into(),
             revision: 1,
             context_revision: 1,
+            preview: None,
             frame: FrameData::from_ratatui_buffer(
                 &ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 4, 2)),
                 None,

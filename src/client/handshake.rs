@@ -80,7 +80,7 @@ fn direct_graphics_capability(
 }
 
 #[cfg(unix)]
-fn direct_graphics_profile_allowed() -> bool {
+pub(super) fn direct_graphics_profile_allowed() -> bool {
     let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
     let term = std::env::var("TERM").unwrap_or_default();
     direct_graphics_profile_values(
@@ -96,7 +96,7 @@ fn direct_graphics_profile_allowed() -> bool {
 }
 
 #[cfg(not(unix))]
-fn direct_graphics_profile_allowed() -> bool {
+pub(super) fn direct_graphics_profile_allowed() -> bool {
     false
 }
 

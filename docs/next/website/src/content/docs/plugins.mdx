@@ -105,6 +105,18 @@ follow the first Pane in the current Tab again. The optional context field
 `workspace_key` identifies a restored Space within its session. Without it,
 the plugin disables pinning. The footer offers pin, unpin and refresh. Unpin is disabled until a folder is pinned.
 
+Click a file in the tree or Git view, or press Enter or Space on its row, to
+preview it over the terminal. Select another file to replace the preview.
+Use the wheel over the preview or Page Up and Page Down to scroll text.
+Press Esc or click the terminal area to close the preview and resume typing.
+The first click closes the preview without sending a click to the application.
+
+Preview supports local regular files only. UTF-8 text and code wrap at the
+edge of the preview and are limited to 2 MiB. Static PNG and JPEG images
+require an enabled, compatible Kitty graphics terminal such as Kitty,
+Ghostty or WezTerm. Images are limited to 16 MiB on disk, 8,388,608 pixels
+and 16,384 pixels per side. Symbolic links are skipped.
+
 With ripgrep (`rg`) installed, click **SEARCH** to search the pinned directory
 or the first Pane's directory. Toggle case sensitivity (`Aa`), whole words
 (`ab`) or regular expressions (`.*`). Click a filename to fold its matches.

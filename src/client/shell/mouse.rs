@@ -708,6 +708,18 @@ impl ClientShellState {
     /// Hit-test order determines which overlapping control receives the event;
     /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
+        // A click through the preview must never send an unmatched release to a terminal.
+        if let Some(button) = self.preview_release {
+            match mouse.kind {
+                MouseEventKind::Up(b) if b == button => {
+                    self.preview_release = None;
+                    return;
+                }
+                MouseEventKind::Drag(b) if b == button => return,
+                MouseEventKind::Down(b) if b == button => self.preview_release = None,
+                _ => {}
+            }
+        }
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
         let can_hover = self.config.auto_space_colors
@@ -1809,7 +1821,9 @@ impl ClientShellState {
             return;
         }
 
-        if self.mode == ClientShellMode::Terminal && self.handle_dock_mouse(mouse, outcome) {
+        if self.mode == ClientShellMode::Terminal
+            && (self.preview_mouse(mouse, outcome) || self.handle_dock_mouse(mouse, outcome))
+        {
             return;
         }
 

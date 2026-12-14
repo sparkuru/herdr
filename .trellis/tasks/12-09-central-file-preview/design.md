@@ -21,3 +21,9 @@
 ## 验证
 
 验证文本 / 图片互相切换、A 到 B 的异步完成乱序、右栏继续操作、切回终端时关闭及按键 / 鼠标释放、Unicode / 空白 / 长行 / 截断、PNG / JPEG 和无图形支持。基于现有 popup / Kitty 图形测试验证旧行为与覆盖 / 清理，并在真实支持的终端中执行体验验证。
+
+## 实施决策
+
+复用 png 0.17。JPEG 使用 jpeg-decoder 0.3.2（MIT OR Apache-2.0），关闭默认 Rayon 特性，仅读取 8 位灰度和 RGB。原有依赖没有 JPEG 解码器。文本按 Unicode 字素和显示宽度换行，Tab 每四列对齐，不加入语法高亮。保留现有桌面活动栏布局，预览使用实际 pane_surface。
+
+文件插件显式激活后发送带修订号的 OSC。服务端只把路径、序号和焦点请求 ID 作为可选 JSON 数据附在原宿主帧中。客户端独立读取和解码，切换时丢弃旧接收端。窗口缩放时，Pending.geometry_only 仅在可见归属相同、尺寸变化且未被接管时为真。原客户端忽略新增字段。详细约束见 .trellis/spec/trellis-plus/architecture.md。

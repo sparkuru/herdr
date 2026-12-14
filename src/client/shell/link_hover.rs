@@ -41,6 +41,7 @@ impl ClientShellState {
         self.config.mouse_capture
             && self.mode == ClientShellMode::Terminal
             && self.overlay.is_none()
+            && self.file_preview.is_none()
             && self.popup_terminal_id.is_none()
             && self.outer_focused != Some(false)
             && self.chrome_drag.is_none()

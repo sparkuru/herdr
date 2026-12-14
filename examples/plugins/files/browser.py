@@ -65,10 +65,13 @@ class Browser:
         self.generation = 0
         self.pending: tuple[int, Future] | None = None
         self.due = 0.0
+        # One-shot activation. Moving the cursor or redrawing cannot reopen a
+        # preview dismissed by the client. An empty payload closes the viewer.
+        self.preview: bytes | None = None
 
     @property
     def selection(self) -> Selection | None:
-        """The current file and owning context for a future preview consumer."""
+        """The current file and owning context for explicit preview activation."""
         if self.root and self.items and self.context.get("visible"):
             item = self.items[self.cursor]
             if item.path and not item.directory:
@@ -107,6 +110,8 @@ class Browser:
         cwd = self.context.get("cwd")
         root = pin or (Path(cwd) if cwd and os.path.isabs(cwd) else None)
         if reset or root != self.root or pin != self.pin:
+            if self.root is not None:
+                self.preview = b""
             self.pin, self.root = pin, root
             self.expanded.clear()
             self.snapshot = None
@@ -219,6 +224,9 @@ class Browser:
             self.cursor = self.offset = 0
             self.refresh()
         elif key == "P":
+            # Esc must reach the pin prompt instead of closing the preview
+            # and leaving this panel waiting for input without focus.
+            self.preview = b""
             self.prompt = ""
         elif key == "u":
             self.set_pin(None)
@@ -237,5 +245,14 @@ class Browser:
                 else:
                     self.message = "Collapse a directory first"
                 self.refresh()
-            elif self.selection:
-                self.message = str(self.selection.path)
+            elif key in ("enter", " ") and (selection := self.selection):
+                self.message = str(selection.path)
+                try:
+                    self.preview = self.message.encode("utf-8")
+                except UnicodeEncodeError:
+                    self.message = "Preview needs a UTF-8 path"
+                    self.preview = b""
+                # Keep the base64 marker within the 4096-byte OSC body limit.
+                if len(self.preview) > 3000:
+                    self.message = "Path too long for preview"
+                    self.preview = b""

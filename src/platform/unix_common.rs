@@ -1,5 +1,15 @@
 use std::path::{Path, PathBuf};
 
+pub(crate) fn open_preview_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    // A tree entry can be replaced by a FIFO or symlink between listing and opening.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+}
+
 pub(crate) struct ChildPipe(std::fs::File);
 
 impl ChildPipe {

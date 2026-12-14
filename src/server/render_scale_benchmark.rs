@@ -125,6 +125,7 @@ impl DockRenderPipeline {
             instance_id: "bench-terminal".into(),
             revision: self.revision,
             context_revision: self.context.revision,
+            preview: None,
             frame: crate::protocol::FrameData::from_ratatui_buffer_with_hyperlinks(
                 &buffer, cursor, &links,
             ),

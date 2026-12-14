@@ -913,6 +913,11 @@ pub(crate) struct ClientShellState {
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) popup_terminal_id: Option<String>,
     pub(super) dock_available: bool,
+    pub(super) file_preview: Option<file_preview::FilePreview>,
+    pub(super) preview_worker: preview_worker::PreviewWorker,
+    pub(super) preview_graphics: bool,
+    pub(super) preview_cache: Option<crate::kitty_graphics::HostGraphicsCache>,
+    pub(super) preview_release: Option<crossterm::event::MouseButton>,
     pub(super) search_activity: activity::SearchActivity,
     pub(super) dock_visible: bool,
     pub(super) activity_width: u16,
@@ -1106,6 +1111,11 @@ impl ClientShellState {
             },
             popup_terminal_id: None,
             dock_available: false,
+            file_preview: None,
+            preview_worker: Default::default(),
+            preview_graphics: false,
+            preview_cache: None,
+            preview_release: None,
             search_activity: activity::SearchActivity::Unavailable,
             dock_visible: preferences.dock_visible.unwrap_or(false),
             activity_width: preferences
@@ -1441,6 +1451,9 @@ impl ClientShellState {
         // content comparisons, but retire speculative frames from the old connection.
         if generation_changed {
             self.pending_pane_surface = None;
+        }
+        if generation_changed || endpoint_boot_changed {
+            self.set_file_preview(None);
         }
         self.active_snapshot_generation = generation;
         self.graphics.set_scope(&graphics_scope);

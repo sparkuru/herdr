@@ -1,7 +1,10 @@
 use super::*;
 
 #[cfg(unix)]
-pub(crate) struct ClientGraphicsCheckpoint(crate::kitty_graphics::surface::ClientState);
+pub(crate) struct ClientGraphicsCheckpoint(
+    crate::kitty_graphics::surface::ClientState,
+    Option<crate::kitty_graphics::HostGraphicsCache>,
+);
 
 impl ClientShellState {
     #[cfg(all(test, unix))]
@@ -20,7 +23,7 @@ impl ClientShellState {
 
     #[cfg(unix)]
     pub(crate) fn direct_graphics_checkpoint(&self) -> ClientGraphicsCheckpoint {
-        ClientGraphicsCheckpoint(self.graphics.clone())
+        ClientGraphicsCheckpoint(self.graphics.clone(), self.preview_cache.clone())
     }
 
     #[cfg(unix)]
@@ -29,6 +32,7 @@ impl ClientShellState {
         checkpoint: ClientGraphicsCheckpoint,
     ) {
         self.graphics = checkpoint.0;
+        self.preview_cache = checkpoint.1;
     }
 
     #[cfg(unix)]
@@ -46,7 +50,13 @@ impl ClientShellState {
     }
 
     pub(crate) fn take_pending_graphics_cleanup(&mut self) -> Vec<u8> {
-        self.graphics.take_pending_cleanup()
+        let mut bytes = self.graphics.take_pending_cleanup();
+        if self.file_preview.is_none() {
+            if let Some(mut cache) = self.preview_cache.take() {
+                bytes.extend(cache.clear_bytes());
+            }
+        }
+        bytes
     }
 
     pub(crate) fn set_graphics_cell_size(&mut self, width_px: u32, height_px: u32) {
@@ -73,12 +83,28 @@ impl ClientShellState {
             .popup
             .as_ref()
             .map(|popup| (popup.inner_rect.x, popup.inner_rect.y));
-        self.graphics.encode_output(
+        let mut output = self.graphics.encode_output(
             visibility,
             (layout.pane_surface.x, layout.pane_surface.y),
             popup_origin,
             self.graphics_cell_size,
             occlusion,
-        )
+        );
+        if let Some(image) = self
+            .file_preview
+            .as_ref()
+            .filter(|_| self.preview_graphics && self.endpoint_error.is_none())
+            .and_then(file_preview::FilePreview::image)
+        {
+            output.extend(image.encode(
+                self.preview_cache.get_or_insert_default(),
+                layout.pane_surface,
+                self.graphics_cell_size,
+                occlusion,
+            ));
+        } else if let Some(mut cache) = self.preview_cache.take() {
+            output.push_bytes(cache.clear_bytes());
+        }
+        output
     }
 }

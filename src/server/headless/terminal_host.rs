@@ -324,6 +324,11 @@ impl HeadlessServer {
                     .filter(|host| host.terminal_id.as_str() == instance_id)
                 {
                     host.focused = focused;
+                    if host.plugin_id == "fork.files" && host.entrypoint == "files" {
+                        if let Some(ack) = &host.context_ack {
+                            ack.set_preview_focus(if focused { request.request_id } else { 0 });
+                        }
+                    }
                 }
                 self.sync_terminal_host_focus(client_id);
             }
@@ -525,16 +530,20 @@ impl HeadlessServer {
     /// Invalidate the previous context immediately; publish the replacement
     /// only after the PTY actor has applied its matching geometry.
     fn begin_terminal_host_context_update(&mut self, client_id: u64, mut context: Context) {
-        let Some((instance_id, locked)) = self.clients.get(&client_id).and_then(|client| {
-            let host = client.terminal_host.as_ref()?;
-            Some((
-                host.terminal_id.to_string(),
-                self.app
-                    .state
-                    .direct_attach_resize_locks
-                    .contains(&host.terminal_id),
-            ))
-        }) else {
+        let Some((instance_id, locked, same_owner)) =
+            self.clients.get(&client_id).and_then(|client| {
+                let host = client.terminal_host.as_ref()?;
+                Some((
+                    host.terminal_id.to_string(),
+                    self.app
+                        .state
+                        .direct_attach_resize_locks
+                        .contains(&host.terminal_id),
+                    context.same_file_context(&host.context)
+                        && (context.cols, context.rows) != (host.context.cols, host.context.rows),
+                ))
+            })
+        else {
             return;
         };
         if let Some(host) = self
@@ -573,6 +582,7 @@ impl HeadlessServer {
             0,
             StatusEvent::Pending {
                 instance_id,
+                geometry_only: same_owner && !locked,
                 message: if locked {
                     "Terminal controlled elsewhere".into()
                 } else {
@@ -951,7 +961,7 @@ impl HeadlessServer {
     }
 
     pub(super) fn send_terminal_host_frame(&mut self, client_id: u64) -> bool {
-        let Some((terminal_id, context, revision)) =
+        let Some((terminal_id, context, revision, preview)) =
             self.clients.get(&client_id).and_then(|client| {
                 let host = client.terminal_host.as_ref()?;
                 (client.is_active_shell_client()
@@ -968,6 +978,9 @@ impl HeadlessServer {
                         host.terminal_id.clone(),
                         host.context.clone(),
                         host.frame_revision.saturating_add(1),
+                        host.context_ack
+                            .as_ref()
+                            .and_then(|ack| ack.preview(host.context.revision)),
                     )
                 })
             })
@@ -993,6 +1006,7 @@ impl HeadlessServer {
             instance_id: terminal_id.to_string(),
             revision,
             context_revision: context.revision,
+            preview,
             frame: FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, cursor, &hyperlinks),
             mouse_reporting: runtime.mouse_reporting_enabled(),
             sgr_pixel_mouse: runtime.sgr_pixel_mouse_enabled(),
@@ -1166,6 +1180,7 @@ impl HeadlessServer {
             0,
             StatusEvent::Pending {
                 instance_id: terminal_id.to_string(),
+                geometry_only: false,
                 message: "Terminal controlled elsewhere".into(),
             },
         );

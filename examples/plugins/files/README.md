@@ -19,7 +19,7 @@ Open **Show plugin panel** from the global menu or press the default prefix
 | Action | Mouse | Keyboard |
 | --- | --- | --- |
 | Move selection | Wheel | ↑ / ↓ or k / j |
-| Toggle folder or select file | Click row | Enter or Space |
+| Toggle folder or preview file | Click row | Enter or Space |
 | Expand or collapse folder | | → / ← |
 | Switch Files and Git | Click title | g |
 | Collapse all folders | Click ⊟ | c |
@@ -44,7 +44,11 @@ Tree marks use Git porcelain XY (index, working tree). The Git view lists
 changes throughout the selected directory's worktree. A file can appear in
 both groups. Untracked files appear under Changes. Git output is capped at
 2 MiB and 10,000 changes, with a three-second timeout per command. The panel
-does not edit files or stage changes. File selection shows the path only.
+does not edit files or stage changes.
+
+Click a file or press Enter or Space to preview UTF-8 text, PNG or JPEG
+in the terminal area. Choose another file to replace it. Returning focus to the
+terminal closes the preview. An older host still shows the selected path.
 
 The footer always shows pin, unpin and refresh. Unpin is disabled until a
 folder is pinned.

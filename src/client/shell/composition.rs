@@ -175,7 +175,7 @@ impl ClientShellState {
             );
         }
         let frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
-        let graphics = if self.dock_transition_pending {
+        let mut graphics = if self.dock_transition_pending {
             self.dock_transition_pending = false;
             self.graphics.encode_output(
                 crate::kitty_graphics::surface::Visibility::Hidden,
@@ -187,6 +187,9 @@ impl ClientShellState {
         } else {
             Default::default()
         };
+        if let Some(mut cache) = self.preview_cache.take() {
+            graphics.push_bytes(cache.clear_bytes());
+        }
         crate::client::frame_output::ComposedFrame { frame, graphics }
     }
 
@@ -561,6 +564,15 @@ impl ClientShellState {
             }
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
+        if let Some(preview) = &mut self.file_preview {
+            preview.compose(
+                &mut frame,
+                layout.pane_surface,
+                &self.config.palette,
+                self.preview_graphics && self.graphics_cell_size.is_known(),
+            );
+            occlusion.start_preview(layout.pane_surface);
+        }
         self.hits.notification_toast = Rect::default();
         let has_config_diagnostic = self.config_diagnostic.is_some();
         let active_lifecycle = self

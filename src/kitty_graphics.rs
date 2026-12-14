@@ -51,6 +51,7 @@ struct HostPlacement {
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 enum HostSourceKey {
+    FilePreview,
     Terminal {
         pane_id: PaneId,
         image_id: u32,
@@ -411,6 +412,7 @@ fn host_image_id_for_signature(pane_id: PaneId, signature: ImageSignature) -> u3
 fn host_placement_id(source_key: &HostSourceKey, placement: &KittyImagePlacement) -> u32 {
     let mut hasher = DefaultHasher::new();
     match source_key {
+        HostSourceKey::FilePreview => "client.file-preview".hash(&mut hasher),
         HostSourceKey::Terminal { pane_id, .. } => pane_id.raw().hash(&mut hasher),
         HostSourceKey::ClientSurface { scope, source } => {
             "client.surface".hash(&mut hasher);

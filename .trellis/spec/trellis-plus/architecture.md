@@ -142,7 +142,7 @@ Apply when changing Space creation, restore, failed Pane move recovery, terminal
 
 - `WorkspaceSnapshot.state_nonce: Option<[u64; 2]>` is optional persisted JSON. `WorkspaceStateIdentity::new(id, saved)` derives a key once from the session data directory, Space ID and saved or fresh nonce.
 - `TerminalInstanceContext.workspace_key: Option<String>` is optional JSON. The Files plugin accepts 64 lowercase hex digits and writes `pin-<key>.json` under `HERDR_PLUGIN_STATE_DIR` by atomic replacement.
-- `Browser.selection` returns a plugin-local `Selection(revision, root, path)` or None. Repo-wide changes may refer to a path outside the tree root. Preview transport remains a separate task.
+- `Browser.selection` returns a plugin-local `Selection(revision, root, path)` or None. Repo-wide changes may refer to a path outside the tree root. Explicit activation uses the local preview contract below.
 
 ### 3. Contracts
 
@@ -179,3 +179,60 @@ The search process consumes the same acknowledged context and Space pin as files
 ### Desktop frame geometry
 
 When framing a local desktop, use `ClientShellLayout.content` for menu and toast bounds. Keep the frame inset stable when keyboard navigation temporarily replaces the activity rail. Pane and plugin rectangles already include the inset. Subtract it when converting an absolute drag column to a sidebar width. A change in local host availability can resize the pane even when the dock is closed. An oversized retained surface must fall back to clipped composition until the resized surface arrives. Exercise `activity_bar_controls_left_panels_and_returns_focus_to_console` and `dock_retained_pane_patch_keeps_focused_plugin_cursor`.
+
+## Central file preview
+
+### 1. Scope and trigger
+
+The local `fork.files` entrypoint `files` opens a client-only reader over
+`pane_surface`. Keep the existing dock placement, terminal PTY, Pane graph and
+modal popup priority. Search and SSH endpoints cannot initiate local reads.
+
+### 2. Signatures
+
+The plugin emits OSC `5150;herdr-preview-v1;<revision>;<base64-path>` on
+explicit file activation. An empty payload closes the reader.
+`terminal_host::Frame.preview` is optional JSON with `serial`,
+`focus_request_id` and nullable `path`. Missing preview data means no action.
+`StatusEvent::Pending.geometry_only` defaults to false. Neither extension
+changes a generation-1 core codec.
+
+### 3. Contracts
+
+Check host instance, accepted frame, context revision, current focus request
+and increasing serial before dispatch. Preserve the selection only for an
+unlocked resize with the same visible endpoint, Space ID and key, Tab,
+first Pane and cwd. Release the previous result receiver on close or
+replacement. Keep at most one current read and one queued path per client.
+Compose Kitty previews in their own cache using ID `0x20000000`. Occlude
+terminal images underneath and crop the preview around higher overlays.
+
+### 4. Validation and errors
+
+Accept absolute UTF-8 paths up to 3000 bytes without NUL. Require regular
+files, reject final symlinks and bound reads to 16 MiB. Reject binary data,
+unsupported controls and text over 2 MiB. Bound PNG and JPEG to 8,388,608
+pixels and 16,384 per axis. Show decoding and graphics capability errors
+inside the reader. Keep file I/O and decoding off the client event loop.
+
+### 5. Good, base and bad cases
+
+Selecting B after A displays B even if A finishes late. Old hosts still
+display the path. Replaying a coalesced frame after Esc must never reopen A.
+Clicking the preview consumes both press and release before resuming terminal
+input. Opening a pin prompt dismisses the reader while retaining dock focus.
+
+### 6. Required tests
+
+Run the `file_preview` and `preview_` tests, the endpoint test
+`pending_host_invalidates_old_frames_but_keeps_input_focus` and the Files
+plugin PTY tests. Exercise live image replacement and window resizing in a
+Kitty-compatible terminal. Verify that the original terminal receives the
+next input without stray pixels or a forwarded close click.
+
+### 7. Wrong vs correct
+
+Unconditionally invalidating the entire dock context on Pending closes the
+reader during a window resize. For a geometry-only notification invalidate
+the old dock frame and wait for the resized acknowledgement while keeping
+the reader. A changed owner still clears it immediately.

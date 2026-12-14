@@ -8,3 +8,12 @@
 4. 接入 PNG / JPEG 的有界图片解码与独立客户端图层，复用 Kitty 兼容能力；处理不支持的外层终端、遮挡、缩放和清理，不改冻结图形 wire enum。
 5. 用行为测试覆盖图文切换、迟到结果、焦点切换、右栏操作、损坏 / 超大文件、终端图像重叠及旧 popup 回归；在实际支持的本地终端验证可视效果。
 6. 运行与变更匹配的聚焦测试、Linux lint、协议 / 图形合同与必要文档检查；共享模块变化时运行完整 Linux 测试套件。渲染乘法路径有变化时对比 1 / 15 Pane，不提交或归档除非获得相应授权。
+
+## 2026-12-14 验证记录
+
+- 用户确认启动。桌面文件面板沿用第二阶段的位置，覆盖层按终端区域计算。支持鼠标点击、Enter / Space 激活，滚轮及 Page Up / Down 阅读，Esc 或点击原终端关闭。
+- lab-aio 独立工作区 Linux x86_64：`./hako cargo build --locked`、`./hako just lint` 通过。文件插件 `python3 -B -m unittest discover -s tests/file_plugin` 19 项通过。
+- Kitty 0.41.1 + Xvfb 的独立会话：浏览中文和空白、翻页、切换 PNG / JPEG、关闭与输入均正常。第一次窗口缩放清除了预览，定位到 Pending 通知，再用 lab-aio 构建的修正版从 1240×800 缩至 1140×710 验证 PNG 保留并重新适配。切回文本、Esc 和鼠标关闭均无残留，原 shell 接收输入。
+- lab-aio `./hako just bench-render-scale` 7 项通过、1 项失败。120×40 固定外框，插件可见时 1 / 15 个后台 Space 合计中位数 1359 / 1370 μs（1.01 倍），活动 Pane 1321 / 1452 μs（1.10 倍）。同机阶段 2 记录分别为 1380 / 1414 μs（1.02 倍）和 1390 / 1505 μs（1.08 倍）。该基准衡量宿主和终端合成，不衡量文件解码延迟。独立的 native_file_render_scale_profile 要求 CoW 源文件保留，当前环境走解码回退，原断言保留。
+- 全套测试初次在 70 Pane 交接时报连接提前关闭。调整 HAKO_PIDS_LIMIT=1024、HAKO_TEST_THREADS=2 后交接通过。随后修正新增弹窗测试的样例宽度（10 个字符另加 2 列边框和 1 列滚动条），保持完整文本断言。最终 `just test-one file_preview` 4/4、`just lint`、`just test` 全部通过，包含维护、热路径、集成资产、文档合同和旧协议测试。只验证 Linux x86_64。
+- 最终 lab-aio Linux x86_64 全量 Rust 测试 4281 项通过、18 项跳过。优化构建安装后完成默认服务热交接。核对交接前后 5 个 Space、14 个 Tab、14 个 Pane、6 个 Agent 的归属和 Pane 工作目录，终端实例 ID 随服务重建。用户体验后确认效果并授权提交归档。未运行 Windows 交叉检查。

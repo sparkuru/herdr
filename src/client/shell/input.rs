@@ -700,6 +700,9 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return None;
                 }
+                if self.preview_key(key, outcome) {
+                    return None;
+                }
                 self.focused_terminal_target()
             }
             ClientShellMode::Prefix => {

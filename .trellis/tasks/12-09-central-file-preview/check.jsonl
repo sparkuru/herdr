@@ -9,3 +9,4 @@
 {"file": ".trellis/tasks/12-09-docked-plugin-workspace/research/architecture-evidence.md", "reason": "Current architecture evidence and unresolved tradeoffs"}
 {"file": ".trellis/tasks/12-09-docked-plugin-workspace/research/validation-contract.md", "reason": "Project validation and endpoint compatibility contracts"}
 {"file": ".trellis/tasks/12-09-docked-plugin-workspace/design.md", "reason": "Shared cross phase architecture and compatibility design"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "Stage 3 commit and archive requirements"}

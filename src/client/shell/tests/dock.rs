@@ -39,6 +39,7 @@ fn dock_frame(
         instance_id: instance.into(),
         revision,
         context_revision: context.revision,
+        preview: None,
         frame: FrameData::from_ratatui_buffer_with_hyperlinks(
             &buffer,
             Some(crate::protocol::CursorState {
@@ -56,7 +57,7 @@ fn dock_frame(
     }
 }
 
-fn open_dock() -> ClientShellState {
+pub(super) fn open_dock() -> ClientShellState {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
@@ -798,4 +799,93 @@ fn restored_activity_width_resizes_the_console_on_local_handoff() {
         let size = state.surface_size(100, 30);
         assert_eq!(size.cols, if available { 91 } else { initial.cols });
     }
+}
+
+#[test]
+fn file_preview_wraps_scrolls_and_returns_input_without_forwarding_the_close_click() {
+    let mut state = open_dock();
+    let layout = state.layout(106, 30);
+    let pane = layout.pane_surface;
+    let dock = layout.dock_surface;
+    state.set_file_preview(Some("/repo/demo.rs".into()));
+    let source = format!(
+        "\talpha  beta\r\n{}tail\n{}bottom",
+        "界".repeat(55),
+        "\n".repeat(34)
+    );
+    state
+        .file_preview
+        .as_mut()
+        .unwrap()
+        .show(Ok(preview::Content::Text(source)));
+    let frame = state.compose(106, 30).unwrap();
+    let visible = frame_rows(&frame.frame).join("\n");
+    assert!(visible.contains("    alpha  beta"));
+    assert!(visible.contains("tail"));
+    assert!(visible.contains("DEMO"));
+    assert!(!visible.contains("LIVE"));
+    assert!(!visible.contains("bottom"));
+    let scroll = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::PageDown,
+        KeyModifiers::empty(),
+    ))]);
+    assert!(scroll.dock_events.is_empty() && scroll.requests.is_empty());
+    assert!(frame_rows(&state.compose(106, 30).unwrap().frame)
+        .join("\n")
+        .contains("bottom"));
+    let select = state.handle_raw_events(vec![
+        click(MouseEventKind::Down(MouseButton::Left), dock.x, dock.y),
+        click(MouseEventKind::Up(MouseButton::Left), dock.x, dock.y),
+    ]);
+    assert_eq!(select.dock_events.len(), 2);
+    state.set_file_preview(Some("/repo/new.rs".into()));
+    assert!(frame_rows(&state.compose(106, 30).unwrap().frame)
+        .join("\n")
+        .contains("new.rs"));
+    let close = state.handle_raw_events(vec![
+        click(
+            MouseEventKind::Down(MouseButton::Left),
+            pane.x + 1,
+            pane.y + 1,
+        ),
+        click(
+            MouseEventKind::Up(MouseButton::Left),
+            pane.x + 1,
+            pane.y + 1,
+        ),
+    ]);
+    assert!(close.requests.is_empty());
+    assert!(!state.dock_is_focused());
+    assert!(state.file_preview.is_none());
+    assert_eq!(state.layout(106, 30), layout);
+    assert!(frame_rows(&state.compose(106, 30).unwrap().frame)
+        .join("\n")
+        .contains("LIVE"));
+    let next = state.handle_input_bytes(b"x");
+    assert!(
+        matches!(next.requests.as_slice(), [ClientMessage::ClientShellPaneInput { pane_id, .. }] if pane_id == "pane_1")
+    );
+}
+
+#[test]
+fn file_preview_closes_on_escape_and_context_change_but_survives_resize() {
+    let mut state = open_dock();
+    state.set_file_preview(Some("/repo/example".into()));
+    let mut outcome = ClientShellInput::default();
+    state.set_dock_layout_size(106, 32, &mut outcome);
+    let mut next = context(&state, 2);
+    next.rows = state.dock_surface_size(106, 32).unwrap().rows;
+    assert!(state.set_dock_context("instance-a", &next));
+    assert!(state.file_preview.is_some());
+    next.revision += 1;
+    next.cwd = Some("/other".into());
+    assert!(state.set_dock_context("instance-a", &next));
+    assert!(state.file_preview.is_none());
+    state.set_file_preview(Some("/other/example".into()));
+    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::Esc,
+        KeyModifiers::empty(),
+    ))]);
+    assert!(state.file_preview.is_none());
+    assert!(!state.dock_is_focused());
 }

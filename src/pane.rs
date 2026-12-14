@@ -249,6 +249,8 @@ pub(crate) enum AgentDetection {
 pub(crate) struct HostContextAck {
     expected: AtomicU64,
     confirmed: AtomicU64,
+    preview_focus: AtomicU64,
+    preview: Mutex<Option<(u64, crate::protocol::terminal_host::FilePreview)>>,
 }
 
 impl HostContextAck {
@@ -256,7 +258,64 @@ impl HostContextAck {
         Self {
             expected: AtomicU64::new(revision),
             confirmed: AtomicU64::new(0),
+            preview_focus: AtomicU64::new(0),
+            preview: Mutex::new(None),
         }
+    }
+
+    /// Only the local Files entrypoint arms this optional marker. A focus
+    /// request ID also lets the client reject output crossing a focus change.
+    pub(crate) fn set_preview_focus(&self, request_id: u64) {
+        self.preview_focus.store(request_id, Ordering::Release);
+    }
+
+    fn record_preview(&self, revision: u64, payload: &[u8]) {
+        use crate::protocol::terminal_host::FilePreview;
+        use base64::Engine;
+
+        let focus_request_id = self.preview_focus.load(Ordering::Acquire);
+        if focus_request_id == 0 || revision == 0 || revision != self.expected() {
+            return;
+        }
+        let path = if payload.is_empty() {
+            None
+        } else {
+            let Some(path) = base64::engine::general_purpose::STANDARD
+                .decode(payload)
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .filter(|value| FilePreview::valid_path(value))
+            else {
+                return;
+            };
+            Some(path)
+        };
+        if let Ok(mut current) = self.preview.lock() {
+            let serial = current
+                .as_ref()
+                .map_or(1, |(_, old)| old.serial.saturating_add(1));
+            *current = Some((
+                revision,
+                FilePreview {
+                    serial,
+                    focus_request_id,
+                    path,
+                },
+            ));
+        }
+    }
+
+    pub(crate) fn preview(
+        &self,
+        revision: u64,
+    ) -> Option<crate::protocol::terminal_host::FilePreview> {
+        let focus = self.preview_focus.load(Ordering::Acquire);
+        if focus == 0 {
+            return None;
+        }
+        let current = self.preview.lock().ok()?;
+        let (owner, preview) = current.as_ref()?;
+        (*owner == revision && focus == preview.focus_request_id).then(|| preview.clone())
     }
 
     pub(crate) fn expect(&self, revision: u64) {

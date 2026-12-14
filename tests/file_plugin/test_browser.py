@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -211,6 +212,15 @@ class BrowserTests(unittest.TestCase):
         output.clear()
         os.write(master, b"\x1b[<0;6;3M")
         expect(b"nested")
+        os.write(master, b"\x1b[<0;6;4M")
+        marker = b"herdr-preview-v1;1;" + base64.b64encode(os.fsencode(child / "nested")) + b"\x07"
+        expect(marker)
+        os.write(master, b"\r")
+        expect(marker)
+        os.write(master, b"P")
+        expect(b"herdr-preview-v1;1;\x07")
+        os.write(master, b"\x1b\r")
+        expect(marker)
         (self.a / "automatic").touch()
         expect(b"automatic")
         (self.a / "manual").touch()
@@ -220,6 +230,7 @@ class BrowserTests(unittest.TestCase):
         expect(b"No Git worktree")
         (self.b / "switched").touch()
         context.write_text(json.dumps(dict(self.ctx, revision=2, cols=22, cwd=str(self.b))))
+        expect(b"herdr-preview-v1;2;\x07")
         expect(b"herdr-context-ack-v1;2")
         output.clear()
         os.write(master, b"g")

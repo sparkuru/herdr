@@ -33,6 +33,8 @@ pub(super) struct TerminalHostClient {
     desired: Option<ClientSurfaceSize>,
     sent_geometry: Option<Option<ClientSurfaceSize>>,
     sent_focus: Option<bool>,
+    preview_focus: Option<u64>,
+    preview_serial: u64,
     pending_context: Option<(String, Context)>,
     pending_frame: Option<Frame>,
     attempted_open: bool,
@@ -53,6 +55,8 @@ impl TerminalHostClient {
             desired: None,
             sent_geometry: None,
             sent_focus: None,
+            preview_focus: None,
+            preview_serial: 0,
             pending_context: None,
             pending_frame: None,
             attempted_open: false,
@@ -73,7 +77,13 @@ impl TerminalHostClient {
             action,
         };
         let message = terminal_host::request_message(&request).ok()?;
-        (endpoints.send_to(&lease.endpoint, &message) == EndpointSendOutcome::Sent).then_some(id)
+        if endpoints.send_to(&lease.endpoint, &message) != EndpointSendOutcome::Sent {
+            return None;
+        }
+        if let RequestAction::Focus { focused, .. } = request.action {
+            self.preview_focus = focused.then_some(id);
+        }
+        Some(id)
     }
 
     fn matches(&self, endpoint: &ClientEndpointId, generation: u64, boot: &str) -> bool {
@@ -354,6 +364,22 @@ impl TerminalHostClient {
         }
         if let Some(frame) = self.pending_frame.as_ref() {
             if shell.set_dock_frame(frame.clone()) {
+                // A host frame may be coalesced or repeated. Consume an
+                // activation once, only after the shell accepts its context.
+                if let Some(preview) = &frame.preview {
+                    if self.preview_focus == Some(preview.focus_request_id)
+                        && preview.serial > self.preview_serial
+                        && preview
+                            .path
+                            .as_deref()
+                            .is_none_or(terminal_host::FilePreview::valid_path)
+                    {
+                        self.preview_serial = preview.serial;
+                        if shell.dock_is_focused() {
+                            shell.set_file_preview(preview.path.as_deref().map(Into::into));
+                        }
+                    }
+                }
                 self.pending_frame = None;
                 repaint = true;
             }
@@ -402,6 +428,8 @@ impl TerminalHostClient {
                     shell.set_dock_visible(true, &mut outcome);
                 }
                 self.instance = Some(instance_id.clone());
+                self.preview_focus = None;
+                self.preview_serial = 0;
                 self.sent_geometry = None;
                 self.sent_focus = None;
                 self.pending_context = None;
@@ -430,10 +458,15 @@ impl TerminalHostClient {
             StatusEvent::Pending {
                 instance_id,
                 message,
+                geometry_only,
             } if self.instance.as_deref() == Some(instance_id.as_str()) => {
                 self.pending_context = None;
                 self.pending_frame = None;
-                shell.invalidate_dock_context();
+                if geometry_only {
+                    shell.invalidate_dock_geometry();
+                } else {
+                    shell.invalidate_dock_context();
+                }
                 shell.set_dock_notice(Some(message));
                 outcome.repaint = true;
             }
@@ -741,6 +774,7 @@ mod tests {
             instance_id: "instance-a".into(),
             revision: 1,
             context_revision: 3,
+            preview: None,
             frame: crate::protocol::FrameData::from_ratatui_buffer(
                 &ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(
                     0, 0, size.cols, size.rows,
@@ -774,6 +808,7 @@ mod tests {
         host.desired = Some(size);
         host.sent_geometry = Some(Some(size));
         host.sent_focus = Some(true);
+        host.preview_focus = Some(42);
         let context = Context {
             version: 1,
             revision: 1,
@@ -793,6 +828,11 @@ mod tests {
             instance_id: "instance-a".into(),
             revision: 1,
             context_revision: 1,
+            preview: Some(terminal_host::FilePreview {
+                serial: 1,
+                focus_request_id: 42,
+                path: None,
+            }),
             frame: crate::protocol::FrameData::from_ratatui_buffer(
                 &ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(
                     0, 0, size.cols, size.rows,
@@ -811,6 +851,7 @@ mod tests {
             &mut shell,
             &endpoints
         ));
+        assert_eq!(host.preview_serial, 1);
         sent.lock().unwrap().clear();
 
         for (workspace, tab) in [("w2", "t2"), ("w1", "t1")] {
@@ -828,7 +869,9 @@ mod tests {
 
         let mut late = frame.clone();
         late.revision = 2;
+        late.preview.as_mut().unwrap().serial = 2;
         assert!(!host.frame(&ClientEndpointId::Local, 7, late, &mut shell, &endpoints));
+        assert_eq!(host.preview_serial, 1);
         let mut fresh_context = context;
         fresh_context.revision = 2;
         host.status(
@@ -847,6 +890,8 @@ mod tests {
         );
         let mut fresh_frame = frame;
         fresh_frame.revision = 3;
+        fresh_frame.preview.as_mut().unwrap().serial = 3;
+        fresh_frame.preview.as_mut().unwrap().focus_request_id = 41;
         fresh_frame.context_revision = 2;
         assert!(host.frame(
             &ClientEndpointId::Local,
@@ -856,6 +901,7 @@ mod tests {
             &endpoints
         ));
         assert!(host.pending_frame.is_none());
+        assert_eq!(host.preview_serial, 1);
     }
 
     #[test]
@@ -1132,6 +1178,7 @@ mod tests {
             instance_id: "instance-a".into(),
             revision: 1,
             context_revision: 2,
+            preview: None,
             frame: crate::protocol::FrameData::from_ratatui_buffer(
                 &ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(
                     0, 0, size.cols, size.rows,
@@ -1150,6 +1197,7 @@ mod tests {
             &mut shell,
             &endpoints,
         ));
+        shell.set_file_preview(Some("/repo/example.txt".into()));
         let pending = host.status(
             &ClientEndpointId::Local,
             7,
@@ -1159,12 +1207,18 @@ mod tests {
                 event: StatusEvent::Pending {
                     instance_id: "instance-a".into(),
                     message: "Waiting for terminal size".into(),
+                    geometry_only: true,
                 },
             },
             &mut shell,
             &mut endpoints,
         );
         assert!(pending.repaint);
+        assert!(shell.dock_is_focused());
+        // The old plugin frame is invalid, but preview scrolling must
+        // still be consumed locally while waiting for the new size.
+        let page_down = shell.handle_input_bytes(b"\x1b[6~");
+        assert!(page_down.dock_events.is_empty() && page_down.requests.is_empty());
         assert!(shell.dock_is_focused());
         assert!(!shell.set_dock_context("instance-a", &context));
         let mut old_frame = frame.clone();
@@ -1302,6 +1356,7 @@ mod tests {
             instance_id: "instance-a".into(),
             revision: 1,
             context_revision: 1,
+            preview: None,
             frame: crate::protocol::FrameData::from_ratatui_buffer(
                 &Buffer::empty(Rect::new(0, 0, size.cols, size.rows)),
                 None,

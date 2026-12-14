@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import codecs
 import json
 import os
@@ -210,6 +211,10 @@ def draw(browser: Browser, acknowledge: bool) -> None:
             output.append(f"\x1b[{row};1H{content}\x1b[0m")
     elif browser.message and start == 2:
         line(rows, browser.message, "33")
+    if browser.preview is not None:
+        payload = base64.b64encode(browser.preview).decode("ascii")
+        output.append(f"\x1b]5150;herdr-preview-v1;{ctx['revision']};{payload}\x07")
+        browser.preview = None
     present(output, ctx, acknowledge)
 
 

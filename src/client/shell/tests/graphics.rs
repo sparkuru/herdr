@@ -599,3 +599,66 @@ fn dock_resize_hides_stale_kitty_placements_and_restores_main_images() {
     let restored = state.compose(106, 30).expect("restored graphics");
     assert!(is_placed(&restored.graphics.into_inline_bytes(), old_point));
 }
+
+#[test]
+fn file_preview_graphics_are_local_and_restore_terminal_pixels_after_replacement() {
+    let mut state = super::dock::open_dock();
+    let layout = state.layout(106, 30);
+    let origin = (layout.pane_surface.x, layout.pane_surface.y);
+    let mut underlying = surface();
+    add_main_image(&mut underlying, layout, origin, 92);
+    state.set_pane_surface(underlying.clone());
+    assert!(is_placed(
+        &state.compose(106, 30).unwrap().graphics.into_inline_bytes(),
+        origin
+    ));
+
+    state.set_file_preview(Some("/repo/x.png".into()));
+    state
+        .file_preview
+        .as_mut()
+        .unwrap()
+        .show(Ok(preview::Content::Image {
+            width: 2,
+            height: 2,
+            rgba: vec![255; 16],
+        }));
+    let fallback = state.compose(106, 30).unwrap();
+    assert!(frame_rows(&fallback.frame)
+        .join("\n")
+        .contains("requires Kitty"));
+    assert!(!is_placed(&fallback.graphics.into_inline_bytes(), origin));
+    state.set_preview_graphics(true);
+    let bytes = state.compose(106, 30).unwrap().graphics.into_inline_bytes();
+    assert!(String::from_utf8_lossy(&bytes).contains("a=t"));
+    assert!(!is_placed(&bytes, origin));
+    let replay = state.compose(106, 30).unwrap().graphics.into_inline_bytes();
+    assert!(!String::from_utf8_lossy(&replay).contains("a=t"));
+    let mut popup_surface = surface_with_popup();
+    // Reserve two borders and a scrollbar alongside the ten text cells.
+    popup_surface.popup.as_mut().unwrap().width =
+        Some(crate::protocol::ClientShellPopupSize::Cells(13));
+    add_main_image(&mut popup_surface, layout, origin, 92);
+    state.set_pane_surface(popup_surface);
+    let popup = state.compose(106, 30).unwrap();
+    assert!(frame_rows(&popup.frame).join("\n").contains("popup-live"));
+    let press = state.handle_input_bytes(b"x");
+    assert!(matches!(
+        press.requests.as_slice(),
+        [ClientMessage::ClientShellPopupInput { .. }]
+    ));
+    assert!(press.dock_events.is_empty());
+
+    state.set_pane_surface(underlying);
+    state.set_file_preview(Some("/repo/x.txt".into()));
+    state
+        .file_preview
+        .as_mut()
+        .unwrap()
+        .show(Ok(preview::Content::Text("replacement".into())));
+    let text = state.compose(106, 30).unwrap();
+    assert!(String::from_utf8_lossy(&text.graphics.into_inline_bytes()).contains("a=d,d=I"));
+    state.set_file_preview(None);
+    let restored = state.compose(106, 30).unwrap();
+    assert!(is_placed(&restored.graphics.into_inline_bytes(), origin));
+}

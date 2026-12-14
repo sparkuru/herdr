@@ -60,6 +60,7 @@ pub(crate) enum Visibility {
 pub(crate) struct Occlusion {
     regions: Vec<Rect>,
     popup_start: usize,
+    preview_start: usize,
 }
 
 impl Occlusion {
@@ -67,6 +68,11 @@ impl Occlusion {
         if !rect.is_empty() {
             self.regions.push(rect);
         }
+    }
+
+    pub(crate) fn start_preview(&mut self, rect: Rect) {
+        self.cover(rect);
+        self.preview_start = self.regions.len();
     }
 
     pub(crate) fn start_popup(&mut self, rect: Rect) {
@@ -126,21 +132,38 @@ impl Occlusion {
         } else {
             &self.regions
         };
-        let mut pieces = vec![GridPiece::whole(placement)];
+        Self::crop(
+            regions,
+            (
+                origin.0.saturating_add(placement.x),
+                origin.1.saturating_add(placement.y),
+            ),
+            GridPiece::whole(placement),
+            limit,
+        )
+    }
+
+    fn crop(
+        regions: &[Rect],
+        origin: (u16, u16),
+        whole: GridPiece,
+        limit: usize,
+    ) -> Option<Vec<GridPiece>> {
+        let mut pieces = vec![whole];
         // Pixel offsets shrink an image inside its cells, so cell overlap is exact.
-        let x = u32::from(origin.0.saturating_add(placement.x));
-        let y = u32::from(origin.1.saturating_add(placement.y));
+        let x = u32::from(origin.0);
+        let y = u32::from(origin.1);
         let covered_span = |start: u16, end: u16, image_start: u32, len: u32| {
             let first = u32::from(start).saturating_sub(image_start);
             let last = u32::from(end).saturating_sub(image_start).min(len);
             (first < last).then_some((first, last))
         };
         for rect in regions {
-            let Some((col_start, col_end)) = covered_span(rect.x, rect.right(), x, placement.cols)
+            let Some((col_start, col_end)) = covered_span(rect.x, rect.right(), x, whole.cols)
             else {
                 continue;
             };
-            let Some((row_start, row_end)) = covered_span(rect.y, rect.bottom(), y, placement.rows)
+            let Some((row_start, row_end)) = covered_span(rect.y, rect.bottom(), y, whole.rows)
             else {
                 continue;
             };
@@ -540,6 +563,127 @@ impl ClientState {
     }
 }
 
+// A single local slot, outside legacy (10k..910k), native (bit 30) and
+// direct API (bit 31) IDs. Never send the asset over endpoint codecs.
+const PREVIEW_IMAGE_ID: u32 = 0x2000_0000;
+
+pub(crate) struct PreviewImage {
+    width: u32,
+    height: u32,
+    pixels: Arc<[u8]>,
+    generation: u64,
+}
+
+impl PreviewImage {
+    pub(crate) fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            width,
+            height,
+            pixels: rgba.into(),
+            generation: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn encode(
+        &self,
+        cache: &mut HostGraphicsCache,
+        area: Rect,
+        cell: HostCellSize,
+        occlusion: &Occlusion,
+    ) -> GraphicsOutput {
+        let inner = area.inner(ratatui::layout::Margin::new(1, 1));
+        if inner.is_empty() || !cell.is_known() {
+            return GraphicsOutput::from_bytes(cache.clear_bytes());
+        }
+        let ratio = (f64::from(self.width) * f64::from(cell.height_px))
+            / (f64::from(self.height) * f64::from(cell.width_px));
+        let cols = ((f64::from(inner.height) * ratio).round() as u16).clamp(1, inner.width);
+        let rows = ((f64::from(inner.width) / ratio).round() as u16).clamp(1, inner.height);
+        let x = inner.x + (inner.width - cols) / 2;
+        let y = inner.y + (inner.height - rows) / 2;
+        let grid = GridPiece {
+            col: 0,
+            row: 0,
+            cols: cols.into(),
+            rows: rows.into(),
+        };
+        let pieces = Occlusion::crop(
+            &occlusion.regions[occlusion.preview_start..],
+            (x, y),
+            grid,
+            MAX_EXTRA_CROP_PIECES + 1,
+        )
+        .unwrap_or_default();
+        let placements = pieces
+            .into_iter()
+            .enumerate()
+            .map(|(index, piece)| {
+                let (source_x, source_width) = piece_source_span(
+                    piece.col,
+                    piece.cols,
+                    grid.cols,
+                    cell.width_px,
+                    0,
+                    self.width,
+                );
+                let (source_y, source_height) = piece_source_span(
+                    piece.row,
+                    piece.rows,
+                    grid.rows,
+                    cell.height_px,
+                    0,
+                    self.height,
+                );
+                HostPlacement {
+                    raw_data: Some(Arc::clone(&self.pixels)),
+                    // Unused for explicitly assigned host image IDs.
+                    pane_id: PaneId::from_raw(1),
+                    host_image_id: Some(PREVIEW_IMAGE_ID),
+                    source_key: HostSourceKey::FilePreview,
+                    area: Rect::new(
+                        x + piece.col as u16,
+                        y + piece.row as u16,
+                        piece.cols as u16,
+                        piece.rows as u16,
+                    ),
+                    cell_size: cell,
+                    scrollback_offset: 0,
+                    placement: KittyImagePlacement {
+                        image_id: 1,
+                        placement_id: index as u32 + 1,
+                        z: 0,
+                        x_offset: 0,
+                        y_offset: 0,
+                        image_width: self.width,
+                        image_height: self.height,
+                        format: KittyImageFormat::Rgba,
+                        data_len: self.pixels.len(),
+                        data_fingerprint: self.generation,
+                        source_file: None,
+                        data: Vec::new(),
+                        render: KittyPlacementRenderInfo {
+                            pixel_width: piece.cols.saturating_mul(cell.width_px),
+                            pixel_height: piece.rows.saturating_mul(cell.height_px),
+                            grid_cols: piece.cols,
+                            grid_rows: piece.rows,
+                            viewport_col: 0,
+                            viewport_row: 0,
+                            source_x,
+                            source_y,
+                            source_width,
+                            source_height,
+                        },
+                    },
+                }
+            })
+            .collect::<Vec<_>>();
+        cache.request_placement_replay();
+        encode_graphics_output(cache, &placements)
+    }
+}
+
 pub(crate) const NATIVE_TRANSFER_BIT: u64 = 1 << 63;
 pub(crate) const NATIVE_SLOT_BIT: u32 = 1 << 29;
 
@@ -699,7 +843,7 @@ pub(crate) fn collect_scene(
                 target,
                 image_id: *image_id,
             },
-            HostSourceKey::ClientSurface { .. } => continue,
+            HostSourceKey::ClientSurface { .. } | HostSourceKey::FilePreview => continue,
         };
         let Some((clipped, _)) = clipped_placement(&placement) else {
             continue;
