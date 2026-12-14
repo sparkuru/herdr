@@ -13,6 +13,7 @@
 - `.trellis/tasks/archive/2026-12/12-09-agent-sidebar-ask-indicator/`: Codex pending-question indication and retirement of the deleted fork release wrapper, completed in `a702bc17`; task artifacts record implementation and verification.
 - `.trellis/tasks/archive/2026-12/12-09-docked-plugin-host/`: the first stage of the docked plugin workspace, implemented and verified in `31da2d81`.
 - `.trellis/tasks/archive/2026-12/12-09-file-git-plugin/`: stage 2 file tree, Git status, search and desktop activity bar completed in `4aec7691`.
+- `.trellis/tasks/archive/2026-12/12-09-central-file-preview/`: stage 3 local text and image preview completed in `d05b8183`.
 
 ## Requirements and sources
 
@@ -28,7 +29,7 @@
 - mode: guided
 - serial authorization: none
 - active task: none.
-- next pulse: stage 3 central file preview remains in planning pending user authorization.
+- next pulse: parent `.trellis/tasks/12-09-docked-plugin-workspace/` passed local Linux acceptance. All three children are archived. Parent archive awaits authorization.
 
 ## Ordered work
 
@@ -38,6 +39,7 @@
 | 2 | `.trellis/tasks/archive/2026-12/12-08-fork-release-no-self-update/` | completed | Five Linux-hosted release targets and `just check` passed; Windows installer runtime limitations are recorded in the task. |
 | 3 | `.trellis/tasks/archive/2026-12/12-09-docked-plugin-host/` | completed | Implementation and Linux acceptance checks passed; work committed as `31da2d81`. |
 | 4 | `.trellis/tasks/archive/2026-12/12-09-file-git-plugin/` | completed | Linux checks and live desktop verification passed. The separate CoW benchmark limitation is recorded in the task. |
+| 5 | `.trellis/tasks/archive/2026-12/12-09-central-file-preview/` | completed | Linux tests and live Kitty checks passed. The native CoW benchmark limitation remains documented. |
 
 ## Evidence and decisions
 
