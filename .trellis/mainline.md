@@ -12,6 +12,7 @@
 - `.trellis/tasks/archive/2026-12/12-08-fork-release-no-self-update/`: upstream-versioned fork releases and disabled application self-update; task artifacts record implementation and verification.
 - `.trellis/tasks/archive/2026-12/12-09-agent-sidebar-ask-indicator/`: Codex pending-question indication and retirement of the deleted fork release wrapper, completed in `a702bc17`; task artifacts record implementation and verification.
 - `.trellis/tasks/archive/2026-12/12-09-docked-plugin-host/`: the first stage of the docked plugin workspace, implemented and verified in `31da2d81`.
+- `.trellis/tasks/archive/2026-12/12-09-file-git-plugin/`: stage 2 file tree, Git status, search and desktop activity bar completed in `4aec7691`.
 
 ## Requirements and sources
 
@@ -27,7 +28,7 @@
 - mode: guided
 - serial authorization: none
 - active task: none.
-- next pulse: the file/Git plugin and preview remain separate dependent stages requiring their own authorization.
+- next pulse: stage 3 central file preview remains in planning pending user authorization.
 
 ## Ordered work
 
@@ -36,6 +37,7 @@
 | 1 | `.trellis/tasks/archive/2026-12/00-bootstrap-guidelines/` | completed | Linux build and checks passed; the user accepted recording Windows cross-checking as unverified for this archive. |
 | 2 | `.trellis/tasks/archive/2026-12/12-08-fork-release-no-self-update/` | completed | Five Linux-hosted release targets and `just check` passed; Windows installer runtime limitations are recorded in the task. |
 | 3 | `.trellis/tasks/archive/2026-12/12-09-docked-plugin-host/` | completed | Implementation and Linux acceptance checks passed; work committed as `31da2d81`. |
+| 4 | `.trellis/tasks/archive/2026-12/12-09-file-git-plugin/` | completed | Linux checks and live desktop verification passed. The separate CoW benchmark limitation is recorded in the task. |
 
 ## Evidence and decisions
 
