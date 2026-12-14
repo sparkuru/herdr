@@ -191,3 +191,40 @@ Recorded fork version and release archive naming conventions; application implem
 ### Next Steps
 
 - If implementation is requested, resolve build identity and machine-readable compatibility first.
+
+
+## Session 6: Docked plugin terminal host
+<!-- trellis-session: v=2 fp=6d729d55bc687ea0 -->
+
+**Date**: 2026-12-12
+**Task**: Docked plugin terminal host
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Implemented the first stage of the docked plugin workspace.
+
+### Main Changes
+
+- Added an independent client dock, isolated terminal plugin instances, context acknowledgement, and an installable demonstration plugin.
+- Preserved the generation-1 endpoint contracts and documented the new plugin interface.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `31da2d81325d7ab0a8d0ff081a9905023a4a5673` | feat: add docked plugin terminal host |
+
+### Testing
+
+- [OK] Linux x86_64: 4262 nextest tests passed with 18 skipped; lint, maintenance, integration assets, and documentation checks passed.
+- [OK] Validated two real local clients, resize, focus, context isolation, disable, and reconnect; recorded rendering scale measurements and the reflink limitation.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Review the dependent file and Git plugin as a separate stage when authorized.
