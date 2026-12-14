@@ -61,7 +61,7 @@
 
 - `AGENTS.md`：客户端/运行时边界、冻结端点、性能与风险验证。
 - `.trellis/spec/trellis-plus/index.md`、`development-principles.md`、`development.md`、`architecture.md`；fork 基础版本限定见 `fork-release.md`。
-- `.trellis/tasks/12-09-docked-plugin-host/{prd,design,implement}.md` 与父任务规划。
+- `.trellis/tasks/archive/2026-12/12-09-docked-plugin-host/{prd,design,implement}.md` 与父任务规划。
 
 ## Caveats / Not Found
 
