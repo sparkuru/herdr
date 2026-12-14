@@ -29,7 +29,7 @@
 - mode: guided
 - serial authorization: none
 - active task: none.
-- next pulse: parent `.trellis/tasks/12-09-docked-plugin-workspace/` passed local Linux acceptance. All three children are archived. Parent archive awaits authorization.
+- next pulse: none. The user confirmed final acceptance of the docked plugin workspace on 2026-12-14.
 
 ## Ordered work
 
@@ -40,6 +40,7 @@
 | 3 | `.trellis/tasks/archive/2026-12/12-09-docked-plugin-host/` | completed | Implementation and Linux acceptance checks passed; work committed as `31da2d81`. |
 | 4 | `.trellis/tasks/archive/2026-12/12-09-file-git-plugin/` | completed | Linux checks and live desktop verification passed. The separate CoW benchmark limitation is recorded in the task. |
 | 5 | `.trellis/tasks/archive/2026-12/12-09-central-file-preview/` | completed | Linux tests and live Kitty checks passed. The native CoW benchmark limitation remains documented. |
+| 6 | `.trellis/tasks/archive/2026-12/12-09-docked-plugin-workspace/` | completed | All three stages archived. Parent acceptance recorded in `5a7fdc6c` and confirmed by the user. |
 
 ## Evidence and decisions
 

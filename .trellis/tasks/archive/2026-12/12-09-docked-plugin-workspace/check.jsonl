@@ -5,5 +5,6 @@
 {"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Herdr client server and TUI architecture"}
 {"file": ".trellis/spec/guides/index.md", "reason": "Shared thinking guide index"}
 {"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Cross layer data flow and compatibility guidance"}
-{"file": ".trellis/tasks/12-09-docked-plugin-workspace/research/architecture-evidence.md", "reason": "Current architecture evidence and unresolved tradeoffs"}
-{"file": ".trellis/tasks/12-09-docked-plugin-workspace/research/validation-contract.md", "reason": "Project validation and endpoint compatibility contracts"}
+{"file": ".trellis/tasks/archive/2026-12/12-09-docked-plugin-workspace/research/architecture-evidence.md", "reason": "Current architecture evidence and unresolved tradeoffs"}
+{"file": ".trellis/tasks/archive/2026-12/12-09-docked-plugin-workspace/research/validation-contract.md", "reason": "Project validation and endpoint compatibility contracts"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "Parent acceptance and archive policy"}

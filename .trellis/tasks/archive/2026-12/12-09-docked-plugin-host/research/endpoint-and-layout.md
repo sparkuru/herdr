@@ -62,7 +62,7 @@
 
 - `AGENTS.md`：稳定端点、运行时与客户端边界、性能和 Linux 默认构建范围。
 - `.trellis/spec/trellis-plus/index.md`、`architecture.md`、`development.md` 和 `.trellis/spec/guides/cross-layer-thinking-guide.md`。
-- `.trellis/tasks/12-09-docked-plugin-workspace/{prd,design}.md` 和 `.trellis/tasks/archive/2026-12/12-09-docked-plugin-host/{prd,design,implement}.md`。
+- `.trellis/tasks/archive/2026-12/12-09-docked-plugin-workspace/{prd,design}.md` 和 `.trellis/tasks/archive/2026-12/12-09-docked-plugin-host/{prd,design,implement}.md`。
 
 ## Caveats / Not Found
 

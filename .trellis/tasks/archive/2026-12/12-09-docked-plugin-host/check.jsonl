@@ -5,10 +5,10 @@
 {"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Herdr client server and TUI architecture"}
 {"file": ".trellis/spec/guides/index.md", "reason": "Shared thinking guide index"}
 {"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Cross layer data flow and compatibility guidance"}
-{"file": ".trellis/tasks/12-09-docked-plugin-workspace/prd.md", "reason": "Cross phase objectives and confirmed requirements"}
-{"file": ".trellis/tasks/12-09-docked-plugin-workspace/research/architecture-evidence.md", "reason": "Current architecture evidence and unresolved tradeoffs"}
-{"file": ".trellis/tasks/12-09-docked-plugin-workspace/research/validation-contract.md", "reason": "Project validation and endpoint compatibility contracts"}
-{"file": ".trellis/tasks/12-09-docked-plugin-workspace/design.md", "reason": "Shared cross phase architecture and compatibility design"}
+{"file": ".trellis/tasks/archive/2026-12/12-09-docked-plugin-workspace/prd.md", "reason": "Cross phase objectives and confirmed requirements"}
+{"file": ".trellis/tasks/archive/2026-12/12-09-docked-plugin-workspace/research/architecture-evidence.md", "reason": "Current architecture evidence and unresolved tradeoffs"}
+{"file": ".trellis/tasks/archive/2026-12/12-09-docked-plugin-workspace/research/validation-contract.md", "reason": "Project validation and endpoint compatibility contracts"}
+{"file": ".trellis/tasks/archive/2026-12/12-09-docked-plugin-workspace/design.md", "reason": "Shared cross phase architecture and compatibility design"}
 {"file": ".trellis/tasks/archive/2026-12/12-09-docked-plugin-host/research/runtime-hosting.md", "reason": "Per-client plugin terminal lifecycle and source-of-truth constraints"}
 {"file": ".trellis/tasks/archive/2026-12/12-09-docked-plugin-host/research/endpoint-and-layout.md", "reason": "Endpoint negotiation, bounded surface delivery, focus and layout constraints"}
 {"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "Fork version identity and remote connection safety constraints"}
