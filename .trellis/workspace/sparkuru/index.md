@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 6
-- **Last Active**: 2026-12-12
+- **Total Sessions**: 7
+- **Last Active**: 2026-12-14
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~230 | Active |
+| `journal-1.md` | ~261 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 7 | 2026-12-14 | File explorer, Git status and workspace search | `4aec7691` | `master` |
 | 6 | 2026-12-12 | Docked plugin terminal host | `31da2d81325d7ab0a8d0ff081a9905023a4a5673` | `master` |
 | 5 | 2026-12-11 | Define fork release version convention | `e2875b3b` | `master` |
 | 4 | 2026-12-10 | Restore Codex ask indicator and retire release wrapper | `a702bc17cc3f7f21cb9a520ca96cc663a1f095c5` | `master` |

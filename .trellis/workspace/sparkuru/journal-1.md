@@ -228,3 +228,34 @@ Implemented the first stage of the docked plugin workspace.
 ### Next Steps
 
 - Review the dependent file and Git plugin as a separate stage when authorized.
+
+
+## Session 7: File explorer, Git status and workspace search
+<!-- trellis-session: v=2 fp=9f432a684c134351 -->
+
+**Date**: 2026-12-14
+**Task**: File explorer, Git status and workspace search
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Completed stage two with a framed desktop activity bar, Space pins and read-only search.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `4aec7691` | feat: add file explorer, git status and workspace search with desktop activity bar |
+
+### Testing
+
+- [OK] Linux lint and build passed. Rust tests passed 4272 with 18 skipped. All 19 plugin tests passed. The independent native image benchmark needs CoW support.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Wait for authorization for central preview.
