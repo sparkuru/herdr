@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "远程工作流约束 index"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "远程工作流约束 development-principles"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "远程工作流约束 development"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "远程工作流约束 architecture"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "远程工作流约束 fork-release"}
+{"file": ".trellis/tasks/archive/2026-12/12-15-remote-workflow/design.md", "reason": "跨任务边界与兼容约束"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "Linux 构建、提交和验收归档边界"}

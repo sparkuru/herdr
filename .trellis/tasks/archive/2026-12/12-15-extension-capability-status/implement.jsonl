@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "Status CLI and remote compatibility planning: index"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "Status CLI and remote compatibility planning: development-principles"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "Status CLI and remote compatibility planning: development"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Status CLI and remote compatibility planning: architecture"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "Status CLI and remote compatibility planning: fork-release"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "Linux 构建、提交和验收归档边界"}

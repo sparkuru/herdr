@@ -29,7 +29,7 @@
 - mode: guided
 - serial authorization: none
 - active task: none.
-- next pulse: none. The user confirmed final acceptance of the docked plugin workspace on 2026-12-14.
+- next pulse: none. The bounded Workspace and Remote Workflow implementation finished on 2026-12-15. User desktop review remains optional. Keep the existing services running.
 
 ## Ordered work
 
@@ -41,6 +41,8 @@
 | 4 | `.trellis/tasks/archive/2026-12/12-09-file-git-plugin/` | completed | Linux checks and live desktop verification passed. The separate CoW benchmark limitation is recorded in the task. |
 | 5 | `.trellis/tasks/archive/2026-12/12-09-central-file-preview/` | completed | Linux tests and live Kitty checks passed. The native CoW benchmark limitation remains documented. |
 | 6 | `.trellis/tasks/archive/2026-12/12-09-docked-plugin-workspace/` | completed | All three stages archived. Parent acceptance recorded in `5a7fdc6c` and confirmed by the user. |
+| 7 | `.trellis/tasks/archive/2026-12/12-15-workspace-native/` | completed | Four children. Kitty protocol and Konsole direct tests on lab-aio. The existing CoW benchmark limitation remains. |
+| 8 | `.trellis/tasks/archive/2026-12/12-15-remote-workflow/` | completed | Ten children. Native remote actions, transfers, workgroups, ports and plugin declarations. SSH-only deferred. |
 
 ## Evidence and decisions
 

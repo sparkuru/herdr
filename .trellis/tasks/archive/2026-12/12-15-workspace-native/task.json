@@ -1,0 +1,31 @@
+{
+  "id": "workspace-native",
+  "name": "workspace-native",
+  "title": "内置 Rust Workspace 与本地远程体验统一",
+  "description": "统一 Workspace 界面与能力判定，逐步迁移 Files 插件，保留第三方插件宿主。",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P2",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-15",
+  "completedAt": "2026-12-15",
+  "branch": "master",
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-15-extension-capability-status",
+    "12-15-workspace-local-remote-parity",
+    "12-15-workspace-capability-fallback",
+    "12-15-kitty-graphics-compatibility"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
