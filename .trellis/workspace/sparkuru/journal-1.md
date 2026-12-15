@@ -294,3 +294,31 @@ Delivered client-local text and image previews and reviewed all eight parent acc
 ### Next Steps
 
 - Parent acceptance is recorded. Await authorization to archive the parent.
+
+
+## Session 9: Workspace toolbar and global menu polish
+<!-- trellis-session: v=2 fp=3a8871d54e9abde8 -->
+
+**Date**: 2026-12-15
+**Task**: Workspace toolbar and global menu polish
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Simplified Files and Git controls and removed the duplicate panel toggle. Planned Kitty graphics compatibility for ELYTerminal and Konsole.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `1c38c75a` | chore(task): plan kitty graphics compatibility |
+| `e4d85317` | feat: simplify the files and git toolbar and global menu |
+
+### Testing
+
+- [OK] Nine plugin tests, Linux release build, two focused Rust tests and a live menu check passed. Full checks waived.
+
+### Status
+
+[OK] **Completed**

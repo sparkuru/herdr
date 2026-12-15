@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 8
-- **Last Active**: 2026-12-14
+- **Total Sessions**: 9
+- **Last Active**: 2026-12-15
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~296 | Active |
+| `journal-1.md` | ~324 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 9 | 2026-12-15 | Workspace toolbar and global menu polish | `1c38c75a`, `e4d85317` | `master` |
 | 8 | 2026-12-14 | Central file preview and workspace acceptance | `d05b8183` | `master` |
 | 7 | 2026-12-14 | File explorer, Git status and workspace search | `4aec7691` | `master` |
 | 6 | 2026-12-12 | Docked plugin terminal host | `31da2d81325d7ab0a8d0ff081a9905023a4a5673` | `master` |
