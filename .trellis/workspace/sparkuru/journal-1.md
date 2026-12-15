@@ -322,3 +322,34 @@ Simplified Files and Git controls and removed the duplicate panel toggle. Planne
 ### Status
 
 [OK] **Completed**
+
+
+## Session 10: Remote workspace files acceptance
+<!-- trellis-session: v=2 fp=54ec04e7cd242c82 -->
+
+**Date**: 2026-12-15
+**Task**: Remote workspace files acceptance
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Archived SSH workspace browsing and status reporting with user acceptance.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ea8fbc26` | feat: add native remote workspace browsing and status reporting |
+
+### Testing
+
+- [OK] Linux tmux with simulated SSH covered a legacy server, missing tools, slow Git, remote previews and file errors.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Windows and high-latency reconnects remain unverified. Directory changes occasionally show two loading notices.

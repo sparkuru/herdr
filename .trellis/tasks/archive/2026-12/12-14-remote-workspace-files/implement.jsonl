@@ -3,3 +3,4 @@
 {"file": ".trellis/spec/trellis-plus/development.md", "reason": "Remote workspace planning and verification policy for development"}
 {"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Remote workspace planning and verification policy for architecture"}
 {"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "Remote workspace planning and verification policy for fork-release"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "Approved acceptance and archive"}
