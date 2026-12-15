@@ -389,3 +389,31 @@ Delivered both task trees on Linux x86_64. Verified native Local, OpenSSH, Kitty
 ### Next Steps
 
 - Use the preview CLI from a separate terminal. A running prior service advertises only its original capabilities.
+
+
+## Session 12: Native Workspace cleanup and release naming
+<!-- trellis-session: v=2 fp=0e2d8977207d8c6a -->
+
+**Date**: 2026-12-15
+**Task**: Native Workspace cleanup and release naming
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Removed Python Files and Search panels, isolated native pins and unified version identifiers.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6f045e80` | refactor: retire the python files and search panels |
+| `986e1f66` | build: use hyphenated fork release identifiers |
+
+### Testing
+
+- [OK] lab-aio Linux just ci, release-docs-check, native tmux interaction and build metadata checks passed.
+
+### Status
+
+[OK] **Completed**
