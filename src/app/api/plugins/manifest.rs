@@ -1,8 +1,8 @@
 use crate::api::schema::{
     InstalledPluginInfo, PluginManifestAction, PluginManifestBuild, PluginManifestEventHook,
     PluginManifestLinkHandler, PluginManifestPane, PluginManifestStartup,
-    PluginManifestTerminalSurface, PluginPanePlacement, PluginPlatform, PluginSourceInfo,
-    PluginSourceKind, PluginTerminalSurfaceContextMode,
+    PluginManifestTerminalSurface, PluginPanePlacement, PluginPermissions, PluginPlatform,
+    PluginSourceInfo, PluginSourceKind, PluginTerminalSurfaceContextMode,
 };
 use crate::popup_size::PopupSize;
 
@@ -18,6 +18,7 @@ struct RawPluginManifest {
     min_herdr_version: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    permissions: Option<RawPermissions>,
     #[serde(default)]
     platforms: Option<Vec<RawPlatform>>,
     #[serde(default)]
@@ -34,6 +35,42 @@ struct RawPluginManifest {
     terminal_surfaces: Vec<RawPluginManifestTerminalSurface>,
     #[serde(default)]
     link_handlers: Vec<RawPluginManifestLinkHandler>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawPermissions {
+    api: Option<Vec<String>>,
+    workspace: Option<String>,
+    #[serde(flatten)]
+    unknown: std::collections::BTreeMap<String, toml::Value>,
+}
+
+fn normalize_permissions(raw: RawPermissions) -> Result<PluginPermissions, (&'static str, String)> {
+    let valid_name = |name: &str| {
+        !name.is_empty()
+            && name.len() <= 120
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'*'))
+    };
+    if raw
+        .api
+        .as_ref()
+        .is_some_and(|api| api.len() > 128 || !api.iter().all(|name| valid_name(name)))
+        || !raw.workspace.iter().all(|name| valid_name(name))
+        || raw.unknown.len() > 32
+        || !raw.unknown.keys().all(|name| valid_name(name))
+    {
+        return Err((
+            "invalid_plugin_permissions",
+            "Invalid permission name or too many declarations".into(),
+        ));
+    }
+    Ok(PluginPermissions {
+        api: raw.api,
+        workspace: raw.workspace,
+        unknown: raw.unknown.into_keys().collect(),
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -235,6 +272,7 @@ pub(crate) fn load_plugin_manifest(
         manifest_path: manifest_path.display().to_string(),
         plugin_root: plugin_root.display().to_string(),
         enabled,
+        permissions: raw.permissions.map(normalize_permissions).transpose()?,
         platforms,
         build,
         startup,
@@ -725,6 +763,37 @@ mod terminal_surface_tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn plugin_permissions_distinguish_absent_empty_and_unknown_entries() {
+        let old = PluginDirectory::with_entries("").load().unwrap();
+        let old_json = serde_json::to_value(&old).unwrap();
+        assert!(old_json.get("permissions").is_none());
+        assert_eq!(
+            serde_json::from_value::<InstalledPluginInfo>(old_json).unwrap(),
+            old
+        );
+
+        let plugin = PluginDirectory::with_entries(
+            "[permissions]\napi = []\nworkspace = 'future'\nexternal = 'not displayed'\n",
+        )
+        .load()
+        .unwrap();
+        let permissions = plugin.permissions.unwrap();
+        assert_eq!(permissions.api, Some(Vec::new()));
+        assert_eq!(permissions.workspace.as_deref(), Some("future"));
+        assert_eq!(permissions.unknown, ["external"]);
+        assert!(!serde_json::to_string(&permissions)
+            .unwrap()
+            .contains("not displayed"));
+
+        let malformed =
+            PluginDirectory::with_entries("[permissions]\napi = [\"pane.read\\u001b[0m\"]\n");
+        assert_eq!(
+            malformed.load().unwrap_err().0,
+            "invalid_plugin_permissions"
+        );
     }
 
     #[test]

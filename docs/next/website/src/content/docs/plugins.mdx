@@ -143,6 +143,22 @@ directory, but it does not review or sandbox plugin code. Third-party plugins
 come from their authors, not Herdr; you are responsible for deciding whether to
 run them.
 
+### Review declared access
+
+Authors can add an optional table to `herdr-plugin.toml` to describe the API methods and workspaces their plugin intends to use.
+
+```toml
+[permissions]
+api = ["workspace.list", "pane.send_text"]
+workspace = "current"
+```
+
+Use `none`, `current`, or `all` for the workspace scope. An empty `api = []` means the author declares no API calls. Missing fields appear as undeclared, including on older plugins and servers. Herdr flags unknown methods, scopes, and permission names. Read the summary with `herdr plugin list` or inspect the declarations with `herdr plugin list --json`.
+
+Local installs and updates show these claims before build confirmation. Local `link` and `enable` ask for confirmation when the plugin declares any API method, all workspaces, an unknown scope, or an unknown permission. Use `herdr plugin link /path/to/plugin --disabled` to register it without enabling it. For automation, review the code first, then pass `--yes` to `link` or `enable`. Older plugins without declarations still work.
+
+These claims grant no rights and impose no sandbox. Plugin processes run with your OS permissions. Herdr still validates individual API requests. The confirmation applies only to the CLI. Checking `herdr status` does not run plugin commands or distribute local plugins to SSH hosts.
+
 ## Manifest
 
 The manifest is the contract between Herdr and the plugin. It declares package

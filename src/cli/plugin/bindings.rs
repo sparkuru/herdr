@@ -164,7 +164,15 @@ struct Leaf {
 impl Leaf {
     fn command(&self) -> Command {
         let command = projection::command(self.name, (self.arguments)()).about(self.about);
-        if self.json {
+        if matches!(self.name, "link" | "enable") {
+            command.arg(
+                Arg::new("yes")
+                    .long("yes")
+                    .short('y')
+                    .action(ArgAction::SetTrue)
+                    .help("Confirm the plugin's declared permissions"),
+            )
+        } else if self.json {
             command.arg(Arg::new("json").long("json").action(ArgAction::SetTrue))
         } else {
             command

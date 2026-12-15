@@ -12,6 +12,7 @@ use crate::api::schema::{
 };
 
 pub(crate) mod bindings;
+mod permissions;
 
 pub(crate) fn command() -> clap::Command {
     bindings::command()
@@ -29,19 +30,58 @@ pub(super) fn run_plugin_command(args: &[String]) -> std::io::Result<i32> {
         Some("config-dir") => return plugin_config_dir_command(&args[1..]),
         _ => {}
     }
-    let (method, json) = match projection::parse(
-        command().bin_name("herdr plugin"),
-        args,
-        bindings::from_matches,
-    ) {
-        Ok(parsed) => parsed,
-        Err(ParseError::Io(error)) => return Err(error),
-        Err(ParseError::Usage(message)) => {
-            eprintln!("{message}");
-            return Ok(2);
+    let ((method, json), yes) =
+        match projection::parse(command().bin_name("herdr plugin"), args, |matches| {
+            let yes = matches.subcommand().is_some_and(|(name, args)| {
+                matches!(name, "link" | "enable") && args.get_flag("yes")
+            });
+            Ok((bindings::from_matches(matches)?, yes))
+        }) {
+            Ok(parsed) => parsed,
+            Err(ParseError::Io(error)) => return Err(error),
+            Err(ParseError::Usage(message)) => {
+                eprintln!("{message}");
+                return Ok(2);
+            }
+            Err(ParseError::Clap(error)) => return super::print_clap_error(&error),
+        };
+    if !super::target::is_remote() {
+        let preview = match &method {
+            Method::PluginLink(params) => {
+                match crate::app::load_plugin_manifest(&params.path, params.enabled) {
+                    Ok(plugin) => Some((plugin, params.enabled)),
+                    Err((code, message)) => {
+                        return super::print_response(&serde_json::json!({
+                            "id": "cli:plugin", "error": {"code": code, "message": message}
+                        }))
+                    }
+                }
+            }
+            Method::PluginEnable(params) => {
+                // A compatible older server can omit permissions entirely.
+                // Review the current local manifest before enabling a link.
+                if let Some(plugin) = live_installed_plugin_info(&params.plugin_id)? {
+                    let current = load_cli_plugin_manifest(Path::new(&plugin.manifest_path), true)?;
+                    if current.plugin_id != params.plugin_id
+                        || current.plugin_id != plugin.plugin_id
+                    {
+                        return Err(std::io::Error::other(
+                            "Plugin identity changed since linking",
+                        ));
+                    }
+                    Some((current, true))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some((plugin, activating)) = preview {
+            if !permissions::review(&plugin, activating, yes)? {
+                return Ok(1);
+            }
         }
-        Err(ParseError::Clap(error)) => return super::print_clap_error(&error),
-    };
+    }
     match method {
         Method::PluginLink(params) => plugin_link(params),
         Method::PluginList(params) => plugin_list(params, json),
@@ -921,6 +961,9 @@ fn print_plugin_list_human(response: &serde_json::Value) -> std::io::Result<i32>
             "  config: {}",
             crate::plugin_paths::plugin_config_dir(&plugin.plugin_id).display()
         );
+        if !super::target::is_remote() {
+            println!("{}", permissions::summary(&plugin));
+        }
         for warning in plugin.warnings {
             println!("  warning: {warning}");
         }
@@ -1030,6 +1073,7 @@ fn print_install_preview(
             source_display(existing)
         );
     }
+    eprintln!("{}", permissions::summary(plugin));
 }
 
 fn run_plugin_build_commands(
@@ -1409,6 +1453,7 @@ mod tests {
         subdir: Option<&str>,
     ) -> InstalledPluginInfo {
         InstalledPluginInfo {
+            permissions: None,
             plugin_id: id.to_string(),
             name: "Test Plugin".to_string(),
             version: "0.1.0".to_string(),
@@ -1437,6 +1482,34 @@ mod tests {
             },
             warnings: vec![],
         }
+    }
+
+    #[test]
+    fn plugin_permissions_are_reviewed_before_build_and_stale_claims_are_hidden() {
+        let mut plugin = github_plugin("example.plugin", "example", "repo", None);
+        let legacy = permissions::summary(&plugin);
+        assert!(legacy.contains("not declared"));
+        assert!(legacy.contains("does not sandbox"));
+        let before = plugin.clone();
+        plugin.permissions = Some(crate::api::schema::PluginPermissions {
+            api: Some(vec!["pane.send_text".into(), "future.method".into()]),
+            workspace: Some("future".into()),
+            unknown: vec!["network".into()],
+        });
+        assert!(ensure_manifest_unchanged_after_build(&before, &plugin).is_err());
+        let summary = permissions::summary(&plugin);
+        assert!(summary.contains("API pane.send_text  declared only"));
+        assert!(summary.contains("API future.method  unknown method"));
+        assert!(summary.contains("workspace future  unknown scope"));
+        assert!(summary.contains("network  unknown permission"));
+        plugin.warnings.push(format!(
+            "{}missing",
+            crate::persist::plugin_registry::MANIFEST_UNAVAILABLE_WARNING_PREFIX
+        ));
+        let stale = permissions::summary(&plugin);
+        assert!(stale.contains("manifest unavailable"));
+        assert!(!stale.contains("pane.send_text"));
+        assert!(!permissions::review(&plugin, true, true).unwrap());
     }
 
     #[test]

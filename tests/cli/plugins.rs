@@ -112,6 +112,86 @@ fn named_sessions_share_live_plugin_registry() {
 }
 
 #[test]
+fn plugin_permissions_require_confirmation_without_running_commands() {
+    let base = unique_test_dir();
+    let config = base.join("config");
+    let runtime = base.join("runtime");
+    let state = base.join("state");
+    let plugin = base.join("plugin");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("herdr-plugin.toml"),
+        r#"
+id = "example.review"
+name = "Review"
+version = "0.1.0"
+min_herdr_version = "0.6.10"
+[permissions]
+api = ["pane.send_text", "future.method"]
+workspace = "all"
+network = "do not print"
+[[actions]]
+id = "run"
+title = "Run"
+command = ["sh", "-c", "touch executed"]
+"#,
+    )
+    .unwrap();
+    let path = plugin.to_str().unwrap();
+    let call = |args: &[&str]| {
+        run_named_cli_with_env(&config, &runtime, args, &[("XDG_STATE_HOME", &state)])
+    };
+    let rejected = call(&["--session", "review", "plugin", "link", path]);
+    assert!(!rejected.status.success());
+    let warning = String::from_utf8_lossy(&rejected.stderr);
+    assert!(warning.contains("--yes"), "{warning}");
+    assert!(warning.contains("unknown method"));
+    assert!(!warning.contains("do not print"));
+    let listed = run_named_cli_json(
+        &config,
+        &runtime,
+        &["--session", "review", "plugin", "list", "--json"],
+    );
+    assert_eq!(listed["result"]["plugins"], serde_json::json!([]));
+    let trusted = ["--session", "review", "plugin", "link", path, "--yes"];
+    assert_eq!(
+        parse_cli_json_output(&trusted, call(&trusted))["result"]["plugin"]["enabled"],
+        true
+    );
+    let disabled = ["--session", "review", "plugin", "link", path, "--disabled"];
+    let registered = parse_cli_json_output(&disabled, call(&disabled));
+    assert_eq!(
+        registered["result"]["plugin"]["permissions"]["workspace"],
+        "all"
+    );
+    assert_eq!(registered["result"]["plugin"]["enabled"], false);
+    let server = spawn_named_server(&config, &runtime, "review");
+    wait_for_socket(
+        &named_session_socket(&config, "review"),
+        Duration::from_secs(5),
+    );
+    let enable = ["--session", "review", "plugin", "enable", "example.review"];
+    let refused = call(&enable);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--yes"));
+    let mut accepted = enable.to_vec();
+    accepted.push("--yes");
+    let enabled = run_named_cli_json(&config, &runtime, &accepted);
+    assert_eq!(enabled["result"]["plugin"]["enabled"], true);
+    let status = call(&["--session", "review", "status", "--json"]);
+    assert!(status.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert!(report["extensions"].is_array());
+    assert!(!report["extensions"].to_string().contains("example.review"));
+    let listed = call(&["--session", "review", "plugin", "list"]);
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("unknown permission"));
+    assert!(!plugin.join("executed").exists());
+    let _ = call(&["session", "stop", "review"]);
+    drop(server);
+    cleanup_test_base(&base);
+}
+
+#[test]
 fn plugin_link_works_offline_and_is_global() {
     let base = unique_test_dir();
     let config_home = base.join("config");

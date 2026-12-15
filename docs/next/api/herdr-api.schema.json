@@ -7641,6 +7641,17 @@
               },
               "type": "array"
             },
+            "permissions": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/PluginPermissions"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Informational manifest declarations, independent of process privileges."
+            },
             "platforms": {
               "items": {
                 "$ref": "#/schemas/success_response/$defs/PluginPlatform"
@@ -9217,6 +9228,34 @@
             "zoomed"
           ],
           "type": "string"
+        },
+        "PluginPermissions": {
+          "properties": {
+            "api": {
+              "description": "Author-declared API methods. Missing differs from an explicit empty list.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "unknown": {
+              "description": "Names only. Unknown permission values are never interpreted or executed.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "workspace": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
         },
         "PluginPlatform": {
           "enum": [
@@ -10953,6 +10992,13 @@
             },
             "git": {
               "type": "boolean"
+            },
+            "literal_search": {
+              "description": "Built-in case-insensitive literal search support, independent of ripgrep.",
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "preview": {
               "type": "boolean"

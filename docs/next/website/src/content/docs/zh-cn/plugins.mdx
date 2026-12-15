@@ -100,6 +100,22 @@ Herdr 校验清单,并把每个插件的配置和状态放在各自的目录中,
 或沙箱化插件的行为。第三方插件来自它们的作者,而不是 Herdr,审查与运行
 由你自行决定。
 
+### 查看插件声明的访问范围
+
+作者可以在 `herdr-plugin.toml` 中添加可选声明，说明插件预计调用的 API 和访问的工作区。
+
+```toml
+[permissions]
+api = ["workspace.list", "pane.send_text"]
+workspace = "current"
+```
+
+工作区范围可取 `none`（无）、`current`（当前）或 `all`（全部）。`api = []` 表示作者声明不会调用 API。缺少字段时显示为未声明，旧插件和旧服务也适用。Herdr 会标出未知方法、范围和权限名。用 `herdr plugin list` 查看摘要，或用 `herdr plugin list --json` 查看声明数据。
+
+本地安装和更新会在确认构建前显示声明。本地链接并启用插件或执行 `enable` 时，若插件声明调用任一 API、访问全部工作区，或包含未知范围或权限，CLI 会要求确认。可用 `herdr plugin link /path/to/plugin --disabled` 先注册并保持禁用。自动化场景请先审阅代码，再为 `link` 或 `enable` 添加 `--yes`。没有声明的旧插件仍可使用。
+
+这些声明不会授予权限，也不提供沙箱。插件进程拥有当前操作系统用户的权限，Herdr 仍会校验具体 API 请求。确认提示仅适用于 CLI。查询 `herdr status` 不会执行插件命令，也不会向 SSH 主机分发本地插件。
+
 ## 清单
 
 清单是 Herdr 和插件之间的契约。它声明包元数据、支持的平台、可选的构建

@@ -988,6 +988,7 @@ fn plugin_link_list_unlink_round_trip() {
     assert_eq!(restored, unlink);
 
     let plugin = InstalledPluginInfo {
+        permissions: None,
         plugin_id: "example.worktree-bootstrap".into(),
         name: "Worktree Bootstrap".into(),
         version: "0.1.0".into(),

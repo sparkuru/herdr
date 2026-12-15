@@ -701,6 +701,7 @@ mod tests {
                 manifest_path: manifest_path.display().to_string(),
                 plugin_root: plugin_root.display().to_string(),
                 enabled: true,
+                permissions: None,
                 platforms: None,
                 build: Vec::new(),
                 startup: Vec::new(),

@@ -149,6 +149,8 @@ pub fn reload_manifests(
                 *entry = fresh;
             }
             Err(warn_msg) => {
+                // Cached declarations cannot describe a missing or invalid manifest.
+                entry.permissions = None;
                 entry
                     .warnings
                     .push(format!("{MANIFEST_UNAVAILABLE_WARNING_PREFIX}{warn_msg}"));
@@ -177,6 +179,7 @@ mod tests {
 
     fn sample_plugin(id: &str) -> InstalledPluginInfo {
         InstalledPluginInfo {
+            permissions: None,
             plugin_id: id.to_string(),
             name: "Test Plugin".to_string(),
             version: "0.1.0".to_string(),
@@ -235,7 +238,12 @@ mod tests {
 
     #[test]
     fn reload_manifests_keeps_entry_with_warning_on_missing_manifest() {
-        let entry = sample_plugin("example.missing");
+        let mut entry = sample_plugin("example.missing");
+        entry.permissions = Some(crate::api::schema::PluginPermissions {
+            api: Some(vec![]),
+            workspace: Some("none".into()),
+            unknown: vec![],
+        });
         let entries = vec![entry];
 
         let result = reload_manifests(entries, |path, _enabled| {
@@ -244,6 +252,7 @@ mod tests {
 
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].plugin_id, "example.missing");
+        assert!(result[0].permissions.is_none());
         assert!(!result[0].warnings.is_empty());
         assert!(result[0].warnings[0].contains("manifest not found"));
     }
@@ -265,6 +274,7 @@ mod tests {
 
         let result = reload_manifests(vec![entry], |_path, _enabled| {
             Ok(InstalledPluginInfo {
+                permissions: None,
                 plugin_id: "example.reload".to_string(),
                 name: "Fresh Name".to_string(),
                 version: "0.2.0".to_string(),

@@ -46,6 +46,18 @@ cli_params! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PluginPermissions {
+    /// Author-declared API methods. Missing differs from an explicit empty list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Names only. Unknown permission values are never interpreted or executed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct InstalledPluginInfo {
     pub plugin_id: String,
     pub name: String,
@@ -57,6 +69,9 @@ pub struct InstalledPluginInfo {
     pub manifest_path: String,
     pub plugin_root: String,
     pub enabled: bool,
+    /// Informational manifest declarations, independent of process privileges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<PluginPermissions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platforms: Option<Vec<PluginPlatform>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
