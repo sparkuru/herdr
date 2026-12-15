@@ -24,6 +24,8 @@ Keep `herdr.exe` with its `conpty/` directory when moving a Windows build. Cross
 
 An ordinary Cargo build uses the package version and defaults to the `stable` build channel unless build metadata is explicitly supplied. Its version alone does not establish that it came from this fork. Record the source commit and any local changes when provenance matters, and verify the actual binary before distributing it.
 
+For a stable fork build, pass the numeric fork version to Cargo inside the build environment. For example, `./hako env HERDR_FORK_VERSION=0.4.0 cargo build --release --locked` with base version 0.9.5 produces `herdr v0.9.5-sparkuru-patch-v0.4.0(0040)`. The three decimal components must be in the ranges 0–9, 0–99 and 0–9, with no leading zeros. Check the packaged executable with `--version` and record the source commit separately.
+
 The former fork release wrapper is retired. The build commands above produce a local executable; they do not by themselves create the former multi-target archives, checksums, release notes or license inventories. When downloading an existing fork release, verify its published checksum before extraction. Retain applicable licenses and notices when preparing a distribution by other means.
 
 For remote connections, use an installed compatible fork binary or the explicit `HERDR_REMOTE_BINARY` override. On Windows the override must be a complete fork ZIP with `herdr.exe` and `conpty/` at its root; a standalone executable is not sufficient. Do not substitute an upstream binary merely because its base version matches.
