@@ -241,15 +241,23 @@ the reader. A changed owner still clears it immediately.
 
 ### 1. Scope
 
-Direct `herdr --remote` clients use the native workspace browser. The local plugin and saved-machine flows keep their existing contracts. The remote browser must never open a local file or run a plugin.
+Direct SSH and capable Local endpoints share the Rust browser. In auto mode Local gives registered terminal entries priority. With an empty list or a listing error it uses the native provider when both list and local capabilities are present. HERDR_WORKSPACE_PROVIDER=plugin or native selects the local preference. Do not infer file ownership from the registry slot. Only explicit transfer operations may cross the file boundary. Remote browsing never executes a plugin.
 
 ### 2. Signatures
 
-`herdr status [--json]` and `herdr --remote <host> [--session <name>] status [--json]` inspect an existing installation without starting a server. Full reports include the target. Optional `server.capabilities.workspace_files` reports files, preview, git and search. Startup tool discovery indicates executable presence. The panel probes the actual working tree and tools independently.
+`herdr status [--json]` and `herdr --remote <host> [--session <name>] status [--json]` inspect an existing installation without starting a server. Full reports include the target. Optional `server.capabilities.workspace_files` reports files, preview, git and search. The additive extensions tree combines target facts with client constraints using extension_capabilities. Preserve unknown, disabled, unavailable, limited and available separately. Do not execute plugins, start a service or infer terminal graphics from text preview. Intermediaries block direct graphics. The Konsole profile requires measured cells and the verified version 250402. Test a new version with scripts/kitty-graphics-probe.py and inspect placement and deletion before expanding the profile.
 
 ### 3. Contracts
 
 `src/protocol/files.rs` defines endpoint.files.request.v1 and endpoint.files.response.v1 JSON controls. The welcome advertises files.list.v1, files.read.v1, files.git.v1 and files.search.v1 independently. Request carries boot, id and action. Reply carries id and result. Context resolves the focused Pane on the server. Pin and Fetch require the current connection's root token. Pins are keyed by the server's stable Space identity. The client rejects stale generation, request id and browser revision. Cancel supersedes running work. Keep generation-one core codecs unchanged.
+
+The hidden browser can request Context and tools once without listing files. Keep the editor on a delayed directory snapshot, discard old results and pending actions, and fully reset on connection or focus changes. Negotiate files.local.v1, files.search.options.v1 and files.search.literal.v1 independently. Literal search is target-side, case insensitive, bounded to depth 16, 128 directories, 4096 entries, 1 MiB per file and 16 MiB total. It has fixed exclusions and does not interpret ignore files. Never rescan automatically on a tool error.
+
+Negotiate files.path.v1 and files.command.v1 before queueing input. Check boot, root, Space, Pane and runtime identity again at delivery. Use the raw selection, quote one argument and reject control characters. A queue receipt does not confirm execution. Actions come only from the user's local configuration and require a separate confirmation to execute. clipboard.image.receipt.v1 distinguishes staging, queueing and an unknown outcome. Recheck the original file and runtime on manual recovery.
+
+files.download.v1, files.upload.v1 and files.stage.v1 are independent of preview. Use one operation per connection with one 8192-byte block in flight. Check ID, offset and final size. Publish only after completion, using a directory handle and no-replace semantics on Linux. Expire staged files after one hour or disconnect, with 64 files and 256 MiB per connection. Never replay an unknown commit. The client owns selection, progress display and bounded history. The target owns file I/O and receipts.
+
+Ports bind IPv4 loopback and own only their listeners and SSH children. Workgroup open attaches normally. Explicit restore checks target, session and directories before creating a new tab from a layout allowlist. Never serialize commands, environments or active transfers. Plugin permissions are optional author declarations. CLI confirmation adds no sandbox or remote installation. Missing compatible Herdr remains a connection failure.
 
 ### 4. Validation and errors
 

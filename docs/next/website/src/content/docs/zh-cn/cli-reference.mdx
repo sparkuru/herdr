@@ -35,7 +35,9 @@ herdr --remote workbox status
 herdr --remote workbox --session studio status --json
 ```
 
-完整状态会显示本地客户端、目标平台和运行中服务器的文件能力。Git 和搜索反映服务器启动时能否找到 Git 和 ripgrep。查看 Git 状态还需要进入仓库。服务器未启动或旧版本未报告相关能力时，显示 `unknown`。
+完整状态的 `extensions` 树用 ✓ 表示可用，~ 表示受限，✗ 表示不可用，? 表示未知，− 表示配置已禁用。查看变更需在目标机安装 Git 并进入 Git 工作树。服务分别报告启动时是否找到 ripgrep（`search`），以及是否支持内置字面搜索（`literal_search`）。缺少 ripgrep 时，只有明确报告内置引擎的服务才显示受限搜索。服务器未启动或旧版本未报告能力时，相关项会注明未知原因。
+
+纯文本预览、高亮和图片各自独立。远程预览暂不支持传输图片。本地查询只读取图形设置，不探测终端。管道输出保留符号并去掉颜色。`--json` 输出有序数组 `extensions`，分组含 `name` 和 `children`，功能项含 `name`、`status` 和可选的 `reason`。原始报告仍在 `server.capabilities.workspace_files` 中。
 
 远程状态通过非交互式 SSH 查询目标机器已安装的 Herdr，不进入 TUI，不安装程序，也不启动或重启服务。会话已停止时查询仍算成功。无法连接、找不到程序或查询失败时返回非零退出码。脚本可加 `--json`。
 

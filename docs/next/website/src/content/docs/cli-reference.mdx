@@ -35,7 +35,9 @@ herdr --remote workbox status
 herdr --remote workbox --session studio status --json
 ```
 
-Full status shows the local client, target platform and running server's file capabilities. Git and search report whether the server found Git and ripgrep at startup. Git status also needs a repository. A stopped server or an older server that omits these capabilities yields `unknown`.
+The `extensions` tree shows which Workspace features are available (✓), limited (~), unavailable (✗), unknown (?) or disabled by configuration (−). Git requires Git on the target and a working tree. The server reports whether it found ripgrep at startup (`search`) and whether it supports built-in literal search (`literal_search`). If ripgrep is missing, only servers advertising the built-in engine show limited search. If the server is stopped or too old to report a capability, the corresponding entry shows why it is unknown.
+
+Plain text preview does not imply syntax highlighting or image support. Remote preview cannot transfer images. Local status reads the graphics preference without probing the terminal. Piped output keeps the symbols without color. Use `--json` for the ordered `extensions` array. Groups have a `name` and `children`. Features have a `name`, `status` and optional `reason`. The original server report remains under `server.capabilities.workspace_files`.
 
 Remote status uses noninteractive SSH and the target's installed Herdr. It never opens a TUI, installs Herdr or starts or restarts a server. A stopped session is a successful query. An unreachable target, missing binary or failed query returns a nonzero exit code. Add `--json` for scripts.
 

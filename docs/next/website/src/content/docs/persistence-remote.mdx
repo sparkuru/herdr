@@ -52,13 +52,57 @@ herdr --remote workbox
 herdr --remote ssh://you@server:2222
 ```
 
-Open **WORKSPACE** to browse the active pane's directory on a compatible remote server. Select a directory to expand it or a file to preview UTF-8 text. Press `p` to pin the folder for this Space, `u` to follow the pane again, or `r` to refresh. The server sends at most 64 KiB and 4,096 lines per preview. Links and special files are skipped.
+### Browse files and search
 
-Inside a Git working tree, press `g` to switch between files and changes. Content search requires `rg` on the server. Neither tool is required for browsing. Older servers can still show the workspace summary. Run `herdr --remote workbox status` to check reported capabilities without starting a server. The panel checks tool availability in the active folder when you open or refresh it.
+Open **WORKSPACE** to browse the active pane's directory on a compatible SSH server. The built-in panel runs without Python. Click a folder to expand it or a file to preview UTF-8 text. Remote previews are limited to 64 KiB and 4,096 lines. Links and special files are skipped.
+
+Locally, Herdr uses the built-in panel when the server supports `files.local.v1` and no plugin panels are enabled. Enabled panels retain priority. To choose explicitly for one launch, run `HERDR_WORKSPACE_PROVIDER=native herdr` or `HERDR_WORKSPACE_PROVIDER=plugin herdr` in a Unix shell. This leaves installed plugins and settings intact. Direct SSH uses the remote server's native capabilities independently of this choice.
+
+Click **Files** or **Git** to switch views, **◇** to pin the displayed folder for this Space, **◆** to resume following the pane, or **↻** to refresh. Move with the arrow keys or `j` and `k`. Press Enter or Space to activate a row, `c` to collapse the tree, or `q` to return focus to the terminal.
+
+The local native panel follows the first pane in the tab's unzoomed layout. Press `P` or click the unpinned folder name to enter an absolute path or a path relative to the displayed folder. Local pins are shared with the Files plugin and survive a restore of the same Space. SSH pins last for the connection. PNG and JPEG previews require a local file and a supported terminal.
+
+In **Files**, highlight a file or folder and click **Paths** or press `a` on a server with `files.path.v1`. Choose `1` or `2` to copy the absolute or root-relative path to your local clipboard. Choose `3` or `4` to insert the corresponding path into the original Unix pane with POSIX shell quoting, without pressing Enter. Relative paths start at the browsed root, which can differ from the shell directory when pinned. **Path queued** confirms the terminal accepted input into its queue. If the result is unknown, check the pane before trying again. These actions create no remote files.
+
+For complete files, press `d` on a remote file, `u` on a destination folder or `U` for the browsing root. Enter an absolute local destination filename for downloads or an absolute local source filename for uploads. Press Enter to confirm, Esc to dismiss the prompt or `x` to cancel a transfer. Only ordinary files are supported. Receiving requires Linux and a filesystem supporting anonymous temporary files. Existing names are never replaced. If completion is unknown, inspect the destination before retrying. Each direction requires separate server support. The preview limit does not apply to transfers.
+
+In remote **Files**, press `t` to open **Transfers**. It shows the active file, destination, progress, average speed and waiting count. Use ↑ and ↓ to review the last 64 results held in this client for the current target. Press `r` to retry a known failure, `c` to copy a completed file's path, or `i` to insert a remote path into its original pane. Unknown results cannot be replayed. Esc returns to Files. Changing the target clears this history.
+
+For a batch, select a remote folder and drop local paths into the focused Files panel. The terminal must send the paths as a bracketed paste. Use absolute paths, quoting or escaping spaces. Review each item with ↑ and ↓. Enter confirms the entire batch and Esc cancels before reading any file. Each batch accepts at most 16 files and 256 MiB. Files transfer one at a time. Press `x` to cancel the active and waiting transfers. Completed saves remain in place. To limit average speed, set `HERDR_TRANSFER_KIB_PER_SECOND` to an integer of at least 8 before launching Herdr.
+
+To send temporary paths instead, on a server with `files.stage.v1`, open Transfers and press `s` to direct the next bracketed drop to the original pane. Review the files in the panel and press Enter to stage them and queue the successful paths in order, without submitting a command. The server allows up to 64 staged files and 256 MiB per connection. Temporary files expire after one hour or when the client disconnects. Use a folder upload for files needed after disconnect.
+
+Browsing works without Git or ripgrep. The Git view requires Git and a working tree. Older servers can still show the workspace summary. Run `herdr --remote workbox status` to check reported capabilities without starting a server.
+
+Once search is available, click **SEARCH** directly and type. On servers with search options, use **Aa** (Ctrl+T) for case sensitivity, **ab** (Ctrl+W) for whole words and `.*` (Ctrl+R) for regular expressions. Ctrl+A selects the query. Ctrl+C or Esc clears it. Click a file heading to fold its matches. Click a matching line or press Enter on it to jump to the line in the preview. The panel tells you if the line falls beyond the preview limit.
+
+Content search runs on the target and prefers `rg`. If `rg` is missing or cannot be executed, compatible servers offer bounded, case-insensitive, single-line literal search in Rust. This mode skips hidden entries and common build and dependency directories. It does not read `.gitignore`, `.ignore` or `.rgignore`, so ignored files may appear in results. Tool errors and cancellation never trigger a second scan.
+
+### Favorite commands over SSH
+
+On a server with `files.command.v1`, use **Actions** to send a command to the focused pane. Save favorites in `actions.toml` in your **local Herdr configuration directory**. Herdr reads this file when you open Actions. It ignores project files. The SSH alias, session name and absolute Files root must match exactly.
+
+```toml
+[[action]]
+host = "workbox"
+session = "default"
+root = "/home/dev/project"
+name = "Find text"
+command = "git grep -n -e"
+argument = true
+```
+
+Focus a pane with an empty shell prompt, open **Files** and press uppercase `A`. Type part of the name, select with ↑ or ↓ and press Enter. With `argument = true`, type a single-line argument and press Enter. Herdr appends it as one POSIX shell-quoted word. Omit `argument` for a fixed command.
+
+Review the pane and full command. A pinned Files root does not change the shell's working directory. Press Enter to insert without submitting, or press `r` and then uppercase `Y` to submit. Esc cancels. If the preview does not fit, enlarge the panel before continuing.
+
+### Connection settings
 
 Sidebar width, section split, collapsed groups, and agent sorting are saved locally for each remote target and session. Reattaching to the same target and session restores these preferences. Different SSH aliases or sessions have separate preferences.
 
 In this mode, the remote server owns the running panes and sends their terminal content and session state over SSH. Your local Herdr draws the UI, including its sidebar, menus, and theme. Because the client runs locally, Herdr can bridge local desktop features such as image clipboard paste into the remote session by copying the image to a remote temp file and pasting that path.
+
+With `clipboard.image.receipt.v1`, Herdr reports separately whether the image was saved temporarily and whether the pane queued its path. For the latest staged image, return to the original pane and press Ctrl+Alt+Y to copy the path to your local clipboard or Ctrl+Alt+I to insert it again without uploading. Both require the temporary file to still exist. If there is no receipt, check the pane before retrying. Disconnecting removes the image. Use a folder upload to keep a file for a background job.
 
 By default, `herdr --remote` uses your local Herdr keybindings for that attach. This keeps local muscle memory even when the remote server has different config. After editing local keybindings, use the UI's `reload config` action to apply them without detaching. Use `--remote-keybindings server` when you want the remote server config instead. Local custom command keybindings are not sent, because those commands would run on the remote host.
 
@@ -106,6 +150,14 @@ For local builds or custom packages, set `HERDR_REMOTE_BINARY` to a local file p
 HERDR_REMOTE_BINARY=target/release/herdr herdr --remote workbox
 ```
 
+### Forward local ports
+
+On a Unix client, run `herdr --remote workbox ports 8080:3000` in a separate terminal. Keep it running to reach the remote service on `127.0.0.1:3000` through `http://127.0.0.1:8080/`. You can omit the initial mapping or provide several pairs. Herdr checks the installed remote binary without starting a server.
+
+Type `list` to see this process's listeners and active SSH connections. Use `add 8081:3001` to add another, `open 8080` to open the local browser, or `close 8080` to release one. Enter `quit` or press Ctrl+C to close all managed ports. Forwarding is never restored automatically.
+
+Both ends use IPv4 loopback. Each local connection starts an independent, noninteractive SSH connection using your host alias and keys. A listener can be idle before a remote service is contacted. An SSH failure closes the affected mapping. Check the service and authentication before adding it again. Each process supports 16 mappings with up to eight active connections each.
+
 ## Remote named sessions
 
 Use `--session` with `--remote` to attach to a named session on the remote host:
@@ -113,6 +165,26 @@ Use `--session` with `--remote` to attach to a named session on the remote host:
 ```bash
 herdr --remote workbox --session agents
 ```
+
+## Local workgroups
+
+Save the active tab of a running SSH session on Linux or macOS. Herdr stores the SSH target, session name, split layout, absolute pane directories and any saved sidebar settings in a local JSON file. Save prints the file location and refuses to replace an existing name.
+
+```sh
+herdr --remote workbox --session dev workgroup save editor
+herdr workgroup show editor
+herdr workgroup open editor
+```
+
+`show` works offline. Check the saved target and its current SSH alias before opening. `open` reconnects to the live session without creating extra tabs or starting another agent. Add `--sidebar` to apply the saved sidebar settings to this target and session. If the session has stopped, first connect with `herdr --remote workbox --session dev`.
+
+To recreate the split layout in a **new tab** of the session’s currently active workspace, run this once from another terminal.
+
+```sh
+herdr --remote workbox --session dev workgroup restore editor --new-tab
+```
+
+Each explicit restore starts fresh default shells. Their normal startup files still run. Workgroups omit commands, environment variables, agent history, transfers and port forwards. The target and session must match. Herdr checks all directories before requesting the layout. If the result is uncertain after a disconnect, inspect the existing tabs before retrying. Saving and recreating layouts require matching API protocols and layout support.
 
 ## Direct terminal attach
 
