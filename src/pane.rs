@@ -4326,6 +4326,7 @@ impl PaneRuntime {
         (release_tx, writer)
     }
 
+    #[cfg(unix)]
     pub(crate) fn test_set_child_pid(&self, pid: u32) {
         assert!(matches!(&self.io, PaneRuntimeIo::TestChannel { .. }));
         self.child_pid.store(pid, Ordering::Release);
