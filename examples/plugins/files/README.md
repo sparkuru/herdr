@@ -13,7 +13,7 @@ Short windows use icons (`▦`, `▤`) as needed,
 keeping **HERDR** in full whenever possible. The bottom `☰` opens the global
 menu. Click the `+` below Spaces to create a workspace.
 
-Open **Show plugin panel** from the global menu or press the default prefix
+Click **WORKSPACE** or press the default prefix
 **Ctrl+B**, then **u**. Use the prefix followed by **Tab** to transfer focus.
 
 | Action | Mouse | Keyboard |
@@ -21,12 +21,12 @@ Open **Show plugin panel** from the global menu or press the default prefix
 | Move selection | Wheel | ↑ / ↓ or k / j |
 | Toggle folder or preview file | Click row | Enter or Space |
 | Expand or collapse folder | | → / ← |
-| Switch Files and Git | Click title | g |
-| Collapse all folders | Click ⊟ | c |
-| Refresh both views | Click ↻ | r |
-| Pin the displayed root regardless of the highlighted row | Click Pin | p |
+| Switch Files and Git | Click [Files] or [Git] |  |
+| Collapse all folders |  | c |
+| Refresh both views | Click ↻ |  |
+| Pin the displayed root regardless of the highlighted row | Click ◇ |  |
 | Enter a directory relative to the root or an absolute path | Click the unpinned folder name | P, then Enter or Esc |
-| Resume following the first Pane | Click Unpin or the pinned folder name | u |
+| Resume following the first Pane | Click ◆ |  |
 | Exit the plugin | | q |
 
 Files follows the first Pane in the current Tab's unzoomed layout. A pin
@@ -50,8 +50,8 @@ Click a file or press Enter or Space to preview UTF-8 text, PNG or JPEG
 in the terminal area. Choose another file to replace it. Returning focus to the
 terminal closes the preview. An older host still shows the selected path.
 
-The footer always shows pin, unpin and refresh. Unpin is disabled until a
-folder is pinned.
+The active view has a filled background. The diamond shows whether the
+displayed root follows the first Pane (◇) or stays pinned (◆).
 
 ## Search
 

@@ -343,8 +343,6 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
                 menu,
                 snapshot,
                 &state.config.palette,
-                state.dock_available,
-                state.dock_visible,
             ),
             _ => render::render_client_overlay(
                 &mut buffer,

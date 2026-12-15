@@ -191,8 +191,25 @@ class Browser:
                     self.cursor = index
                     break
 
+    def set_git(self, git: bool) -> None:
+        if self.git == git:
+            return
+        self.git = git
+        self.message = ""
+        self.cursor = self.offset = 0
+        self.items.clear()
+        self.rebuild()
+
+    def toggle_pin(self) -> None:
+        # A different client may have changed the Space pin since our last frame.
+        displayed = self.pin
+        self.message = ""
+        self.sync_root()
+        if self.pin == displayed and self.root and not self.message:
+            self.set_pin(None if self.pin else self.root)
+
     def key(self, key: str) -> None:
-        if key == "u" and self.prompt is None and self.pin is None:
+        if self.prompt is None and key in ("g", "p", "u", "r"):
             return
         self.message = ""
         if self.prompt is not None:
@@ -212,14 +229,7 @@ class Browser:
                 self.prompt += key
             return
         item = self.items[self.cursor] if self.items else None
-        if key == "g":
-            self.git = not self.git
-            self.cursor = self.offset = 0
-            self.items.clear()
-            self.rebuild()
-        elif key == "r":
-            self.refresh()
-        elif key == "c" and not self.git and self.expanded:
+        if key == "c" and not self.git and self.expanded:
             self.expanded.clear()
             self.cursor = self.offset = 0
             self.refresh()
@@ -228,10 +238,6 @@ class Browser:
             # and leaving this panel waiting for input without focus.
             self.preview = b""
             self.prompt = ""
-        elif key == "u":
-            self.set_pin(None)
-        elif key == "p" and self.root:
-            self.set_pin(self.root)
         elif key in ("up", "k", "down", "j"):
             delta = -1 if key in ("up", "k") else 1
             self.cursor = max(0, min(len(self.items) - 1, self.cursor + delta))

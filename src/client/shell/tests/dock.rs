@@ -75,7 +75,7 @@ pub(super) fn open_dock() -> ClientShellState {
 }
 
 #[test]
-fn dock_menu_reserves_space_only_when_available_and_wide_enough() {
+fn dock_reserves_space_only_when_available_and_wide_enough() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
@@ -87,22 +87,7 @@ fn dock_menu_reserves_space_only_when_available_and_wide_enough() {
     state.set_dock_available(true, &mut outcome);
     assert!(outcome.resize);
     state.set_pane_surface(surface());
-    state.toggle_global_menu();
-    let menu = state.compose(106, 30).expect("menu");
-    assert!(frame_rows(&menu.frame)
-        .join("\n")
-        .contains("show plugin panel"));
-    let index = super::super::global_menu::global_menu_items_with_dock(
-        state.snapshot.as_deref().expect("snapshot"),
-        true,
-        false,
-    )
-    .iter()
-    .position(|(_, action)| {
-        *action == super::super::global_menu::ClientGlobalMenuAction::ToggleDock
-    })
-    .expect("dock action");
-    state.activate_global_menu_item(index, &mut outcome);
+    state.set_dock_visible(true, &mut outcome);
     assert!(outcome.resize);
     assert_eq!(
         state.dock_surface_size(106, 30).unwrap().cols,

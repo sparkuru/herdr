@@ -784,8 +784,6 @@ impl ClientShellState {
                     menu,
                     snapshot,
                     &self.config.palette,
-                    self.dock_available,
-                    self.dock_visible,
                 )?;
                 occlusion.cover(rendered.area);
                 self.hits.global_menu_rows = rendered.menu_rows;

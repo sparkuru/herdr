@@ -51,7 +51,7 @@ class BrowserTests(unittest.TestCase):
             second.set_pin(self.b)
             self.assertIsNone(second.pin)
             second.apply(dict(self.ctx, revision=4))
-            second.key("u")
+            second.set_pin(None)
             first.tick(10)
             self.assertEqual(first.root, self.a)
 
@@ -82,11 +82,11 @@ class BrowserTests(unittest.TestCase):
         panel.snapshot = Snapshot([Row(self.a, 0, True)], {})
         panel.rebuild()
         self.assertEqual(panel.items[0].path, self.a)
-        mouse(panel, 0, 4, 11)
+        mouse(panel, 0, 24, 1)
         self.assertEqual(panel.pin, self.state)
         panel.apply(dict(self.ctx, revision=3))
         self.assertEqual(panel.root, self.state)
-        panel.key("u")
+        mouse(panel, 0, 36, 1)
         self.assertEqual(panel.root, self.a)
 
     def test_pin_switches_git_worktree_and_unpin_returns_to_pane(self) -> None:
@@ -96,7 +96,7 @@ class BrowserTests(unittest.TestCase):
         with ThreadPoolExecutor(1) as pool:
             panel = Browser(self.state, pool)
             panel.apply(self.ctx)
-            panel.key("g")
+            panel.set_git(True)
             for pin, expected in [(self.b, "second"), (None, "first")]:
                 panel.set_pin(pin)
                 panel.tick(1)
@@ -136,43 +136,51 @@ class BrowserTests(unittest.TestCase):
         panel.expanded.update([self.a / "src", self.a / "src/api", self.a / "docs"])
         panel.cursor = panel.offset = 20
         generation = panel.generation
-        mouse(panel, 0, 36, 1)
+        panel.key("c")
         self.assertFalse(panel.expanded)
         self.assertEqual(panel.cursor, 0)
         self.assertEqual(panel.offset, 0)
         self.assertGreater(panel.generation, generation)
 
-    def test_footer_clicks_follow_rendered_buttons_after_pin_resize_and_git_switch(self) -> None:
+    def test_toolbar_clicks_follow_rendered_buttons_after_pin_resize_and_git_switch(self) -> None:
         panel = Browser(self.state, Mock())
         panel.apply(self.ctx)
 
-        def click(label: str, row: int) -> None:
+        def click(label: str) -> None:
             with patch("sys.stdout", new_callable=io.StringIO) as stream:
                 draw(panel, False)
-            raw = stream.getvalue().split(f"\x1b[{row};1H")[-1].split("\x1b[0m")[0]
-            text = re.sub(r"\x1b\[[0-9;]*m", "", raw)
-            self.assertEqual(len(text), panel.context["cols"])
-            self.assertTrue(text.startswith("│") and text.endswith("│"))
+            raw = stream.getvalue().split("\x1b[1;1H", 1)[1]
+            text = re.sub(r"\x1b\[[0-9;]*m", "", raw).split("\x1b", 1)[0]
+            self.assertLessEqual(len(text), panel.context["cols"])
             x = text.index(label) + len(label)
-            handle(panel, f"\x1b[<0;{x};{row}M", False)
+            handle(panel, f"\x1b[<0;{x};1M", False)
 
-        # A disabled button cannot erase a pin saved by another client since the last tick.
+        # A stale click must not overwrite a pin saved by another client.
         other = Browser(self.state, Mock())
         other.apply(self.ctx)
         other.set_pin(self.b)
-        click("unpin", 11)
-        panel.key("u")
-        panel.sync_root()
+        click("◇")
         self.assertEqual(panel.pin, self.b)
-        click("unpin", 11)
-        click("pin", 11)
+        click("◆")
+        click("◇")
         self.assertEqual(panel.pin, self.a)
-        panel.key("g")
-        click("unpin", 11)
+        click("[Git]")
+        click("Git")
+        click("  ")
+        self.assertTrue(panel.git)
+        self.assertEqual(panel.pin, self.a)
+        click("◆")
         self.assertIsNone(panel.pin)
+        click("Files")
+        self.assertFalse(panel.git)
         panel.context.update(cols=10, rows=4)
         generation = panel.generation
-        click("r", 4)
+        for key in "fgpur":
+            panel.key(key)
+        self.assertEqual(panel.generation, generation)
+        self.assertFalse(panel.git)
+        self.assertIsNone(panel.pin)
+        click("↻")
         self.assertGreater(panel.generation, generation)
         mouse(panel, 0, 2, 2)
         self.assertEqual(panel.prompt, "")
@@ -226,14 +234,14 @@ class BrowserTests(unittest.TestCase):
         (self.a / "manual").touch()
         os.write(master, b"\x1b[<0;39;1M")
         expect(b"manual")
-        os.write(master, b"g")
+        os.write(master, b"\x1b[<0;10;1M")
         expect(b"No Git worktree")
         (self.b / "switched").touch()
         context.write_text(json.dumps(dict(self.ctx, revision=2, cols=22, cwd=str(self.b))))
         expect(b"herdr-preview-v1;2;\x07")
         expect(b"herdr-context-ack-v1;2")
         output.clear()
-        os.write(master, b"g")
+        os.write(master, b"\x1b[<0;2;1M")
         expect(b"switched")
         os.write(master, b"P../a")
         expect(b"../a")
@@ -245,9 +253,9 @@ class BrowserTests(unittest.TestCase):
         output.clear()
         context.write_text(json.dumps(dict(self.ctx, revision=4, workspace_key="b" * 64,
                                            cwd=str(self.b))))
-        os.write(master, b"p")
+        os.write(master, b"\x1b[<0;36;1M")
         expect(b"herdr-context-ack-v1;4")
-        expect(b"\x1b[33mPin ")
+        expect("◆".encode())
         self.assertEqual(json.loads((self.state / ("pin-" + "b" * 64 + ".json")).read_text()),
                          str(self.b))
         self.assertTrue((self.state / ("pin-" + "a" * 64 + ".json")).exists())

@@ -52,7 +52,7 @@ Short windows use icons (`▦`, `▤`) as needed,
 keeping **HERDR** in full whenever possible. The bottom `☰` opens the global
 menu. Click the `+` below Spaces to create a workspace.
 
-Open **Show plugin panel** in the global menu. The default shortcut is the
+The default shortcut is the
 prefix followed by `u`, unless a custom binding already uses it. Use prefix then
 `Tab` to move focus between the panel and the terminal, and drag the divider to
 resize the panel. The first enabled, supported surface sorted by plugin and
@@ -98,12 +98,13 @@ The first version displays terminal text; plugin Kitty graphics are unsupported.
 The repository example is `examples/plugins/terminal-surface`.
 
 Link the local Files and Git panel with `herdr plugin link ./examples/plugins/files`
-(Python 3.10+). Open the panel and click a folder to expand it. Press `g` to
-switch between the tree and staged or working-tree changes. Click ⊟ or press `c` to collapse all folders. Click ↻ or press
-`r` to refresh. Press `p` to pin the displayed root, `P` to enter a path and `u` to
-follow the first Pane in the current Tab again. The optional context field
+(Python 3.10+). Open the panel and click a folder to expand it.
+Click **Files** for the tree or **Git** for staged and working-tree changes.
+Press `c` to collapse all folders. Click ↻ to refresh, ◇ to pin the displayed
+root or ◆ to follow the first Pane in the current Tab again. Press `P` to enter
+a path. The optional context field
 `workspace_key` identifies a restored Space within its session. Without it,
-the plugin disables pinning. The footer offers pin, unpin and refresh. Unpin is disabled until a folder is pinned.
+the plugin disables pinning.
 
 Click a file in the tree or Git view, or press Enter or Space on its row, to
 preview it over the terminal. Select another file to replace the preview.

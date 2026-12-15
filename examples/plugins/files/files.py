@@ -131,52 +131,50 @@ def item_line(item: Item, row: int, width: int, expanded: bool, selected: bool) 
     return start + prefix + f"\x1b[{text_color}m" + ellipsize(item.label, room) + mark + "\x1b[0m"
 
 
-def body_bounds(rows: int) -> tuple[int, int]:
-    start = 3 if rows >= 4 else 2
-    footer = 3 if rows >= 7 else int(rows >= 4)
-    return start, rows - start + 1 - footer
+def toolbar(width: int, pinned: bool) -> list[tuple[str, str]]:
+    """Single-cell text shared by the renderer and one-based mouse hit testing."""
+    pin = "◆" if pinned else "◇"
+    if width < 10:
+        buttons = [("files", "F"), ("git", "G"), ("pin", pin), ("refresh", "↻")]
+        if width > 4:
+            buttons.insert(2, ("", " " * (width - 4)))
+        return buttons[:width]
+    files, git = ("[Files]", "[Git]") if width >= 16 else ("[F]", "[G]")
+    space = width - len(files) - len(git) - 3  # Tab gap and two icons.
+    margin = " " if space >= 3 else ""
+    gap = " " * min(2, space - 2 * len(margin) - 1)
+    middle = " " * (space - 2 * len(margin) - len(gap))
+    return [("", margin), ("files", files), ("", " "), ("git", git), ("", middle),
+            ("pin", pin), ("", gap), ("refresh", "↻"), ("", margin)]
 
 
-def footer_cells(width: int) -> list[str]:
-    """Each centered label starts with its case-sensitive shortcut."""
-    labels = ["pin", "unpin", "refresh"]
-    room = width - len(labels) - 1
-    if room < len(labels):
-        return []
-    for index in sorted(range(len(labels)), key=lambda i: -len(labels[i])):
-        if sum(map(len, labels)) <= room:
-            break
-        labels[index] = labels[index][0]
-    # Keep padding symmetric. If one column is left, only the middle
-    # button needs a half-cell compromise.
-    padding, remainder = divmod(room - sum(map(len, labels)), 6)
-    pairs, extra = divmod(remainder, 2)
-    widths = [len(label) + 2 * (padding + (i < pairs)) for i, label in enumerate(labels)]
-    widths[1] += extra
-    return [label.center(size) for label, size in zip(labels, widths)]
-
-
-def footer_lines(cells: list[str], framed: bool, pinned: bool) -> list[str]:
-    border = "\x1b[0;36m"
-    buttons = []
-    for cell in cells:
-        key = cell.strip()[0]
-        if key == "u" and not pinned:
-            buttons.append("\x1b[0;90m" + cell)
+def toolbar_line(browser: Browser) -> str:
+    active = "git" if browser.git else "files"
+    muted = "\x1b[0;90m"
+    parts = []
+    for action, text in toolbar(browser.context["cols"], bool(browser.pin)):
+        if action in ("files", "git"):
+            style = "\x1b[0;1;30;46m" if action == active else "\x1b[0;37m"
+            if text.startswith("["):
+                parts.append(muted + "[" + style + text[1:-1] + muted + "]")
+            else:
+                parts.append(style + text)
         else:
-            buttons.append(cell.replace(key, f"\x1b[1;91m{key}\x1b[0;97m", 1))
-    middle = border + "│" + (border + "│").join(buttons) + border + "│"
-    if not framed:
-        return [middle]
-    bars = ["─" * len(cell) for cell in cells]
-    return [border + "╭" + "┬".join(bars) + "╮", middle,
-            border + "╰" + "┴".join(bars) + "╯"]
+            parts.append(("\x1b[0;1;36m" if action else muted) + text)
+    return "".join(parts) + "\x1b[0m"
+
+
+def body_bounds(browser: Browser) -> tuple[int, int]:
+    rows = browser.context["rows"]
+    start = 3 if rows >= 4 else 2
+    reserve = browser.prompt is not None or (start == 2 and bool(browser.message))
+    return start, max(0, rows - start + 1 - reserve)
 
 
 def draw(browser: Browser, acknowledge: bool) -> None:
     ctx = browser.context
     width, rows = ctx["cols"], ctx["rows"]
-    start, height = body_bounds(rows)
+    start, height = body_bounds(browser)
     browser.offset = max(0, min(browser.offset, browser.cursor, len(browser.items) - height))
     browser.offset = max(browser.offset, browser.cursor - height + 1)
     output = ["\x1b[H\x1b[2J"]
@@ -184,32 +182,22 @@ def draw(browser: Browser, acknowledge: bool) -> None:
     def line(row: int, text: str, style: str = "0") -> None:
         output.append(f"\x1b[{row};1H\x1b[{style}m{fit(text, width)}\x1b[0m")
 
-    title = "Git  · Files [g]" if browser.git else "Files  · Git [g]"
-    controls = " ⊟  ↻ " if width >= 12 and not browser.git else " ↻ "
-    available = width - len(controls)
-    if available < len(title):
-        title = "Git · Files" if browser.git else "Files · Git"
-    line(1, title[:available].ljust(available) + controls, "1;36")
+    output.append("\x1b[1;1H" + toolbar_line(browser))
     if start == 3 and browser.message:
         line(2, fit(browser.message, width, tail=browser.message.startswith("/")), "33")
     elif start == 3:
         root = browser.root
         path = (root.name or str(root)) if root else "No first pane directory"
-        prefix = "Pin " if browser.pin else ""
-        line(2, prefix + ellipsize(path, width - len(prefix)), "33" if browser.pin else "1")
-    if not browser.items:
+        line(2, ellipsize(path, width), "33" if browser.pin else "1")
+    if height and not browser.items:
         line(start, "Reading…" if browser.root else "No directory")
     for index, item in enumerate(browser.items[browser.offset:browser.offset + height]):
         selected = browser.offset + index == browser.cursor
         output.append(item_line(item, start + index, width, item.path in browser.expanded, selected))
-    if browser.prompt is not None:
+    if rows > 1 and browser.prompt is not None:
         prefix = "Pin: " if width > 8 else ">"
         line(rows, prefix + fit(browser.prompt + "▏", width - len(prefix), tail=True), "36")
-    elif rows >= 4 and (cells := footer_cells(width)):
-        framed = start + height < rows
-        for row, content in enumerate(footer_lines(cells, framed, bool(browser.pin)), start + height):
-            output.append(f"\x1b[{row};1H{content}\x1b[0m")
-    elif browser.message and start == 2:
+    elif rows > 1 and browser.message and start == 2:
         line(rows, browser.message, "33")
     if browser.preview is not None:
         payload = base64.b64encode(browser.preview).decode("ascii")
@@ -230,31 +218,27 @@ def present(output: list[str], ctx: dict, acknowledge: bool) -> None:
 def mouse(browser: Browser, button: int, x: int, y: int) -> None:
     if browser.prompt is not None:
         return
-    rows = browser.context["rows"]
-    start, height = body_bounds(rows)
+    start, height = body_bounds(browser)
     if button in (64, 65):
         browser.key("up" if button == 64 else "down")
     elif button == 0:
         if y == 1:
-            width = browser.context["cols"]
-            if x > width - 3:
-                browser.key("r")
-            elif width >= 12 and not browser.git and x > width - 6:
-                browser.key("c")
-            else:
-                browser.key("g")
+            for action, text in toolbar(browser.context["cols"], bool(browser.pin)):
+                if 1 <= x <= len(text):
+                    if action in ("files", "git"):
+                        browser.set_git(action == "git")
+                    elif action == "pin":
+                        browser.toggle_pin()
+                    elif action == "refresh":
+                        browser.message = ""
+                        browser.refresh()
+                    return
+                x -= len(text)
         elif y == 2 and start == 3:
             if browser.message:
                 browser.message = ""
-            else:
-                browser.key("u" if browser.pin else "P")
-        elif rows >= 4 and y == (start + height + rows) // 2:
-            left = 2
-            for cell in footer_cells(browser.context["cols"]):
-                if left <= x < left + len(cell):
-                    browser.key(cell.strip()[0])
-                    return
-                left += len(cell) + 1
+            elif not browser.pin:
+                browser.key("P")
         elif start <= y < start + height:
             index = browser.offset + y - start
             if index < len(browser.items):
