@@ -353,3 +353,39 @@ Archived SSH workspace browsing and status reporting with user acceptance.
 ### Next Steps
 
 - Windows and high-latency reconnects remain unverified. Directory changes occasionally show two loading notices.
+
+
+## Session 11: Native Workspace and SSH workflow
+<!-- trellis-session: v=2 fp=29497dc75bca944e -->
+
+**Date**: 2026-12-15
+**Task**: Native Workspace and SSH workflow
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Delivered both task trees on Linux x86_64. Verified native Local, OpenSSH, Kitty and Konsole on lab-aio. Retained original installations as backups without restarting services.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `08c4a333` | feat(remote): manage loopback forwards and restore saved workgroup layouts |
+| `dcd9bd9e` | feat(workspace): share native browsing and negotiate remote file actions and transfers |
+| `567b6a74` | feat(plugins): show declared permissions and confirm sensitive activation |
+| `a44404fa` | docs: explain workspace capabilities and remote workflow boundaries |
+| `9290868e` | feat(preview): negotiate inline kitty graphics on unfamiliar terminals |
+| `957107b3` | docs(remote): defer ssh-only mode and document deployment tradeoffs |
+
+### Testing
+
+- [OK] 4339 passed, 18 skipped. Plugin comparison 19 passed. Seven of eight render profiles passed, native source retention requires CoW. No workstation GUI or Windows checks.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Use the preview CLI from a separate terminal. A running prior service advertises only its original capabilities.
