@@ -106,6 +106,89 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
     )
 }
 
+/// Read the installed binary's status directly. Neither preparation nor a bridge
+/// is safe for this query, since both can change the target session.
+pub(crate) fn remote_status(target: &str, session: &str) -> io::Result<RemoteStatus> {
+    let mut ssh = RemoteSsh::new_noninteractive(target.to_owned());
+    ssh.session_name = session.to_owned();
+    let host = RemoteHerdr::for_platform(detect_remote_platform(&ssh)?.platform);
+    let candidates = remote_binary_candidates(&ssh, &host)?;
+    if candidates.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "Herdr not found on {} ({})",
+                target,
+                host.platform.asset_key()
+            ),
+        ));
+    }
+
+    let mut failure = io::Error::new(
+        io::ErrorKind::Unsupported,
+        "incompatible remote Herdr binary",
+    );
+    let mut fallback = None;
+    for candidate in candidates {
+        let command = candidate
+            .executable
+            .session_command(session, &["status", "--json"]);
+        let output = ssh.shell_output(&host.platform, &command)?;
+        if output.status.code() == Some(255) {
+            return Err(command_failed("remote SSH connection failed", &output));
+        }
+        if !output.status.success() {
+            failure = command_failed("remote Herdr status failed", &output);
+            continue;
+        }
+        let Ok(report) = serde_json::from_slice::<RemoteStatusReport>(&output.stdout) else {
+            failure = io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid remote Herdr status JSON",
+            );
+            continue;
+        };
+        let compatible = report
+            .client
+            .supports_endpoint_requirement(&host.platform, false);
+        let result = RemoteStatus {
+            os: host.platform.os,
+            arch: host.platform.arch,
+            version: report.client.version,
+            compatible,
+            server: report.server,
+        };
+        if compatible {
+            return Ok(result);
+        }
+        // An older helper can still report a stopped or incompatible server.
+        fallback.get_or_insert(result);
+    }
+    fallback.ok_or(failure)
+}
+
+pub(crate) struct RemoteStatus {
+    pub os: &'static str,
+    pub arch: &'static str,
+    pub version: Option<String>,
+    pub compatible: bool,
+    pub server: RemoteStatusServer,
+}
+
+#[derive(Deserialize)]
+struct RemoteStatusReport {
+    client: RemoteClientStatusJson,
+    server: RemoteStatusServer,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RemoteStatusServer {
+    pub running: bool,
+    pub version: Option<String>,
+    pub protocol: Option<u32>,
+    pub capabilities: Option<crate::api::schema::ServerCapabilities>,
+}
+
 pub(crate) fn check_saved_ssh(target: &str, session: &str) -> io::Result<()> {
     super::validate_remote_target(target)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;

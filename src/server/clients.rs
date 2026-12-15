@@ -177,6 +177,7 @@ pub(crate) struct ClientConnection {
     /// Connection-local workspace and tab projection for a client-owned shell.
     pub(crate) shell_location: Option<ClientShellLocation>,
     /// Optional terminal resource owned by this one negotiated connection.
+    pub(crate) files: crate::server::headless::files::Session,
     pub(crate) terminal_host: Option<crate::server::terminal_host::Instance>,
     /// A `List` request explicitly opts this connection into the host contract.
     pub(crate) terminal_host_enabled: bool,
@@ -252,6 +253,7 @@ impl ClientConnection {
             shell_held_inputs: HashMap::new(),
             staged_clipboard_files: Vec::new(),
             shell_location: None,
+            files: Default::default(),
             terminal_host: None,
             terminal_host_enabled: false,
             shell_snapshot: None,

@@ -613,6 +613,10 @@ pub(crate) enum ServerEvent {
         surface_scroll: bool,
         writer: ClientWriter,
     },
+    FileRequest {
+        client_id: u64,
+        data: String,
+    },
     /// Optional terminal-host control from the actual owning connection.
     ClientTerminalHostRequest {
         client_id: u64,
@@ -1584,6 +1588,14 @@ fn client_read_loop_with_endpoint_controls(
                     client_id,
                     token: data,
                 }
+            }
+            ClientMessage::EndpointControl { kind, data }
+                if kind == crate::protocol::files::REQUEST =>
+            {
+                if data.len() > 16 * 1024 {
+                    continue;
+                }
+                ServerEvent::FileRequest { client_id, data }
             }
             ClientMessage::EndpointControl { kind, data }
                 if kind == crate::protocol::terminal_host::REQUEST_KIND =>

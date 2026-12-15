@@ -874,3 +874,85 @@ fn file_preview_closes_on_escape_and_context_change_but_survives_resize() {
     assert!(state.file_preview.is_none());
     assert!(!state.dock_is_focused());
 }
+
+#[test]
+fn remote_workspace_without_file_methods_preserves_navigation_and_terminal_focus() {
+    use crate::client::remote_browser::RemoteBrowser;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let mut browser = RemoteBrowser::default();
+    let mut outcome = ClientShellInput::default();
+    browser.reconcile(&mut state, (106, 30), [false; 4], &mut outcome);
+    state.set_dock_visible(true, &mut outcome);
+    browser.reconcile(&mut state, (106, 30), [false; 4], &mut outcome);
+    state.set_pane_surface(surface());
+    let frame = state.compose(106, 30).unwrap();
+    assert!(!state.hits.activity.is_empty());
+    assert!(frame_rows(&frame.frame).join("\n").contains("Workspace"));
+    assert!(!state.dock_is_focused());
+    assert!(browser.next_query().is_none());
+    let input = state.handle_input_bytes(b"x");
+    assert!(matches!(
+        input.requests.as_slice(),
+        [ClientMessage::ClientShellPaneInput { .. }]
+    ));
+}
+
+#[test]
+fn remote_file_preview_uses_endpoint_text_and_clears_on_root_change() {
+    use crate::client::remote_browser::RemoteBrowser;
+    use crate::protocol::files::{Data, Item, Query};
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let mut browser = RemoteBrowser::default();
+    let mut outcome = ClientShellInput::default();
+    let flags = [true, true, false, false];
+    browser.reconcile(&mut state, (106, 30), flags, &mut outcome);
+    state.set_dock_visible(true, &mut outcome);
+    browser.reset(false);
+    browser.set_root("/repo".into());
+    browser.reconcile(&mut state, (106, 30), flags, &mut outcome);
+    let list = browser.next_query().unwrap();
+    browser.receive(
+        list,
+        Ok(Data::List {
+            items: vec![Item {
+                path: "Cargo.toml".into(),
+                dir: false,
+            }],
+            more: false,
+        }),
+    );
+    browser.reconcile(&mut state, (106, 30), flags, &mut outcome);
+    state.set_pane_surface(surface());
+    state.compose(106, 30).unwrap();
+    let rect = state.hits.dock_surface;
+    let clicked = state.handle_raw_events(vec![click(
+        MouseEventKind::Down(MouseButton::Left),
+        rect.x + 2,
+        rect.y + 2,
+    )]);
+    assert!(clicked.requests.is_empty());
+    browser.input(clicked.dock_events);
+    let read = browser.next_query().unwrap();
+    assert_eq!(
+        read,
+        Query::Read {
+            path: "Cargo.toml".into()
+        }
+    );
+    browser.receive(
+        read,
+        Ok(Data::Text {
+            lines: vec!["remote-only content".into()],
+            truncated: true,
+        }),
+    );
+    browser.reconcile(&mut state, (106, 30), flags, &mut outcome);
+    let frame = frame_rows(&state.compose(106, 30).unwrap().frame).join("\n");
+    assert!(frame.contains("remote-only content"));
+    assert!(frame.contains("[truncated]"));
+    browser.reset(false);
+    browser.reconcile(&mut state, (106, 30), flags, &mut outcome);
+    assert!(state.file_preview.is_none());
+}

@@ -194,6 +194,10 @@ impl EndpointServerWelcome {
                 AGENT_COMPLETIONS_CAPABILITY.into(),
                 AGENT_QUESTIONS_CAPABILITY.into(),
                 super::terminal_host::CAPABILITY.into(),
+                super::files::CAPABILITIES[0].into(),
+                super::files::CAPABILITIES[1].into(),
+                super::files::CAPABILITIES[2].into(),
+                super::files::CAPABILITIES[3].into(),
             ],
             error: None,
         }
@@ -407,6 +411,10 @@ mod tests {
                 AGENT_COMPLETIONS_CAPABILITY.to_string(),
                 AGENT_QUESTIONS_CAPABILITY.to_string(),
                 super::super::terminal_host::CAPABILITY.to_string(),
+                super::super::files::CAPABILITIES[0].to_string(),
+                super::super::files::CAPABILITIES[1].to_string(),
+                super::super::files::CAPABILITIES[2].to_string(),
+                super::super::files::CAPABILITIES[3].to_string(),
             ]
         );
     }

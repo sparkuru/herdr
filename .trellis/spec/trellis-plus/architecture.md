@@ -236,3 +236,33 @@ Unconditionally invalidating the entire dock context on Pending closes the
 reader during a window resize. For a geometry-only notification invalidate
 the old dock frame and wait for the resized acknowledgement while keeping
 the reader. A changed owner still clears it immediately.
+
+## Direct SSH workspace files
+
+### 1. Scope
+
+Direct `herdr --remote` clients use the native workspace browser. The local plugin and saved-machine flows keep their existing contracts. The remote browser must never open a local file or run a plugin.
+
+### 2. Signatures
+
+`herdr status [--json]` and `herdr --remote <host> [--session <name>] status [--json]` inspect an existing installation without starting a server. Full reports include the target. Optional `server.capabilities.workspace_files` reports files, preview, git and search. Startup tool discovery indicates executable presence. The panel probes the actual working tree and tools independently.
+
+### 3. Contracts
+
+`src/protocol/files.rs` defines endpoint.files.request.v1 and endpoint.files.response.v1 JSON controls. The welcome advertises files.list.v1, files.read.v1, files.git.v1 and files.search.v1 independently. Request carries boot, id and action. Reply carries id and result. Context resolves the focused Pane on the server. Pin and Fetch require the current connection's root token. Pins are keyed by the server's stable Space identity. The client rejects stale generation, request id and browser revision. Cancel supersedes running work. Keep generation-one core codecs unchanged.
+
+### 4. Validation and errors
+
+An unreachable host or missing binary fails the status query without local fallback. A stopped service reports unknown file capabilities. Missing Git, a non-repository folder or missing rg affects only the corresponding action. Reject stale tokens, traversal, links, special files and binary text. Limit each page to 128 entries, previews to 64 KiB and 4096 lines, and searches to 200 matches. Stop requests on hide and cancel obsolete work.
+
+### 5. Cases
+
+A new endpoint can return a text preview without Python. An older compatible endpoint still shows a passive workspace overview. A delayed response from an earlier folder must not replace the selected file.
+
+### 6. Assertions
+
+Run the workspace_files, remote_workspace, remote_file_preview, remote_search and remote_status tests. Verify that the old endpoint retains terminal input, the new one sends no plugin open command, stale replies are ignored, and status never deploys or starts a service.
+
+### 7. Common error and correction
+
+Direct SSH uses the Local registry slot. Inferring local file access from that slot would read a same-named file on the client. Select the browser by launch mode and supply remote text directly to the reader.

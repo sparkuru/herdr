@@ -21,7 +21,7 @@ fn is_search_entry(entry: &Entry) -> bool {
 /// Client-local presentation lease. Every server identity is checked against the
 /// currently active connection before it can change the dock.
 pub(super) struct TerminalHostClient {
-    allowed: bool,
+    pub(super) remote: Option<Box<super::file_connection::FileConnection>>,
     lease: Option<Lease>,
     next_request: u64,
     list_request: Option<u64>,
@@ -44,7 +44,7 @@ pub(super) struct TerminalHostClient {
 impl TerminalHostClient {
     pub(super) fn new(allowed: bool) -> Self {
         Self {
-            allowed,
+            remote: (!allowed).then(Box::default),
             lease: None,
             next_request: 1,
             list_request: None,
@@ -103,6 +103,12 @@ impl TerminalHostClient {
         endpoints: &mut EndpointRegistry,
         events: Vec<(String, ClientPaneInputEvent)>,
     ) {
+        if let Some(remote) = self.remote.as_mut() {
+            if !events.is_empty() {
+                remote.browser.input(events);
+            }
+            return;
+        }
         let Some(instance_id) = self.instance.clone() else {
             return;
         };
@@ -133,7 +139,7 @@ impl TerminalHostClient {
     }
 
     pub(super) fn has_instance(&self) -> bool {
-        self.instance.is_some()
+        self.instance.is_some() || self.remote.as_ref().is_some_and(|r| r.browser.visible())
     }
 
     /// Input can focus this host without a layout change. Avoid recomputing
@@ -174,6 +180,9 @@ impl TerminalHostClient {
         workspace: Option<String>,
         tab: Option<String>,
     ) {
+        if let Some(remote) = self.remote.as_mut() {
+            remote.snapshot_changed(shell);
+        }
         let focus = (workspace, tab);
         if self
             .snapshot_focus
@@ -232,29 +241,29 @@ impl TerminalHostClient {
     ) -> ClientShellInput {
         let mut outcome = ClientShellInput::default();
         let endpoint = endpoints.active_id().clone();
-        let next = if self.allowed
-            && endpoint.is_local()
-            && !activation_pending
-            && endpoints.active_surface_available()
-        {
-            endpoints.connection(&endpoint).and_then(|connection| {
-                if !connection
-                    .negotiation
-                    .supports_capability(terminal_host::CAPABILITY)
-                {
-                    return None;
-                }
-                let (boot_id, _) =
-                    shell.endpoint_snapshot_identity(&endpoint, connection.generation)?;
-                Some(Lease {
-                    endpoint: endpoint.clone(),
-                    generation: connection.generation,
-                    boot_id: boot_id.to_owned(),
+        if let Some(remote) = self.remote.as_mut() {
+            return remote.reconcile(shell, endpoints, size, activation_pending);
+        }
+        let next =
+            if endpoint.is_local() && !activation_pending && endpoints.active_surface_available() {
+                endpoints.connection(&endpoint).and_then(|connection| {
+                    if !connection
+                        .negotiation
+                        .supports_capability(terminal_host::CAPABILITY)
+                    {
+                        return None;
+                    }
+                    let (boot_id, _) =
+                        shell.endpoint_snapshot_identity(&endpoint, connection.generation)?;
+                    Some(Lease {
+                        endpoint: endpoint.clone(),
+                        generation: connection.generation,
+                        boot_id: boot_id.to_owned(),
+                    })
                 })
-            })
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         if self.lease != next {
             let retired = self.retire(shell, endpoints);
             outcome.repaint |= retired.repaint;
@@ -930,12 +939,94 @@ mod tests {
     }
 
     #[test]
+    fn remote_workspace_files_negotiate_without_launching_a_plugin() {
+        use crate::protocol::files::{self, Action, Payload, Reply};
+        let (_, mut shell, _, sent) = fixture();
+        let mut host = TerminalHostClient::new(false);
+        let mut endpoints = EndpointRegistry::new(
+            Capture(sent.clone()),
+            7,
+            EndpointNegotiation::new(Vec::new(), files::CAPABILITIES.map(String::from).to_vec()),
+        );
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        let _ = shell.handle_input_bytes(b"\x02u");
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        let last = || {
+            let messages = sent.lock().unwrap();
+            let ClientMessage::EndpointControl { kind, data } = messages.last().unwrap() else {
+                panic!("expected file control")
+            };
+            assert_eq!(kind, files::REQUEST);
+            serde_json::from_str::<files::Request>(data).unwrap()
+        };
+        let request = last();
+        assert!(matches!(request.action, Action::Context));
+        let reply = || Reply {
+            id: request.id,
+            result: Ok(Payload::Context {
+                token: 12,
+                root: "/srv/project".into(),
+                pinned: false,
+            }),
+        };
+        host.remote.as_mut().unwrap().receive(6, reply());
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        assert_eq!(last().id, request.id);
+        host.remote.as_mut().unwrap().receive(7, reply());
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        assert!(matches!(
+            last().action,
+            Action::Fetch {
+                token: 12,
+                query: files::Query::List { .. }
+            }
+        ));
+        let deliver = |host: &mut TerminalHostClient, result| {
+            host.remote.as_mut().unwrap().receive(
+                7,
+                Reply {
+                    id: last().id,
+                    result: Ok(result),
+                },
+            );
+        };
+        deliver(
+            &mut host,
+            Payload::Data(files::Data::List {
+                items: Vec::new(),
+                more: false,
+            }),
+        );
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        deliver(
+            &mut host,
+            Payload::Data(files::Data::Tools {
+                git: false,
+                search: true,
+            }),
+        );
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        let mut outcome = ClientShellInput::default();
+        shell.set_dock_visible(false, &mut outcome);
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        shell.toggle_dock_activity(true, &mut outcome);
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        assert!(matches!(last().action, Action::Context));
+        deliver(&mut host, reply().result.unwrap());
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        assert!(shell.dock_search_selected());
+        shell.set_dock_visible(false, &mut outcome);
+        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        assert!(matches!(last().action, Action::Cancel));
+    }
+
+    #[test]
     fn old_server_and_remote_client_do_not_negotiate_host() {
         let (mut host, mut shell, mut endpoints, sent) = fixture();
-        host.allowed = false;
+        host.remote = Some(Box::default());
         host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
         assert!(sent.lock().unwrap().is_empty());
-        host.allowed = true;
+        host.remote = None;
         let capture = Arc::new(Mutex::new(Vec::new()));
         let mut old = EndpointRegistry::new(
             Capture(capture.clone()),

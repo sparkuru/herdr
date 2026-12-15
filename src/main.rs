@@ -47,6 +47,7 @@ mod pty;
 mod raw_input;
 mod release_notes;
 mod remote;
+mod remote_files;
 mod render_prof;
 mod render_signal;
 mod selection;
@@ -539,6 +540,12 @@ fn main() -> io::Result<()> {
         }
     };
 
+    if let Some(remote) = &remote_launch {
+        if args.get(1).is_some_and(|arg| arg == "status") {
+            return finish_cli(cli::run_remote_status(&remote.target, &args[2..]));
+        }
+    }
+
     if remote_launch.is_some()
         && args.get(1).is_some()
         && !args.iter().any(|a| {
@@ -548,7 +555,7 @@ fn main() -> io::Result<()> {
             )
         })
     {
-        eprintln!("error: --remote can only be used with the default launch command");
+        eprintln!("error: --remote supports only the default launch command and status");
         eprintln!("run 'herdr --help' for usage");
         std::process::exit(2);
     }
@@ -609,6 +616,7 @@ fn main() -> io::Result<()> {
         println!("       herdr --session <name> [options]");
         println!("       herdr --machine <label-or-id> <command>");
         println!("       herdr --remote <ssh-target> [--session <name>]");
+        println!("       herdr --remote <ssh-target> [--session <name>] status [--json]");
         println!("       herdr session attach <name>");
         println!("       herdr completion zsh");
         println!("       herdr machine <subcommand> ...");

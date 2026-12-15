@@ -1,0 +1,497 @@
+//! Read-only workspace queries. Called from bounded server workers only.
+use crate::platform::{workspace_files as fs, ChildPipe};
+use crate::protocol::files::{Data, Item, Query};
+use std::io::{self, Read};
+use std::path::{Component, Path};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const PAGE: usize = 128;
+const MAX_BYTES: usize = 64 * 1024;
+const MAX_TOOL_BYTES: usize = 1024 * 1024;
+const MAX_PATH: usize = 3000;
+const MAX_MATCHES: usize = 200;
+
+pub(crate) fn tool_available(name: &str) -> bool {
+    fs::executable(name).is_some()
+}
+
+pub(crate) fn execute(root: &Path, query: Query, cancelled: &AtomicBool) -> Result<Data, String> {
+    let budget = Budget {
+        cancelled,
+        deadline: Instant::now() + Duration::from_secs(4),
+    };
+    let run = || -> io::Result<Data> {
+        budget.check()?;
+        if !root.is_absolute() {
+            return Err(io::Error::other("Workspace directory unavailable"));
+        }
+        let root = root.canonicalize()?;
+        let data = match query {
+            Query::List { path, offset } => list(&root, &path, offset, &budget)?,
+            Query::Read { path } => text(&root, &path)?,
+            Query::Tools => {
+                // A slow or broken helper must not consume the other helper's budget.
+                let probe = || Budget {
+                    cancelled,
+                    deadline: Instant::now() + Duration::from_millis(1200),
+                };
+                let git = git(&root, &["rev-parse", "--is-inside-work-tree"], &probe())
+                    .is_ok_and(|result| result.trim() == "true");
+                let search = command(&root, "rg", &["--version"], &probe())
+                    .is_ok_and(|(output, truncated)| !truncated && output.starts_with(b"ripgrep "));
+                Data::Tools { git, search }
+            }
+            Query::Git => changes(&root, &budget)?,
+            Query::Search { query } => search(&root, &query, &budget)?,
+        };
+        budget.check()?;
+        Ok(data)
+    };
+    run().map_err(|err| err.to_string())
+}
+
+struct Budget<'a> {
+    cancelled: &'a AtomicBool,
+    deadline: Instant,
+}
+
+impl Budget<'_> {
+    fn check(&self) -> io::Result<()> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(io::Error::other("Workspace request cancelled"));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(io::Error::other("Workspace request timed out"));
+        }
+        Ok(())
+    }
+}
+
+// A component must remain one normal component on the host, including when
+// joining it independently. Reject ambiguous separators and terminal controls.
+fn valid(path: &str) -> bool {
+    path.len() <= MAX_PATH
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|s| {
+            !s.contains('\\')
+                && matches!(Path::new(s).components().next(), Some(Component::Normal(_)))
+        })
+}
+
+fn list(root: &Path, path: &str, offset: usize, budget: &Budget<'_>) -> io::Result<Data> {
+    if !path.is_empty() && !valid(path) {
+        return Err(io::Error::other("Invalid directory path"));
+    }
+    if offset > 100_000 {
+        return Err(io::Error::other("Directory exceeds the browsing limit"));
+    }
+    let mut items = Vec::new();
+    let mut bytes = 0;
+    let mut more = false;
+    let mut skipped = 0;
+    for child in fs::list(root, Path::new(path))? {
+        budget.check()?;
+        let child = child?;
+        let Some(name) = child.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let name = if path.is_empty() {
+            name
+        } else {
+            format!("{path}/{name}")
+        };
+        if !valid(&name) {
+            continue;
+        }
+        let kind = child.file_type()?;
+        if !kind.is_dir() && !kind.is_file() {
+            continue;
+        }
+        if skipped < offset {
+            skipped += 1;
+            continue;
+        }
+        bytes += name.len();
+        if items.len() == PAGE || bytes > MAX_BYTES {
+            more = true;
+            break;
+        }
+        items.push(Item {
+            path: name,
+            dir: kind.is_dir(),
+        });
+    }
+    items.sort_unstable_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.path.cmp(&b.path)));
+    Ok(Data::List { items, more })
+}
+
+fn text(root: &Path, path: &str) -> io::Result<Data> {
+    if !valid(path) {
+        return Err(io::Error::other("Invalid file path"));
+    }
+    let mut bytes = Vec::new();
+    fs::read(root, Path::new(path))?
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let mut truncated = bytes.len() > MAX_BYTES;
+    bytes.truncate(MAX_BYTES);
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(err) if truncated && err.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..err.valid_up_to()]).map_err(io::Error::other)?
+        }
+        Err(_) => return Err(io::Error::other("Preview requires UTF-8 text")),
+    };
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
+    {
+        return Err(io::Error::other("Cannot preview binary or control data"));
+    }
+    let mut source = text.lines();
+    let lines = source
+        .by_ref()
+        .take(4096)
+        .map(|line| line.replace('\r', " "))
+        .collect();
+    truncated |= source.next().is_some();
+    Ok(Data::Text { lines, truncated })
+}
+
+fn command(
+    root: &Path,
+    tool: &str,
+    args: &[&str],
+    budget: &Budget<'_>,
+) -> io::Result<(Vec<u8>, bool)> {
+    budget.check()?;
+    let exe =
+        fs::executable(tool).ok_or_else(|| io::Error::other(format!("{tool} unavailable")))?;
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(root)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::platform::configure_background_command(&mut cmd);
+    if tool == "git" {
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_TERMINAL_PROMPT", "0");
+    }
+    let mut child = cmd.spawn()?;
+    let result = (|| {
+        let mut pipe = ChildPipe::new_reader(
+            child
+                .stdout
+                .take()
+                .ok_or_else(|| io::Error::other("No tool output pipe"))?,
+        )?;
+        let mut buf = [0; 8192];
+        let mut bytes = Vec::new();
+        loop {
+            budget.check()?;
+            match pipe.read(&mut buf) {
+                Ok(0) => match child.try_wait()? {
+                    Some(status)
+                        if status.success()
+                            || (tool == "rg"
+                                && status.code() == Some(1)
+                                && args != ["--version"]) =>
+                    {
+                        return Ok((bytes, false))
+                    }
+                    Some(_) => return Err(io::Error::other(format!("{tool} command failed"))),
+                    None => std::thread::sleep(Duration::from_millis(5)),
+                },
+                Ok(n) => {
+                    if bytes.len() + n > MAX_TOOL_BYTES {
+                        return Ok((bytes, true));
+                    }
+                    bytes.extend_from_slice(&buf[..n]);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => pipe.wait(false)?,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    })();
+    if !matches!(result, Ok((_, false))) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+fn git(root: &Path, args: &[&str], budget: &Budget<'_>) -> io::Result<String> {
+    let mut argv = vec!["-c", "core.fsmonitor=false"];
+    argv.extend_from_slice(args);
+    let (bytes, overflow) = command(root, "git", &argv, budget)?;
+    if overflow {
+        return Err(io::Error::other("Git status exceeds output limit"));
+    }
+    String::from_utf8(bytes).map_err(io::Error::other)
+}
+
+fn changes(root: &Path, budget: &Budget<'_>) -> io::Result<Data> {
+    // Porcelain always uses repository-relative names even from a subdirectory.
+    let prefix = git(root, &["rev-parse", "--show-prefix"], budget)?;
+    let prefix = prefix.trim_end_matches(['\r', '\n']);
+    let status = git(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+            "--",
+            ".",
+        ],
+        budget,
+    )?;
+    let mut changes = Vec::new();
+    let mut bytes = 0;
+    let mut rows = status.split_terminator('\0');
+    while let Some(row) = rows.next() {
+        let (Some(xy), Some(name)) = (row.get(..2), row.get(3..)) else {
+            continue;
+        };
+        // For a rename or copy -z puts the source in the following field.
+        if xy.contains(['R', 'C']) {
+            rows.next();
+        }
+        let Some(path) = name.strip_prefix(prefix).filter(|p| valid(p)) else {
+            continue;
+        };
+        bytes += path.len();
+        if bytes > MAX_BYTES || changes.len() == 2048 {
+            return Err(io::Error::other("Too many Git changes"));
+        }
+        changes.push((path.to_owned(), xy.to_owned()));
+    }
+    Ok(Data::Git { changes })
+}
+
+fn search(root: &Path, query: &str, budget: &Budget<'_>) -> io::Result<Data> {
+    if query.is_empty() || query.len() > 1024 || query.chars().any(char::is_control) {
+        return Err(io::Error::other(
+            "Expected a single-line search up to 1024 bytes",
+        ));
+    }
+    let (output, mut truncated) = command(
+        root,
+        "rg",
+        &[
+            "--no-config",
+            "--json",
+            "--threads",
+            "2",
+            "--max-filesize",
+            "8M",
+            "--path-separator",
+            "/",
+            "--hidden",
+            "--glob",
+            "!.git",
+            "--ignore-case",
+            "--fixed-strings",
+            "--",
+            query,
+            ".",
+        ],
+        budget,
+    )?;
+    let mut matches = Vec::new();
+    let mut bytes = 0;
+    for row in output.split(|c| *c == b'\n') {
+        budget.check()?;
+        let Ok(record) = serde_json::from_slice::<serde_json::Value>(row) else {
+            continue;
+        };
+        if record["type"] != "match" {
+            continue;
+        }
+        let data = &record["data"];
+        let (Some(path), Some(line), Some(content)) = (
+            data["path"]["text"].as_str(),
+            data["line_number"].as_u64(),
+            data["lines"]["text"].as_str(),
+        ) else {
+            continue;
+        };
+        let path = path.trim_start_matches("./");
+        if !valid(path) {
+            continue;
+        }
+        let content: String = content
+            .chars()
+            .take(320)
+            .filter(|c| !c.is_control())
+            .collect();
+        bytes += path.len() + content.len();
+        if matches.len() == MAX_MATCHES || bytes > MAX_BYTES {
+            truncated = true;
+            break;
+        }
+        matches.push((path.to_owned(), line as usize, content));
+    }
+    Ok(Data::Search { matches, truncated })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "herdr-workspace-{}-{}-{label}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn query(&self, query: Query) -> Result<Data, String> {
+            execute(&self.0, query, &AtomicBool::new(false))
+        }
+
+        fn read(&self, path: &str) -> Result<Data, String> {
+            self.query(Query::Read { path: path.into() })
+        }
+
+        fn page(&self, path: &str, offset: usize) -> Result<Data, String> {
+            self.query(Query::List {
+                path: path.into(),
+                offset,
+            })
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn workspace_files_reject_invalid_paths_and_cancel_before_io() {
+        let tmp = Fixture::new("invalid");
+        fs::write(tmp.0.join("a"), "ok").unwrap();
+        for name in ["..", "../a", "/a", "./a", "x/../a", "x//a", "x\\a", "a\x1b"] {
+            assert!(tmp.read(name).is_err(), "{name:?}");
+            assert!(tmp.page(name, 0).is_err(), "{name:?}");
+        }
+        let result = execute(
+            &tmp.0,
+            Query::Read { path: "a".into() },
+            &AtomicBool::new(true),
+        );
+        assert!(result.unwrap_err().contains("cancelled"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_files_refuse_links_even_after_directory_was_listed() {
+        use std::os::unix::fs::symlink;
+        let tmp = Fixture::new("links");
+        let outside = Fixture::new("other");
+        fs::write(outside.0.join("data"), "other").unwrap();
+        fs::create_dir(tmp.0.join("child")).unwrap();
+        tmp.page("", 0).unwrap();
+        fs::remove_dir(tmp.0.join("child")).unwrap();
+        symlink(&outside.0, tmp.0.join("child")).unwrap();
+        symlink(outside.0.join("data"), tmp.0.join("data")).unwrap();
+        assert!(tmp.page("child", 0).is_err());
+        assert!(tmp.read("child/data").is_err());
+        assert!(tmp.read("data").is_err());
+    }
+
+    #[test]
+    fn workspace_files_page_directory_and_bound_utf8_preview() {
+        let tmp = Fixture::new("page");
+        fs::create_dir(tmp.0.join("sub")).unwrap();
+        for i in 0..=PAGE {
+            fs::write(tmp.0.join(format!("sub/{i}")), "text").unwrap();
+        }
+        let Data::List { items, more } = tmp.page("sub", 0).unwrap() else {
+            panic!()
+        };
+        assert!(more);
+        assert_eq!(items.len(), PAGE);
+        let Data::List { items: next, more } = tmp.page("sub", items.len()).unwrap() else {
+            panic!()
+        };
+        assert!(!more);
+        assert_eq!(next.len(), 1);
+        assert!(!items.contains(&next[0]));
+        assert_eq!(
+            tmp.read(&next[0].path).unwrap(),
+            Data::Text {
+                lines: vec!["text".into()],
+                truncated: false
+            }
+        );
+        fs::write(
+            tmp.0.join("big"),
+            format!("{}尾", "a".repeat(MAX_BYTES - 1)),
+        )
+        .unwrap();
+        let Data::Text { lines, truncated } = tmp.read("big").unwrap() else {
+            panic!()
+        };
+        assert!(truncated);
+        assert_eq!(lines[0].len(), MAX_BYTES - 1);
+        fs::write(tmp.0.join("binary"), b"ABC\0DEF").unwrap();
+        assert!(tmp.read("binary").is_err());
+    }
+
+    #[test]
+    fn workspace_files_scope_git_changes_and_literal_search_to_current_directory() {
+        let tmp = Fixture::new("tools");
+        let root = tmp.0.join("inside");
+        fs::create_dir(&root).unwrap();
+        fs::write(tmp.0.join("outside"), "a+b").unwrap();
+        fs::write(root.join("file.txt"), "aaab\nA+B\n").unwrap();
+        let run = |query| execute(&root, query, &AtomicBool::new(false)).unwrap();
+        if tool_available("git") {
+            let budget = Budget {
+                cancelled: &AtomicBool::new(false),
+                deadline: Instant::now() + Duration::from_secs(4),
+            };
+            git(&tmp.0, &["init", "-q"], &budget).unwrap();
+            assert_eq!(
+                run(Query::Git),
+                Data::Git {
+                    changes: vec![("file.txt".into(), "??".into())]
+                }
+            );
+        }
+        if tool_available("rg") {
+            assert_eq!(
+                run(Query::Search {
+                    query: "a+b".into()
+                }),
+                Data::Search {
+                    matches: vec![("file.txt".into(), 2, "A+B".into())],
+                    truncated: false
+                }
+            );
+        }
+    }
+}

@@ -23,6 +23,7 @@ pub(crate) mod endpoint;
 mod endpoint_commands;
 mod errors;
 mod events;
+mod file_connection;
 mod frame_output;
 #[cfg(test)]
 mod frame_output_tests;
@@ -31,6 +32,7 @@ mod image_files;
 mod input;
 mod loop_config;
 mod notifications;
+mod remote_browser;
 mod shell;
 mod shell_runtime;
 mod startup;
@@ -2115,6 +2117,22 @@ async fn run_client_loop(
                             }
                             continue;
                         }
+                        if kind == crate::protocol::files::RESPONSE {
+                            if data.len() <= crate::protocol::files::LIMIT && endpoint_id.is_local()
+                            {
+                                if let (Some(files), Ok(reply)) =
+                                    (&mut state.terminal_host.remote, serde_json::from_str(&data))
+                                {
+                                    files.receive(generation, reply);
+                                    reconcile_terminal_host(
+                                        &mut state,
+                                        &mut write_stream,
+                                        pending_activation.is_some(),
+                                    );
+                                }
+                            }
+                            continue;
+                        }
                         let snapshot = match endpoint::decode_endpoint_control(&kind, &data) {
                             Ok(endpoint::EndpointControlMessage::HealthPong) => continue,
                             Ok(endpoint::EndpointControlMessage::AgentViewProjection(
@@ -2331,6 +2349,18 @@ async fn run_client_loop(
                 state
                     .detached_process_children
                     .retain_mut(|child| child.try_wait().ok().flatten().is_none());
+                if state
+                    .terminal_host
+                    .remote
+                    .as_ref()
+                    .is_some_and(|files| files.due(now))
+                {
+                    reconcile_terminal_host(
+                        &mut state,
+                        &mut write_stream,
+                        pending_activation.is_some(),
+                    );
+                }
                 write_stream.tick_health(now);
                 for failure in write_stream.take_failures() {
                     if write_stream.connection(&failure.endpoint_id).is_some()

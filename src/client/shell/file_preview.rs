@@ -8,7 +8,7 @@ use ratatui::widgets::{Block, Borders, Widget};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) struct FilePreview {
-    owner: Context,
+    owner: Option<Context>,
     title: String,
     body: Body,
     cached: Option<(Palette, bool, FrameData)>,
@@ -89,7 +89,9 @@ impl Reader {
 
 impl FilePreview {
     pub(super) fn matches(&self, context: &Context) -> bool {
-        self.owner.same_file_context(context)
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.same_file_context(context))
     }
 
     pub(super) fn image(&self) -> Option<&PreviewImage> {
@@ -211,7 +213,7 @@ impl ClientShellState {
                 .map(|c| if c.is_control() { '�' } else { c })
                 .collect();
             Some(FilePreview {
-                owner,
+                owner: Some(owner),
                 title,
                 body: Body::Message("Loading…".into()),
                 cached: None,
@@ -219,6 +221,24 @@ impl ClientShellState {
         });
         self.preview_worker
             .request(path.filter(|_| self.file_preview.is_some()));
+    }
+
+    /// Remote contents are already in memory. Never send an endpoint path
+    /// through the local preview worker, even on the default connection.
+    pub(crate) fn show_remote_text(&mut self, title: String, text: String) {
+        if !self.dock_is_focused() {
+            return;
+        }
+        self.preview_worker.request(None);
+        self.file_preview = Some(FilePreview {
+            owner: None,
+            title,
+            body: Body::Text(Reader {
+                text,
+                ..Default::default()
+            }),
+            cached: None,
+        });
     }
 
     pub(crate) fn poll_file_preview(&mut self) -> bool {

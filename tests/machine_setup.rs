@@ -15,6 +15,7 @@ for arg do
     last=$arg
     if [ "$arg" = 'StrictHostKeyChecking=yes' ]; then strict_host_key_check=yes; fi
 done
+if [ "$FAKE_INSTALLED" = unreachable ]; then echo "Connection refused" >&2; exit 255; fi
 case "$*" in
     *powershell.exe*) echo windows >>"$FAKE_ROOT/command-order" ;;
     *'/bin/sh -s'*) echo posix-probe >>"$FAKE_ROOT/command-order" ;;
@@ -47,6 +48,9 @@ case "$script" in
     *'version='*)
         echo candidates >>"$FAKE_ROOT/probes"
         if [ "$FAKE_INSTALLED" != missing ]; then echo /home/remote/.local/bin/herdr; fi ;;
+    *'status --json'*)
+        printf '%s\n' "$script" >>"$FAKE_ROOT/status-query"
+        printf '%s\n' "$FAKE_STATUS" ;;
     *'status client --json'*)
         if [ "$FAKE_INSTALLED" = new ] || [ -f "$FAKE_ROOT/installed" ]; then
             printf '%s\n' "$FAKE_CLIENT_STATUS"
@@ -297,6 +301,84 @@ fn setup_options(
         command_order,
         start_command,
     }
+}
+
+#[test]
+fn remote_status_is_read_only_and_uses_the_requested_session() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("herdr-status-{}-{nonce}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("ssh"), SSH).unwrap();
+    fs::set_permissions(root.join("ssh"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        root.join("config.toml"),
+        "[remote]\nmanage_ssh_config = false\n",
+    )
+    .unwrap();
+
+    let query = |installed: &str, status: &str, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_herdr"))
+            .args(["--remote", "fake-host", "--session", "studio", "status"])
+            .args(extra)
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .env("HOME", &root)
+            .env("HERDR_CONFIG_PATH", root.join("config.toml"))
+            .env("FAKE_ROOT", &root)
+            .env("FAKE_INSTALLED", installed)
+            .env("FAKE_STATUS", status)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(query("new", "", &["client"]).status.code(), Some(2));
+    assert_eq!(query("new", "", &["--handoff"]).status.code(), Some(2));
+    assert!(!root.join("probes").exists());
+
+    let unreachable = query("unreachable", "", &["--json"]);
+    assert!(!unreachable.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&unreachable.stdout).unwrap();
+    assert!(error["error"]
+        .as_str()
+        .unwrap()
+        .contains("Connection refused"));
+    assert!(error.get("server").is_none());
+
+    let missing = query("missing", "", &["--json"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("Herdr not found"));
+    assert!(!root.join("status-query").exists());
+
+    let stopped = query(
+        "new",
+        r#"{"client":{"version":"0.8.1"},"server":{"running":false}}"#,
+        &["--json"],
+    );
+    assert!(stopped.status.success(), "{stopped:?}");
+    let json: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    assert_eq!(json["target"]["host"], "fake-host");
+    assert_eq!(json["target"]["compatible"], false);
+    assert_eq!(json["server"]["running"], false);
+    assert_eq!(json["server"]["session"], "studio");
+    assert!(fs::read_to_string(root.join("status-query"))
+        .unwrap()
+        .contains("--session studio status --json"));
+
+    let live = query(
+        "new",
+        r#"{"client":{"version":"0.9.5","endpoint_protocol_generation":1},"server":{"running":true,"version":"test","capabilities":{"live_handoff":false,"endpoint_protocol_generation":1,"workspace_files":{"files":true,"preview":true,"git":true,"search":false}}}}"#,
+        &[],
+    );
+    assert!(live.status.success(), "{live:?}");
+    let text = String::from_utf8_lossy(&live.stdout);
+    assert!(text.contains("files: available"), "{text}");
+    assert!(
+        text.contains("search: unavailable (rg unavailable)"),
+        "{text}"
+    );
+    assert!(!root.join("actions").exists());
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

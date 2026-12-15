@@ -2,6 +2,38 @@ use super::*;
 use crossterm::event::{KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 
 impl ClientShellState {
+    pub(crate) fn ensure_remote_instance(&mut self, id: &str, outcome: &mut ClientShellInput) {
+        if self.dock_instance_id.as_deref() != Some(id) {
+            self.set_dock_instance(Some(id.into()), outcome);
+        }
+    }
+
+    pub(crate) fn remote_search_label(query: &str, width: u16) -> String {
+        let editor = TextEditor::new(query, false);
+        let (visible, _) = editor.viewport(width.saturating_sub(3));
+        format!(" / {visible}▏")
+    }
+
+    pub(crate) fn remote_dock_palette(&self) -> &Palette {
+        &self.config.palette
+    }
+
+    pub(crate) fn remote_dock_snapshot(&self) -> Option<&ClientShellSnapshot> {
+        self.snapshot.as_deref()
+    }
+
+    pub(crate) fn set_remote_dock_frame(&mut self, frame: Option<FrameData>) {
+        self.remote_dock = frame;
+    }
+
+    pub(crate) fn needs_remote_dock_frame(&self) -> bool {
+        self.remote_dock.is_none()
+    }
+
+    pub(crate) fn exit_remote_dock(&mut self, outcome: &mut ClientShellInput) {
+        self.set_dock_focused(false, outcome);
+    }
+
     /// Capabilities belong to the active endpoint, while the visibility preference
     /// belongs to this client. Missing capabilities never reserve screen space.
     pub(crate) fn set_dock_available(&mut self, available: bool, outcome: &mut ClientShellInput) {
@@ -48,6 +80,7 @@ impl ClientShellState {
         }
         self.set_file_preview(None);
         self.dock_instance_id = instance_id;
+        self.remote_dock = None;
         self.dock_frame = None;
         self.dock_notice = None;
         self.dock_context = None;
@@ -127,6 +160,7 @@ impl ClientShellState {
         }
         self.dock_context = None;
         self.dock_frame = None;
+        self.remote_dock = None;
     }
 
     /// Context is the server's full, ordered replacement for this instance.
@@ -482,6 +516,20 @@ impl ClientShellState {
         // The plugin may need keyboard input before it can produce that frame.
         if matches!(mouse.kind, MouseEventKind::Down(_)) {
             self.set_dock_focused(true, outcome);
+        }
+        // Native workspace events are consumed by the client. They have cell
+        // coordinates and no PTY mouse reporting or gesture protocol.
+        if self.remote_dock.is_some() {
+            if matches!(
+                mouse.kind,
+                MouseEventKind::Down(MouseButton::Left)
+                    | MouseEventKind::ScrollUp
+                    | MouseEventKind::ScrollDown
+            ) {
+                let (position, _) = self.dock_mouse_position(rect, mouse, None);
+                self.push_dock_mouse_event(&instance_id, mouse, position, None, outcome);
+            }
+            return true;
         }
         let Some(frame) = self.dock_frame.as_ref() else {
             return true;

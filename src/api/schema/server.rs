@@ -55,4 +55,15 @@ pub struct ServerCapabilities {
     /// Supports connection-scoped `server.ssh_agent.register` on the local JSON API.
     #[serde(default)]
     pub ssh_agent_registration: bool,
+    /// Absent on servers predating native workspace file support.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_files: Option<WorkspaceFileCapabilities>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceFileCapabilities {
+    pub files: bool,
+    pub preview: bool,
+    pub git: bool,
+    pub search: bool,
 }

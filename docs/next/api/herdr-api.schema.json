@@ -10682,6 +10682,17 @@
               "default": false,
               "description": "Whether this server supports explicit client-shell surface interest.",
               "type": "boolean"
+            },
+            "workspace_files": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/WorkspaceFileCapabilities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Absent on servers predating native workspace file support."
             }
           },
           "required": [
@@ -10932,6 +10943,29 @@
             "entrypoint",
             "title",
             "context"
+          ],
+          "type": "object"
+        },
+        "WorkspaceFileCapabilities": {
+          "properties": {
+            "files": {
+              "type": "boolean"
+            },
+            "git": {
+              "type": "boolean"
+            },
+            "preview": {
+              "type": "boolean"
+            },
+            "search": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "files",
+            "preview",
+            "git",
+            "search"
           ],
           "type": "object"
         },

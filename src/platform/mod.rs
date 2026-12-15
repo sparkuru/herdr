@@ -572,6 +572,7 @@ pub(crate) fn open_preview_file(path: &std::path::Path) -> std::io::Result<std::
 }
 
 mod client_state;
+pub(crate) mod workspace_files;
 pub(crate) use client_state::{create_private_state_file, replace_file, sync_parent_directory};
 
 #[cfg(not(unix))]

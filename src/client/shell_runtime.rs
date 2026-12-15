@@ -915,6 +915,7 @@ fn finish_client_shell_input_inner(
                 .focus_for_input(endpoints, instance_id, shell, captured_focus);
         }
     }
+    let remote_input = state.terminal_host.remote.is_some() && !new_input.is_empty();
     state.terminal_host.send_input(endpoints, new_input);
     if outcome.detach {
         let _ = write_to_server(endpoints, &ClientMessage::Detach);
@@ -1031,7 +1032,7 @@ fn finish_client_shell_input_inner(
             state.present_frozen_chrome(frame);
         }
     }
-    if reconcile && (!had_host_instance || had_actions) {
+    if (reconcile && (!had_host_instance || had_actions)) || remote_input {
         let changed = reconcile_terminal_host_inner(state, endpoints, pending_activation.is_some());
         if defer_repaint {
             repaint |= changed;

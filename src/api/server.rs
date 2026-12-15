@@ -75,6 +75,12 @@ fn default_capabilities() -> Option<ServerCapabilities> {
         surface_interest: true,
         health_check: true,
         ssh_agent_registration: false,
+        workspace_files: Some(crate::api::schema::WorkspaceFileCapabilities {
+            files: true,
+            preview: true,
+            git: crate::remote_files::tool_available("git"),
+            search: crate::remote_files::tool_available("rg"),
+        }),
     })
 }
 
@@ -1397,6 +1403,7 @@ mod tests {
                 surface_interest: true,
                 health_check: true,
                 ssh_agent_registration: false,
+                workspace_files: None,
             }),
             None,
             None,

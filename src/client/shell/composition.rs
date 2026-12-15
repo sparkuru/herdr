@@ -309,7 +309,7 @@ impl ClientShellState {
                         .bg(self.config.palette.panel_bg),
                 );
             }
-            if self.dock_frame.is_none() {
+            if self.dock_frame.is_none() && self.remote_dock.is_none() {
                 render::put_text(
                     &mut buffer,
                     layout.dock_surface.x,
@@ -445,12 +445,13 @@ impl ClientShellState {
         });
         blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
         if let Some(dock) = self
-            .dock_frame
+            .remote_dock
             .as_ref()
+            .or_else(|| self.dock_frame.as_ref().map(|dock| &dock.frame))
             .filter(|_| !layout.dock_surface.is_empty())
         {
             let pane_cursor = frame.cursor.clone();
-            blit_pane_surface(&mut frame, &dock.frame, layout.dock_surface);
+            blit_pane_surface(&mut frame, dock, layout.dock_surface);
             if !self.dock_is_focused() {
                 frame.cursor = pane_cursor;
             }

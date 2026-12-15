@@ -79,16 +79,118 @@ enum ServerRuntimeStatus {
     NotRunning,
 }
 
+#[derive(Serialize)]
+struct StatusTarget<'a> {
+    host: &'a str,
+    os: &'a str,
+    arch: &'a str,
+    session: String,
+    version: Option<String>,
+    compatible: bool,
+}
+
+pub(crate) fn run_remote_status(
+    target: &str,
+    args: &[String],
+) -> std::io::Result<super::CommandOutcome> {
+    let json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        [flag] if matches!(flag.as_str(), "--help" | "-h" | "help") => {
+            print_status_help();
+            return Ok(super::CommandOutcome::Handled(0));
+        }
+        _ => {
+            eprintln!("usage: herdr --remote <target> [--session <name>] status [--json]");
+            return Ok(super::CommandOutcome::Handled(2));
+        }
+    };
+    let session = crate::session::active_name()
+        .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned());
+    let remote = match crate::remote::remote_status(target, &session) {
+        Ok(status) => status,
+        Err(error) => {
+            if json {
+                print_json(&serde_json::json!({
+                    "target": {"host": target, "session": session},
+                    "error": error.to_string(),
+                }))?;
+            } else {
+                eprintln!("{}: {}", safe_label(target), safe_label(&error.to_string()));
+                crate::remote::print_remote_error_hint(&error, target);
+            }
+            return Ok(super::CommandOutcome::Handled(1));
+        }
+    };
+    let server = if remote.server.running {
+        ServerRuntimeStatus::Running {
+            version: remote.server.version,
+            protocol: remote.server.protocol,
+            capabilities: remote.server.capabilities,
+        }
+    } else {
+        ServerRuntimeStatus::NotRunning
+    };
+    let destination = StatusTarget {
+        host: target,
+        os: remote.os,
+        arch: remote.arch,
+        session,
+        version: remote.version,
+        compatible: remote.compatible,
+    };
+    print_report(json, &server, destination, true)?;
+    Ok(super::CommandOutcome::Handled(0))
+}
+
 fn print_full_status(json: bool) -> std::io::Result<i32> {
     let server = read_server_runtime_status()?;
+    let destination = StatusTarget {
+        host: "local",
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        session: crate::session::active_name()
+            .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned()),
+        version: Some(crate::build_info::version()),
+        compatible: true,
+    };
+    print_report(json, &server, destination, false)?;
+    Ok(0)
+}
 
+fn safe_label(value: &str) -> String {
+    value.chars().filter(|ch| !ch.is_control()).collect()
+}
+
+fn print_report(
+    json: bool,
+    server: &ServerRuntimeStatus,
+    target: StatusTarget<'_>,
+    remote: bool,
+) -> std::io::Result<()> {
+    let mut summary = server_status_json(server);
+    if remote {
+        summary.socket = format!("ssh://{}/{}", target.host, target.session);
+        summary.session = Some(target.session.clone());
+        summary.server_binary_stale = match server {
+            ServerRuntimeStatus::Running { version, .. } => version
+                .as_ref()
+                .zip(target.version.as_ref())
+                .map(|(running, installed)| running != installed),
+            ServerRuntimeStatus::NotRunning => Some(false),
+        };
+    }
+    let update = UpdateStatusJson {
+        restart_needed: summary.restart_needed,
+        server_binary_stale: summary.server_binary_stale,
+    };
     if json {
-        print_json(&FullStatusJson {
+        return print_json(&FullStatusJson {
+            target,
             client: client_status_json(),
-            server: server_status_json(&server),
-            update: update_status_json(&server),
-        })?;
-        return Ok(0);
+            server: summary,
+            update,
+        });
     }
 
     println!("client:");
@@ -99,17 +201,52 @@ fn print_full_status(json: bool) -> std::io::Result<i32> {
         crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION
     );
     println!();
+    println!("target:");
+    println!("  host: {}", safe_label(target.host));
+    println!("  session: {}", target.session);
+    println!("  platform: {}-{}", target.os, target.arch);
+    if remote {
+        println!(
+            "  binary_version: {}",
+            safe_label(option_label(target.version.as_deref()))
+        );
+        println!("  binary_compatible: {}", yes_no(Some(target.compatible)));
+    }
+    println!();
     println!("server:");
-    print_server_status_body(&server, "  ");
+    print_server_status_body(server, "  ", &summary.socket);
+    println!();
+    println!("workspace_files:");
+    if let Some(features) = summary
+        .capabilities
+        .as_ref()
+        .and_then(|caps| caps.workspace_files)
+    {
+        for (name, enabled, reason) in [
+            ("files", features.files, "unsupported"),
+            ("preview", features.preview, "unsupported"),
+            ("git", features.git, "git unavailable"),
+            ("search", features.search, "rg unavailable"),
+        ] {
+            if enabled {
+                println!("  {name}: available");
+            } else {
+                println!("  {name}: unavailable ({reason})");
+            }
+        }
+    } else if summary.running {
+        println!("  unknown (server did not report capabilities)");
+    } else {
+        println!("  unknown (server not running)");
+    }
     println!();
     println!("update:");
-    println!("  restart_needed: {}", restart_needed_label(&server));
+    println!("  restart_needed: {}", yes_no(update.restart_needed));
     println!(
         "  server_binary_stale: {}",
-        server_binary_stale_label(&server)
+        yes_no(update.server_binary_stale)
     );
-
-    Ok(0)
+    Ok(())
 }
 
 fn print_server_status(json: bool) -> std::io::Result<i32> {
@@ -118,7 +255,7 @@ fn print_server_status(json: bool) -> std::io::Result<i32> {
         print_json(&server_status_json(&server))?;
         return Ok(0);
     }
-    print_server_status_body(&server, "");
+    print_server_status_body(&server, "", &super::target::socket_label());
     Ok(0)
 }
 
@@ -138,7 +275,7 @@ fn print_client_status(json: bool) -> std::io::Result<()> {
     Ok(())
 }
 
-fn print_server_status_body(server: &ServerRuntimeStatus, indent: &str) {
+fn print_server_status_body(server: &ServerRuntimeStatus, indent: &str, socket: &str) {
     match server {
         ServerRuntimeStatus::Running {
             version,
@@ -146,7 +283,10 @@ fn print_server_status_body(server: &ServerRuntimeStatus, indent: &str) {
             capabilities,
         } => {
             println!("{indent}status: running");
-            println!("{indent}version: {}", option_label(version.as_deref()));
+            println!(
+                "{indent}version: {}",
+                safe_label(option_label(version.as_deref()))
+            );
             println!(
                 "{indent}endpoint_compatible: {}",
                 endpoint_compatibility_label(capabilities.as_ref())
@@ -156,11 +296,11 @@ fn print_server_status_body(server: &ServerRuntimeStatus, indent: &str) {
                 "{indent}private_protocol_compatible: {}",
                 compatibility_label(*protocol)
             );
-            println!("{indent}socket: {}", super::target::socket_label());
+            println!("{indent}socket: {}", safe_label(socket));
         }
         ServerRuntimeStatus::NotRunning => {
             println!("{indent}status: not running");
-            println!("{indent}socket: {}", super::target::socket_label());
+            println!("{indent}socket: {}", safe_label(socket));
         }
     }
 }
@@ -214,16 +354,8 @@ fn endpoint_compatibility_label(
     }
 }
 
-fn restart_needed_label(server: &ServerRuntimeStatus) -> &'static str {
-    match restart_needed_bool(server) {
-        Some(true) => "yes",
-        Some(false) => "no",
-        None => "unknown",
-    }
-}
-
-fn server_binary_stale_label(server: &ServerRuntimeStatus) -> &'static str {
-    match server_binary_stale_bool(server) {
+fn yes_no(flag: Option<bool>) -> &'static str {
+    match flag {
         Some(true) => "yes",
         Some(false) => "no",
         None => "unknown",
@@ -231,7 +363,8 @@ fn server_binary_stale_label(server: &ServerRuntimeStatus) -> &'static str {
 }
 
 #[derive(Serialize)]
-struct FullStatusJson {
+struct FullStatusJson<'a> {
+    target: StatusTarget<'a>,
     client: ClientStatusJson,
     server: ServerStatusJson,
     update: UpdateStatusJson,
@@ -273,6 +406,7 @@ struct ServerCapabilitiesJson {
     surface_interest: bool,
     health_check: bool,
     ssh_agent_registration: bool,
+    workspace_files: Option<api::schema::WorkspaceFileCapabilities>,
 }
 
 #[derive(Serialize)]
@@ -319,6 +453,7 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
                     surface_interest: capabilities.surface_interest,
                     health_check: capabilities.health_check,
                     ssh_agent_registration: capabilities.ssh_agent_registration,
+                    workspace_files: capabilities.workspace_files,
                 }),
             compatible: protocol.map(|value| value == crate::protocol::PROTOCOL_VERSION),
             endpoint_compatible: capabilities.as_ref().and_then(|capabilities| {
@@ -351,13 +486,6 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
         status.server_binary_stale = None;
     }
     status
-}
-
-fn update_status_json(server: &ServerRuntimeStatus) -> UpdateStatusJson {
-    UpdateStatusJson {
-        restart_needed: restart_needed_bool(server),
-        server_binary_stale: server_binary_stale_bool(server),
-    }
 }
 
 fn restart_needed_bool(server: &ServerRuntimeStatus) -> Option<bool> {
@@ -394,6 +522,9 @@ fn current_exe_label() -> String {
 
 fn print_status_help() {
     eprintln!("herdr status commands:");
+    eprintln!(
+        "  herdr --remote <target> status [--json]  inspect without installing or starting Herdr"
+    );
     eprintln!("  herdr status [--json]         show local client and running server status");
     eprintln!("  herdr status server [--json]  show running server status");
     eprintln!("  herdr status client [--json]  show local client binary status");
@@ -417,6 +548,7 @@ mod tests {
                 surface_interest: true,
                 health_check: true,
                 ssh_agent_registration: false,
+                workspace_files: None,
             }),
         }
     }

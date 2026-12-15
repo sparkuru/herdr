@@ -121,7 +121,7 @@ fn update_command() -> Command {
 
 fn status_command() -> Command {
     Command::new("status")
-        .about("Show local client and running server status")
+        .about("Show client, server and file capabilities locally or with --remote <target>")
         .arg(json_flag())
         .subcommand(
             Command::new("server")

@@ -31,7 +31,13 @@ Status commands:
 herdr status
 herdr status server
 herdr status client
+herdr --remote workbox status
+herdr --remote workbox --session studio status --json
 ```
+
+Full status shows the local client, target platform and running server's file capabilities. Git and search report whether the server found Git and ripgrep at startup. Git status also needs a repository. A stopped server or an older server that omits these capabilities yields `unknown`.
+
+Remote status uses noninteractive SSH and the target's installed Herdr. It never opens a TUI, installs Herdr or starts or restarts a server. A stopped session is a successful query. An unreachable target, missing binary or failed query returns a nonzero exit code. Add `--json` for scripts.
 
 API schema commands:
 

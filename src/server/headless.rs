@@ -77,6 +77,7 @@ use crate::server::terminal_attach::paste_payload_for_runtime;
 mod bootstrap;
 mod client_views;
 mod endpoint_requests;
+pub(crate) mod files;
 mod lifecycle;
 mod native_graphics;
 mod notifications;
@@ -2082,6 +2083,10 @@ impl HeadlessServer {
                 image_id,
             } => {
                 self.native_started(client_id, transfer_id, image_id);
+                false
+            }
+            ServerEvent::FileRequest { client_id, data } => {
+                self.file_request(client_id, data);
                 false
             }
             ServerEvent::ClientTerminalHostRequest { client_id, data } => {

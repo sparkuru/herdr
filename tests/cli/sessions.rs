@@ -455,6 +455,11 @@ fn status_commands_report_client_and_server_versions() {
     );
 
     let full_json = run_cli_json(&socket_path, &["status", "--json"]);
+    assert_eq!(full_json["target"]["host"], "local");
+    assert_eq!(
+        full_json["server"]["capabilities"]["workspace_files"]["files"],
+        true
+    );
     assert_eq!(full_json["client"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(full_json["client"]["protocol"], 22);
     assert_eq!(full_json["client"]["endpoint_protocol_generation"], 1);

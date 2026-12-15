@@ -31,7 +31,13 @@ herdr --version               # 打印版本
 herdr status
 herdr status server
 herdr status client
+herdr --remote workbox status
+herdr --remote workbox --session studio status --json
 ```
+
+完整状态会显示本地客户端、目标平台和运行中服务器的文件能力。Git 和搜索反映服务器启动时能否找到 Git 和 ripgrep。查看 Git 状态还需要进入仓库。服务器未启动或旧版本未报告相关能力时，显示 `unknown`。
+
+远程状态通过非交互式 SSH 查询目标机器已安装的 Herdr，不进入 TUI，不安装程序，也不启动或重启服务。会话已停止时查询仍算成功。无法连接、找不到程序或查询失败时返回非零退出码。脚本可加 `--json`。
 
 API schema 命令:
 

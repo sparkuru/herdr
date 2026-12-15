@@ -101,6 +101,12 @@ pub(crate) fn extract_remote_args(
         index += 1;
     }
 
+    if remote_target.is_some()
+        && cleaned.get(1).is_some_and(|command| command == "status")
+        && (live_handoff || keybindings_seen)
+    {
+        return Err("remote status does not accept --handoff or --remote-keybindings".to_owned());
+    }
     let remote = remote_target.map(|target| RemoteLaunch {
         target,
         keybindings,
