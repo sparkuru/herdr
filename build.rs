@@ -16,7 +16,7 @@ fn main() {
             "HERDR_FORK_VERSION must use canonical decimal components in ranges 0-9, 0-99, 0-9"
         );
         let base = env!("CARGO_PKG_VERSION");
-        println!("cargo:rustc-env=HERDR_RELEASE_VERSION=v{base}-sparkuru-patch-v{version}({major}{minor:02}{patch})");
+        println!("cargo:rustc-env=HERDR_RELEASE_VERSION=v{base}-sparkuru-patch-v{version}-{major}{minor:02}{patch}");
     } else {
         println!("cargo:rustc-env=HERDR_RELEASE_VERSION=");
     }
