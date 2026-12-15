@@ -252,3 +252,396 @@ fn recognized_image_extension(extension: &str) -> Option<&'static str> {
         None
     }
 }
+
+use super::endpoint::{ClientEndpointId, EndpointRegistry, EndpointSendOutcome};
+use super::ClientState;
+use crate::protocol::image_receipt::{self, Action, Outcome, Reply, Request};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(super) struct Receipts {
+    serial: u64,
+    pending: Option<Pending>,
+    latest: Option<Receipt>,
+}
+
+struct Receipt {
+    endpoint: ClientEndpointId,
+    boot: String,
+    generation: u64,
+    target: ClientClipboardImageTarget,
+    image: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Paste,
+    Copy,
+    Reinsert,
+}
+
+struct Pending {
+    id: u64,
+    operation: Operation,
+    deadline: Instant,
+}
+
+fn notice(state: &mut ClientState, title: &str, body: &str) {
+    if let Some(shell) = state.shell.as_mut() {
+        shell.image_notice(title, body);
+        state.request_repaint();
+    }
+}
+
+fn control(endpoints: &mut EndpointRegistry, request: &Request) -> bool {
+    let Ok(data) = serde_json::to_string(request) else {
+        return false;
+    };
+    data.len() <= image_receipt::LIMIT
+        && endpoints.send(&ClientMessage::EndpointControl {
+            kind: image_receipt::REQUEST.into(),
+            data,
+        }) == EndpointSendOutcome::Sent
+}
+
+impl Receipts {
+    fn start(&mut self, operation: Operation) {
+        self.serial = self.serial.saturating_add(1);
+        self.pending = Some(Pending {
+            id: self.serial,
+            operation,
+            deadline: Instant::now() + Duration::from_secs(15),
+        });
+    }
+
+    fn unknown(&mut self, state: &mut ClientState) {
+        self.pending = None;
+        self.latest = None;
+        notice(
+            state,
+            "Image paste result unknown",
+            "No receipt · check the target before retrying",
+        );
+    }
+
+    pub(super) fn send(
+        &mut self,
+        state: &mut ClientState,
+        endpoints: &mut EndpointRegistry,
+        target: ClientClipboardImageTarget,
+        image: crate::platform::ClipboardImage,
+        source: &'static str,
+    ) -> Result<(), ClientError> {
+        if image.bytes.len() > MAX_CLIPBOARD_IMAGE_PAYLOAD {
+            notice(state, "Image not sent", "Image exceeds the clipboard limit");
+            return Ok(());
+        }
+        if self.pending.is_some() {
+            notice(
+                state,
+                "Image not sent",
+                "Waiting for the previous image receipt",
+            );
+            return Ok(());
+        }
+        let endpoint = endpoints.active_id().clone();
+        let Some(connection) = endpoints.connection(&endpoint) else {
+            self.unknown(state);
+            return Ok(());
+        };
+        if !connection
+            .negotiation
+            .supports_capability(image_receipt::CAPABILITY)
+        {
+            write_remote_image_to_server(endpoints, target, image, source)?;
+            self.unknown(state);
+            return Ok(());
+        }
+        let generation = connection.generation;
+        let Some((boot, _)) = state
+            .shell
+            .as_ref()
+            .and_then(|s| s.endpoint_snapshot_identity(&endpoint, generation))
+        else {
+            notice(
+                state,
+                "Image not sent",
+                "Waiting for a current server snapshot",
+            );
+            return Ok(());
+        };
+        self.start(Operation::Paste);
+        let request = Request {
+            boot: boot.into(),
+            id: self.serial,
+            action: Action::Begin {
+                target: target.clone(),
+            },
+        };
+        self.latest = Some(Receipt {
+            endpoint,
+            boot: boot.into(),
+            generation,
+            target: target.clone(),
+            image: self.serial,
+        });
+        if !control(endpoints, &request)
+            || endpoints.send(&ClientMessage::ClipboardImage {
+                target,
+                extension: image.extension.into(),
+                data: image.bytes,
+            }) != EndpointSendOutcome::Sent
+        {
+            self.unknown(state);
+            return Ok(());
+        }
+        notice(
+            state,
+            "Staging image…",
+            "Temporary until disconnect · use Upload to keep",
+        );
+        Ok(())
+    }
+
+    pub(super) fn tick(
+        &mut self,
+        state: &mut ClientState,
+        endpoints: &EndpointRegistry,
+        now: Instant,
+        delay: Duration,
+    ) -> Duration {
+        let Some(receipt) = self.latest.as_ref() else {
+            return delay;
+        };
+        if endpoints.active_id() != &receipt.endpoint
+            || !endpoints.accepts(&receipt.endpoint, receipt.generation)
+            || (self.pending.is_some()
+                && state
+                    .shell
+                    .as_ref()
+                    .and_then(|s| {
+                        s.endpoint_snapshot_identity(&receipt.endpoint, receipt.generation)
+                    })
+                    .is_none_or(|(boot, _)| boot != receipt.boot))
+        {
+            if self.pending.is_some() {
+                self.unknown(state);
+            }
+            self.latest = None;
+            return delay;
+        }
+        let Some(pending) = self.pending.as_ref() else {
+            return delay;
+        };
+        if pending.deadline <= now {
+            self.unknown(state);
+            return delay;
+        }
+        delay.min(pending.deadline.duration_since(now))
+    }
+
+    pub(super) fn recover(
+        &mut self,
+        state: &mut ClientState,
+        endpoints: &mut EndpointRegistry,
+        target: &ClientClipboardImageTarget,
+        key: &crate::input::TerminalKey,
+    ) -> bool {
+        use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+        if key.modifiers != (KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            return false;
+        }
+        let Some(receipt) = self.latest.as_ref() else {
+            return false;
+        };
+        let (operation, action) = match key.code {
+            KeyCode::Char('y') => (
+                Operation::Copy,
+                Action::Copy {
+                    image: receipt.image,
+                },
+            ),
+            KeyCode::Char('i') => (
+                Operation::Reinsert,
+                Action::Reinsert {
+                    image: receipt.image,
+                },
+            ),
+            _ => return false,
+        };
+        if key.kind != KeyEventKind::Press || self.pending.is_some() {
+            return true;
+        }
+        if &receipt.target != target
+            || endpoints.active_id() != &receipt.endpoint
+            || !endpoints.accepts(&receipt.endpoint, receipt.generation)
+            || state
+                .shell
+                .as_ref()
+                .and_then(|s| s.endpoint_snapshot_identity(&receipt.endpoint, receipt.generation))
+                .is_none_or(|(boot, _)| boot != receipt.boot)
+        {
+            notice(
+                state,
+                "Image action unavailable",
+                "Return to the original terminal",
+            );
+            return true;
+        }
+        let boot = receipt.boot.clone();
+        self.start(operation);
+        if !control(
+            endpoints,
+            &Request {
+                boot,
+                id: self.serial,
+                action,
+            },
+        ) {
+            self.unknown(state);
+        }
+        true
+    }
+
+    pub(super) fn receive(
+        &mut self,
+        state: &mut ClientState,
+        endpoint: &ClientEndpointId,
+        generation: u64,
+        data: &str,
+    ) {
+        let (Some(receipt), Some(pending)) = (&self.latest, &self.pending) else {
+            return;
+        };
+        if data.len() > image_receipt::LIMIT
+            || &receipt.endpoint != endpoint
+            || generation != receipt.generation
+        {
+            return;
+        }
+        let Ok(Reply { boot, id, result }) = serde_json::from_str(data) else {
+            return;
+        };
+        if id != pending.id || boot != receipt.boot {
+            return;
+        }
+        let operation = pending.operation;
+        self.pending = None;
+        match result {
+            Outcome::StageFailed if operation == Operation::Paste => {
+                self.latest = None;
+                notice(
+                    state,
+                    "Image staging failed",
+                    "Path not queued · check remote storage",
+                );
+            }
+            Outcome::Rejected => {
+                if operation == Operation::Paste {
+                    self.latest = None;
+                }
+                notice(
+                    state,
+                    "Image request rejected",
+                    "Check the target · no path queued",
+                );
+            }
+            Outcome::Expired => {
+                self.latest = None;
+                notice(state, "Image expired", "Temporary file unavailable");
+            }
+            Outcome::Staged { queued } if operation != Operation::Copy => {
+                let title = if queued {
+                    "Image staged · path queued"
+                } else {
+                    "Image staged · path not queued"
+                };
+                notice(
+                    state,
+                    title,
+                    "Ctrl+Alt+Y copy · Ctrl+Alt+I reinsert · temporary",
+                );
+            }
+            Outcome::CopyPath(path)
+                if operation == Operation::Copy
+                    && !path.is_empty()
+                    && path.len() <= 8192
+                    && !path.chars().any(char::is_control)
+                    && state
+                        .shell
+                        .as_ref()
+                        .and_then(|s| s.clipboard_image_target())
+                        .as_ref()
+                        == Some(&receipt.target) =>
+            {
+                let title = if crate::selection::write_osc52_bytes(path.as_bytes()) {
+                    "Image path sent to clipboard"
+                } else {
+                    "Clipboard unavailable"
+                };
+                notice(
+                    state,
+                    title,
+                    "Disconnect removes the image · use Upload to keep",
+                );
+            }
+            _ => self.unknown(state),
+        }
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    #[test]
+    fn stale_receipts_cannot_authorize_recovery_and_expiry_revokes_it() {
+        let mut state = ClientState::test_new();
+        let endpoint = ClientEndpointId::Local;
+        let mut receipts = Receipts {
+            latest: Some(Receipt {
+                endpoint: endpoint.clone(),
+                generation: 4,
+                boot: "current".into(),
+                target: ClientClipboardImageTarget::Pane("1".into()),
+                image: 1,
+            }),
+            ..Default::default()
+        };
+        receipts.start(Operation::Paste);
+        let reply = |boot: &str, id, result| {
+            serde_json::to_string(&Reply {
+                boot: boot.into(),
+                id,
+                result,
+            })
+            .unwrap()
+        };
+        for (boot, generation, id) in [("old", 4, 1), ("current", 3, 1), ("current", 4, 2)] {
+            receipts.receive(
+                &mut state,
+                &endpoint,
+                generation,
+                &reply(boot, id, Outcome::Expired),
+            );
+            assert!(receipts.pending.is_some());
+        }
+        receipts.receive(
+            &mut state,
+            &endpoint,
+            4,
+            &reply("current", 1, Outcome::Staged { queued: false }),
+        );
+        assert!(receipts.pending.is_none());
+        assert_eq!(receipts.latest.as_ref().unwrap().image, 1);
+        receipts.start(Operation::Reinsert);
+        receipts.receive(
+            &mut state,
+            &endpoint,
+            4,
+            &reply("current", 2, Outcome::Expired),
+        );
+        assert!(receipts.latest.is_none());
+        assert!(receipts.pending.is_none());
+    }
+}

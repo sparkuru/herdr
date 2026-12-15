@@ -1,7 +1,9 @@
 use serde::Serialize;
+use std::io::IsTerminal;
 
 use crate::api;
 use crate::api::client::ApiClientError;
+use crate::extension_capabilities::{Capability, Node, Workspace};
 
 pub(super) fn run_status_command(args: &[String]) -> std::io::Result<i32> {
     let Some((scope, json)) = parse_status_args(args) else {
@@ -184,10 +186,30 @@ fn print_report(
         restart_needed: summary.restart_needed,
         server_binary_stale: summary.server_binary_stale,
     };
+    let config = crate::config::Config::load().config;
+    let mut workspace = Workspace::evaluate(
+        summary.running,
+        summary
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.workspace_files),
+        remote || super::target::is_remote(),
+        config.kitty_graphics_enabled(),
+    );
+    if matches!(workspace.image, Capability::Unknown(_)) {
+        if let Some(status) = crate::client::preview_status() {
+            workspace.image = match status {
+                Ok(()) => Capability::Available,
+                Err(reason) => Capability::Unknown(reason),
+            };
+        }
+    }
+    let extensions = vec![workspace.into_node()];
     if json {
         return print_json(&FullStatusJson {
+            extensions,
             target,
-            client: client_status_json(),
+            client: client_status_json(&config),
             server: summary,
             update,
         });
@@ -216,30 +238,10 @@ fn print_report(
     println!("server:");
     print_server_status_body(server, "  ", &summary.socket);
     println!();
-    println!("workspace_files:");
-    if let Some(features) = summary
-        .capabilities
-        .as_ref()
-        .and_then(|caps| caps.workspace_files)
-    {
-        for (name, enabled, reason) in [
-            ("files", features.files, "unsupported"),
-            ("preview", features.preview, "unsupported"),
-            ("git", features.git, "git unavailable"),
-            ("search", features.search, "rg unavailable"),
-        ] {
-            if enabled {
-                println!("  {name}: available");
-            } else {
-                println!("  {name}: unavailable ({reason})");
-            }
-        }
-    } else if summary.running {
-        println!("  unknown (server did not report capabilities)");
-    } else {
-        println!("  unknown (server not running)");
-    }
-    println!();
+    let color = std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::env::var("TERM").as_deref() != Ok("dumb");
+    println!("{}", extension_tree(&extensions, color));
     println!("update:");
     println!("  restart_needed: {}", yes_no(update.restart_needed));
     println!(
@@ -247,6 +249,51 @@ fn print_report(
         yes_no(update.server_binary_stale)
     );
     Ok(())
+}
+
+pub(super) fn extension_tree(extensions: &[Node], color: bool) -> String {
+    fn draw(output: &mut String, nodes: &[Node], prefix: &str, color: bool) {
+        for (index, node) in nodes.iter().enumerate() {
+            let last = index + 1 == nodes.len();
+            output.push_str(prefix);
+            output.push_str(if last { "└── " } else { "├── " });
+            match node {
+                Node::Group { name, children } => {
+                    output.push_str(name);
+                    output.push_str("/\n");
+                    let indent = if last { "    " } else { "│   " };
+                    draw(output, children, &format!("{prefix}{indent}"), color);
+                }
+                Node::Leaf { name, capability } => {
+                    let (symbol, ansi, reason) = match capability {
+                        Capability::Available => ("✓", "\x1b[32m", None),
+                        Capability::Limited(why) => ("~", "\x1b[33m", Some(why)),
+                        Capability::Unavailable(why) => ("✗", "\x1b[31m", Some(why)),
+                        Capability::Unknown(why) => ("?", "\x1b[33m", Some(why)),
+                        Capability::Disabled(why) => ("−", "\x1b[90m", Some(why)),
+                    };
+                    if color {
+                        output.push_str(ansi);
+                    }
+                    output.push_str(symbol);
+                    if color {
+                        output.push_str("\x1b[0m");
+                    }
+                    output.push(' ');
+                    output.push_str(name);
+                    if let Some(reason) = reason {
+                        output.push_str("  ");
+                        output.push_str(reason);
+                    }
+                    output.push('\n');
+                }
+            }
+        }
+    }
+
+    let mut output = String::from("extensions\n");
+    draw(&mut output, extensions, "", color);
+    output
 }
 
 fn print_server_status(json: bool) -> std::io::Result<i32> {
@@ -261,7 +308,7 @@ fn print_server_status(json: bool) -> std::io::Result<i32> {
 
 fn print_client_status(json: bool) -> std::io::Result<()> {
     if json {
-        print_json(&client_status_json())?;
+        print_json(&client_status_json(&crate::config::Config::load().config))?;
         return Ok(());
     }
 
@@ -365,6 +412,7 @@ fn yes_no(flag: Option<bool>) -> &'static str {
 #[derive(Serialize)]
 struct FullStatusJson<'a> {
     target: StatusTarget<'a>,
+    extensions: Vec<Node>,
     client: ClientStatusJson,
     server: ServerStatusJson,
     update: UpdateStatusJson,
@@ -415,10 +463,10 @@ struct UpdateStatusJson {
     server_binary_stale: Option<bool>,
 }
 
-fn client_status_json() -> ClientStatusJson {
+fn client_status_json(config: &crate::config::Config) -> ClientStatusJson {
     ClientStatusJson {
         version: crate::build_info::version(),
-        channel: crate::config::Config::load().config.update.channel.as_str(),
+        channel: config.update.channel.as_str(),
         protocol: crate::protocol::PROTOCOL_VERSION,
         endpoint_protocol_generation: crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
         endpoint_capabilities: vec![
@@ -551,6 +599,66 @@ mod tests {
                 workspace_files: None,
             }),
         }
+    }
+
+    #[test]
+    fn status_tree_separates_client_limits_from_target_reports() {
+        let features = api::schema::WorkspaceFileCapabilities {
+            files: true,
+            preview: true,
+            git: false,
+            search: true,
+            literal_search: Some(true),
+        };
+        let local = Workspace::evaluate(true, Some(features), false, true);
+        assert_eq!(local.plain_text, Capability::Available);
+        assert!(matches!(local.highlight, Capability::Unavailable(_)));
+        assert!(matches!(local.image, Capability::Unknown(_)));
+        let text = extension_tree(&[local.into_node()], false);
+        assert!(text.contains("extensions\n└── workspace/\n    ├── ✓ files\n"));
+        assert!(text.contains("    ├── preview/\n    │   ├── ✓ plain_text\n"));
+        assert!(text.ends_with("    ├── ✗ git  requires git on target\n    └── ✓ search\n"));
+        assert!(!text.contains('\x1b'));
+
+        let disabled = Workspace::evaluate(true, Some(features), false, false);
+        assert!(matches!(disabled.image, Capability::Disabled(_)));
+        let old = Workspace::evaluate(true, None, true, true);
+        assert_eq!(
+            old.files,
+            Capability::Unknown("server did not report capabilities")
+        );
+        let colored = extension_tree(&[disabled.into_node(), old.into_node()], true);
+        for mark in ["\x1b[32m✓", "\x1b[31m✗", "\x1b[33m?", "\x1b[90m−"] {
+            assert!(colored.contains(&format!("{mark}\x1b[0m")));
+        }
+    }
+
+    #[test]
+    fn status_limited_search_requires_explicit_target_support() {
+        let old = serde_json::json!({
+            "files": true, "preview": true, "git": false, "search": false
+        });
+        let mut features: api::schema::WorkspaceFileCapabilities =
+            serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(features).unwrap(), old);
+        let old_server = Workspace::evaluate(true, Some(features), true, true);
+        assert!(matches!(old_server.search, Capability::Unavailable(_)));
+
+        features.literal_search = Some(true);
+        let fallback = Workspace::evaluate(true, Some(features), true, true);
+        assert_eq!(fallback.files, Capability::Available);
+        assert_eq!(fallback.plain_text, Capability::Available);
+        assert!(matches!(fallback.git, Capability::Unavailable(_)));
+        let node = fallback.into_node();
+        let json = serde_json::to_value(&node).unwrap();
+        let search = &json["children"][3];
+        assert_eq!(search["status"], "limited");
+        assert!(search["reason"].as_str().unwrap().contains("literal"));
+        assert!(extension_tree(&[node], false).contains("~ search  rg unavailable"));
+
+        features.search = true;
+        let preferred = Workspace::evaluate(true, Some(features), true, true);
+        assert_eq!(preferred.search, Capability::Available);
     }
 
     #[test]

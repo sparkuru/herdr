@@ -7,6 +7,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod literal;
+
 const PAGE: usize = 128;
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_TOOL_BYTES: usize = 1024 * 1024;
@@ -31,7 +33,7 @@ pub(crate) fn execute(root: &Path, query: Query, cancelled: &AtomicBool) -> Resu
         let data = match query {
             Query::List { path, offset } => list(&root, &path, offset, &budget)?,
             Query::Read { path } => text(&root, &path)?,
-            Query::Tools => {
+            Query::Tools | Query::SearchTools => {
                 // A slow or broken helper must not consume the other helper's budget.
                 let probe = || Budget {
                     cancelled,
@@ -39,12 +41,44 @@ pub(crate) fn execute(root: &Path, query: Query, cancelled: &AtomicBool) -> Resu
                 };
                 let git = git(&root, &["rev-parse", "--is-inside-work-tree"], &probe())
                     .is_ok_and(|result| result.trim() == "true");
-                let search = command(&root, "rg", &["--version"], &probe())
-                    .is_ok_and(|(output, truncated)| !truncated && output.starts_with(b"ripgrep "));
-                Data::Tools { git, search }
+                let literal = !tool_available("rg");
+                let search = !literal
+                    && command(&root, "rg", &["--version"], &probe()).is_ok_and(
+                        |(output, truncated)| !truncated && output.starts_with(b"ripgrep "),
+                    );
+                if matches!(query, Query::SearchTools) {
+                    Data::SearchTools {
+                        git,
+                        search,
+                        literal,
+                    }
+                } else {
+                    Data::Tools { git, search }
+                }
             }
             Query::Git => changes(&root, &budget)?,
-            Query::Search { query } => search(&root, &query, &budget)?,
+            Query::Search { query } => search(&root, &query, SearchOptions::default(), &budget)?,
+            Query::SearchOptions {
+                query,
+                case_sensitive,
+                whole_word,
+                regex,
+            } => search(
+                &root,
+                &query,
+                SearchOptions {
+                    case_sensitive,
+                    whole_word,
+                    regex,
+                },
+                &budget,
+            )?,
+            Query::SearchLiteral { query } => {
+                if tool_available("rg") {
+                    return Err(io::Error::other("Search tools changed, refresh workspace"));
+                }
+                literal::search(&root, &query, &budget)?
+            }
         };
         budget.check()?;
         Ok(data)
@@ -71,7 +105,7 @@ impl Budget<'_> {
 
 // A component must remain one normal component on the host, including when
 // joining it independently. Reject ambiguous separators and terminal controls.
-fn valid(path: &str) -> bool {
+pub(crate) fn valid(path: &str) -> bool {
     path.len() <= MAX_PATH
         && !path.chars().any(char::is_control)
         && path.split('/').all(|s| {
@@ -208,6 +242,15 @@ fn command(
                     {
                         return Ok((bytes, false))
                     }
+                    Some(_)
+                        if tool == "rg"
+                            && args.contains(&"--json")
+                            && !args.contains(&"--fixed-strings") =>
+                    {
+                        return Err(io::Error::other(
+                            "rg search failed, check regular expression",
+                        ))
+                    }
                     Some(_) => return Err(io::Error::other(format!("{tool} command failed"))),
                     None => std::thread::sleep(Duration::from_millis(5)),
                 },
@@ -280,35 +323,55 @@ fn changes(root: &Path, budget: &Budget<'_>) -> io::Result<Data> {
     Ok(Data::Git { changes })
 }
 
-fn search(root: &Path, query: &str, budget: &Budget<'_>) -> io::Result<Data> {
+#[derive(Default)]
+struct SearchOptions {
+    case_sensitive: bool,
+    whole_word: bool,
+    regex: bool,
+}
+
+fn validate_query(query: &str) -> io::Result<()> {
     if query.is_empty() || query.len() > 1024 || query.chars().any(char::is_control) {
         return Err(io::Error::other(
             "Expected a single-line search up to 1024 bytes",
         ));
     }
-    let (output, mut truncated) = command(
-        root,
-        "rg",
-        &[
-            "--no-config",
-            "--json",
-            "--threads",
-            "2",
-            "--max-filesize",
-            "8M",
-            "--path-separator",
-            "/",
-            "--hidden",
-            "--glob",
-            "!.git",
-            "--ignore-case",
-            "--fixed-strings",
-            "--",
-            query,
-            ".",
-        ],
-        budget,
-    )?;
+    Ok(())
+}
+
+fn search(
+    root: &Path,
+    query: &str,
+    options: SearchOptions,
+    budget: &Budget<'_>,
+) -> io::Result<Data> {
+    validate_query(query)?;
+    let mut args = vec![
+        "--no-config",
+        "--json",
+        "--threads",
+        "2",
+        "--max-filesize",
+        "8M",
+        "--path-separator",
+        "/",
+        "--hidden",
+        "--glob",
+        "!.git",
+        if options.case_sensitive {
+            "--case-sensitive"
+        } else {
+            "--ignore-case"
+        },
+    ];
+    if !options.regex {
+        args.push("--fixed-strings");
+    }
+    if options.whole_word {
+        args.push("--word-regexp");
+    }
+    args.extend_from_slice(&["--", query, "."]);
+    let (output, mut truncated) = command(root, "rg", &args, budget)?;
     let mut matches = Vec::new();
     let mut bytes = 0;
     for row in output.split(|c| *c == b'\n') {
@@ -351,10 +414,10 @@ mod tests {
     use super::*;
     use std::{fs, path::PathBuf};
 
-    struct Fixture(PathBuf);
+    pub(super) struct Fixture(pub(super) PathBuf);
 
     impl Fixture {
-        fn new(label: &str) -> Self {
+        pub(super) fn new(label: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
                 "herdr-workspace-{}-{}-{label}",
                 std::process::id(),
@@ -459,6 +522,35 @@ mod tests {
         assert_eq!(lines[0].len(), MAX_BYTES - 1);
         fs::write(tmp.0.join("binary"), b"ABC\0DEF").unwrap();
         assert!(tmp.read("binary").is_err());
+    }
+
+    #[test]
+    fn workspace_files_search_options_preserve_case_word_and_regex_semantics() {
+        if !tool_available("rg") {
+            return;
+        }
+        let tmp = Fixture::new("options");
+        fs::write(tmp.0.join("code"), "Demo1\ndemo1\nDemo12\nDemo1x\n").unwrap();
+        let options = |query: &str| Query::SearchOptions {
+            query: query.into(),
+            case_sensitive: true,
+            whole_word: true,
+            regex: true,
+        };
+        assert_eq!(
+            tmp.query(options("Demo[0-9]")).unwrap(),
+            Data::Search {
+                matches: vec![("code".into(), 1, "Demo1".into())],
+                truncated: false,
+            }
+        );
+        // A malformed regex must not be retried as a literal.
+        assert!(tmp.query(options("[")).is_err());
+        assert!(tmp
+            .query(Query::SearchLiteral {
+                query: "demo".into()
+            })
+            .is_err());
     }
 
     #[test]

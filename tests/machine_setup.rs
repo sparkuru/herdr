@@ -361,6 +361,10 @@ fn remote_status_is_read_only_and_uses_the_requested_session() {
     assert_eq!(json["target"]["compatible"], false);
     assert_eq!(json["server"]["running"], false);
     assert_eq!(json["server"]["session"], "studio");
+    let files = &json["extensions"][0]["children"][0];
+    assert_eq!(files["name"], "files");
+    assert_eq!(files["status"], "unknown");
+    assert_eq!(files["reason"], "server not running");
     assert!(fs::read_to_string(root.join("status-query"))
         .unwrap()
         .contains("--session studio status --json"));
@@ -372,11 +376,14 @@ fn remote_status_is_read_only_and_uses_the_requested_session() {
     );
     assert!(live.status.success(), "{live:?}");
     let text = String::from_utf8_lossy(&live.stdout);
-    assert!(text.contains("files: available"), "{text}");
+    assert!(text.contains("✓ files\n"), "{text}");
+    assert!(text.contains("✗ search  requires rg on target"), "{text}");
     assert!(
-        text.contains("search: unavailable (rg unavailable)"),
+        text.contains("✗ image  remote image transfer unsupported"),
         "{text}"
     );
+    assert!(!text.contains('\x1b'));
+    assert!(!text.contains("workspace_files:"));
     assert!(!root.join("actions").exists());
     fs::remove_dir_all(root).unwrap();
 }

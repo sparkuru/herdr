@@ -1689,6 +1689,19 @@ pub struct PaneRuntime {
     detect_handle: Option<tokio::task::AbortHandle>,
 }
 
+/// A weak reference keeps the allocation identity unique across respawns
+/// without retaining the PTY, parser or a handle capable of sending input.
+#[derive(Clone)]
+pub(crate) struct RuntimeIdentity(std::sync::Weak<AtomicU32>);
+
+impl PartialEq for RuntimeIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+impl Eq for RuntimeIdentity {}
+
 enum PaneRuntimeIo {
     Actor(PtyIoActorHandle),
     #[cfg(test)]
@@ -2405,6 +2418,10 @@ fn publish_reported_cwd(
 }
 
 impl PaneRuntime {
+    pub(crate) fn runtime_identity(&self) -> RuntimeIdentity {
+        RuntimeIdentity(Arc::downgrade(&self.child_pid))
+    }
+
     pub fn shutdown(mut self) {
         if let Some(handle) = self.detect_handle.take() {
             handle.abort();

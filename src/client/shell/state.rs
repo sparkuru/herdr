@@ -726,6 +726,7 @@ pub(super) struct PendingEndpointRequest {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ClientEndpointNoticeKind {
+    Image,
     Unsupported,
     Rejected,
     Timeout,
@@ -915,7 +916,8 @@ pub(crate) struct ClientShellState {
     pub(super) dock_available: bool,
     pub(super) file_preview: Option<file_preview::FilePreview>,
     pub(super) preview_worker: preview_worker::PreviewWorker,
-    pub(super) preview_graphics: bool,
+    pub(super) preview_profile: Result<(), &'static str>,
+    pub(super) preview_pixels_measured: bool,
     pub(super) preview_cache: Option<crate::kitty_graphics::HostGraphicsCache>,
     pub(super) preview_release: Option<crossterm::event::MouseButton>,
     pub(super) search_activity: activity::SearchActivity,
@@ -1114,7 +1116,8 @@ impl ClientShellState {
             dock_available: false,
             file_preview: None,
             preview_worker: Default::default(),
-            preview_graphics: false,
+            preview_profile: Err("Image preview requires Kitty graphics support."),
+            preview_pixels_measured: false,
             preview_cache: None,
             preview_release: None,
             search_activity: activity::SearchActivity::Unavailable,

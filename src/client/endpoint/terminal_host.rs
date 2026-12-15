@@ -18,10 +18,19 @@ fn is_search_entry(entry: &Entry) -> bool {
     entry.plugin_id == "fork.files" && entry.entrypoint == "search"
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum WorkspaceProvider {
+    #[default]
+    Auto,
+    Native,
+    Plugin,
+}
+
 /// Client-local presentation lease. Every server identity is checked against the
 /// currently active connection before it can change the dock.
 pub(super) struct TerminalHostClient {
     pub(super) remote: Option<Box<super::file_connection::FileConnection>>,
+    provider: WorkspaceProvider,
     lease: Option<Lease>,
     next_request: u64,
     list_request: Option<u64>,
@@ -42,9 +51,22 @@ pub(super) struct TerminalHostClient {
 }
 
 impl TerminalHostClient {
+    pub(super) fn for_launch(local: bool) -> Self {
+        let mut host = Self::new(local);
+        if local {
+            host.provider = match std::env::var("HERDR_WORKSPACE_PROVIDER").as_deref() {
+                Ok("plugin") => WorkspaceProvider::Plugin,
+                Ok("native") => WorkspaceProvider::Native,
+                _ => WorkspaceProvider::Auto,
+            };
+        }
+        host
+    }
+
     pub(super) fn new(allowed: bool) -> Self {
         Self {
             remote: (!allowed).then(Box::default),
+            provider: WorkspaceProvider::Auto,
             lease: None,
             next_request: 1,
             list_request: None,
@@ -214,6 +236,13 @@ impl TerminalHostClient {
         shell.set_search_available(false, &mut outcome);
         shell.set_dock_available(false, &mut outcome);
         self.send_input(endpoints, std::mem::take(&mut outcome.dock_events));
+        if self
+            .remote
+            .as_ref()
+            .is_some_and(|files| files.browser.local)
+        {
+            self.remote = None;
+        }
         if let Some(instance_id) = self.instance.take() {
             let _ = self.send(endpoints, RequestAction::Close { instance_id });
         }
@@ -241,7 +270,9 @@ impl TerminalHostClient {
     ) -> ClientShellInput {
         let mut outcome = ClientShellInput::default();
         let endpoint = endpoints.active_id().clone();
-        if let Some(remote) = self.remote.as_mut() {
+        // Direct SSH uses the Local registry slot but never acquires a local
+        // terminal host lease. Native local browsing must recheck that lease.
+        if let Some(remote) = self.remote.as_mut().filter(|files| !files.browser.local) {
             return remote.reconcile(shell, endpoints, size, activation_pending);
         }
         let next =
@@ -274,11 +305,14 @@ impl TerminalHostClient {
                 shell.set_dock_layout_size(size.0, size.1, &mut outcome);
                 self.list_request = self.send(endpoints, RequestAction::List);
             }
-        } else if self.lease.is_some() {
+        } else if self.lease.is_some() && self.remote.is_none() {
             shell.set_dock_layout_size(size.0, size.1, &mut outcome);
         }
         if self.lease.is_none() {
             return outcome;
+        }
+        if let Some(local) = self.remote.as_mut() {
+            return local.reconcile(shell, endpoints, size, activation_pending);
         }
         self.send_input(endpoints, std::mem::take(&mut outcome.dock_events));
         let desired = shell.dock_surface_size(size.0, size.1);
@@ -411,9 +445,41 @@ impl TerminalHostClient {
         {
             return outcome;
         }
-        match status.event {
+        // A broken third-party registry must not strand the native provider.
+        let can_use_native = self.list_request == Some(status.request_id)
+            && self.instance.is_none()
+            && self.open_request.is_none()
+            && endpoints.connection(endpoint).is_some_and(|connection| {
+                let caps = &connection.negotiation;
+                caps.supports_capability(crate::protocol::files::LOCAL_CAPABILITY)
+                    && caps.supports_capability(crate::protocol::files::CAPABILITIES[0])
+            });
+        let event = match status.event {
+            StatusEvent::Error { ref message, .. }
+                if can_use_native && !matches!(self.provider, WorkspaceProvider::Plugin) =>
+            {
+                tracing::warn!(%message, "plugin listing failed, using native workspace");
+                StatusEvent::Entries {
+                    entries: Vec::new(),
+                }
+            }
+            event => event,
+        };
+        match event {
             StatusEvent::Entries { entries } if self.list_request == Some(status.request_id) => {
                 self.list_request = None;
+                let native = match self.provider {
+                    WorkspaceProvider::Auto => entries.is_empty(),
+                    WorkspaceProvider::Plugin => false,
+                    WorkspaceProvider::Native => true,
+                };
+                if native && can_use_native {
+                    let mut files = Box::<super::file_connection::FileConnection>::default();
+                    files.browser.set_local(true);
+                    self.remote = Some(files);
+                    self.entries = entries;
+                    return outcome;
+                }
                 shell.set_search_available(entries.iter().any(is_search_entry), &mut outcome);
                 self.entries = entries;
                 self.attempted_open = false;
@@ -434,6 +500,16 @@ impl TerminalHostClient {
                     return outcome;
                 }
                 if status.request_id == 0 {
+                    // Explicit terminal.instance.open takes precedence over
+                    // the automatic provider without launching a second host.
+                    if self.remote.take().is_some() {
+                        shell.invalidate_dock_context();
+                        shell.set_search_available(
+                            self.entries.iter().any(is_search_entry),
+                            &mut outcome,
+                        );
+                        self.opening_search = shell.dock_search_selected();
+                    }
                     shell.set_dock_visible(true, &mut outcome);
                 }
                 self.instance = Some(instance_id.clone());
@@ -639,6 +715,69 @@ mod tests {
         };
         assert_eq!(kind, terminal_host::REQUEST_KIND);
         serde_json::from_str(data).expect("host request")
+    }
+
+    #[test]
+    fn local_workspace_uses_native_only_after_entry_and_capability_checks() {
+        use crate::protocol::files;
+        for (provider, installed, expected_native) in [
+            (WorkspaceProvider::Auto, false, true),
+            (WorkspaceProvider::Auto, true, false),
+            (WorkspaceProvider::Plugin, false, false),
+            (WorkspaceProvider::Native, true, true),
+        ] {
+            let (mut host, mut shell, _initial_endpoints, sent) = fixture();
+            host.provider = provider;
+            let mut caps = files::CAPABILITIES.map(String::from).to_vec();
+            caps.extend([
+                files::LOCAL_CAPABILITY.into(),
+                terminal_host::CAPABILITY.into(),
+            ]);
+            let mut endpoints = EndpointRegistry::new(
+                Capture(sent.clone()),
+                7,
+                EndpointNegotiation::new(Vec::new(), caps),
+            );
+            host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+            let list = request(&sent.lock().unwrap()[0]);
+            assert!(matches!(list.action, RequestAction::List));
+            let entries = installed
+                .then(|| Entry {
+                    plugin_id: "fork.files".into(),
+                    entrypoint: "files".into(),
+                    title: "Files".into(),
+                })
+                .into_iter()
+                .collect();
+            host.status(
+                &ClientEndpointId::Local,
+                7,
+                Status {
+                    boot_id: "boot-a".into(),
+                    request_id: list.request_id,
+                    event: StatusEvent::Entries { entries },
+                },
+                &mut shell,
+                &mut endpoints,
+            );
+            host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+            assert_eq!(host.remote.is_some(), expected_native);
+            if expected_native {
+                let messages = sent.lock().unwrap();
+                assert_eq!(messages.len(), 2);
+                let ClientMessage::EndpointControl { kind, data } = &messages[1] else {
+                    panic!("expected a file request")
+                };
+                assert_eq!(kind, files::REQUEST);
+                assert!(matches!(
+                    serde_json::from_str::<files::Request>(data).unwrap().action,
+                    files::Action::LocalContext
+                ));
+                drop(messages);
+                host.retire(&mut shell, &mut endpoints);
+                assert!(host.remote.is_none());
+            }
+        }
     }
 
     #[test]
@@ -936,6 +1075,116 @@ mod tests {
             matches!(request(sent.lock().unwrap().last().unwrap()).action,
             RequestAction::Focus { ref instance_id, focused: false } if instance_id == "instance-a")
         );
+    }
+
+    #[test]
+    fn remote_workspace_hidden_probe_enables_first_search_without_enumerating_files() {
+        use crate::protocol::files::{self, Action, Data, Payload, Query, Reply};
+        for literal in [false, true] {
+            let (_, mut shell, _, sent) = fixture();
+            let mut host = TerminalHostClient::new(false);
+            let mut caps = files::CAPABILITIES.map(String::from).to_vec();
+            if literal {
+                caps.push(files::SEARCH_LITERAL.into());
+            }
+            let mut endpoints = EndpointRegistry::new(
+                Capture(sent.clone()),
+                7,
+                EndpointNegotiation::new(Vec::new(), caps),
+            );
+            let controls = || {
+                let messages = sent.lock().unwrap();
+                messages
+                    .iter()
+                    .filter_map(|message| match message {
+                        ClientMessage::EndpointControl { kind, data } => {
+                            Some((kind.clone(), data.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let request = |index: usize| {
+                let messages = controls();
+                let (kind, data) = &messages[index];
+                assert_eq!(kind, files::REQUEST);
+                serde_json::from_str::<files::Request>(data).unwrap()
+            };
+            host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+            let context = request(0);
+            assert!(matches!(context.action, Action::Context));
+            host.remote.as_mut().unwrap().receive(
+                7,
+                Reply {
+                    id: context.id,
+                    result: Ok(Payload::Context {
+                        token: 45,
+                        root: "/project".into(),
+                        pinned: false,
+                    }),
+                },
+            );
+            host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+            let probe = request(1);
+            let Action::Fetch { token: 45, query } = probe.action else {
+                panic!("expected Tools probe")
+            };
+            assert_eq!(
+                query,
+                if literal {
+                    Query::SearchTools
+                } else {
+                    Query::Tools
+                }
+            );
+            let data = if literal {
+                Data::SearchTools {
+                    git: false,
+                    search: false,
+                    literal: true,
+                }
+            } else {
+                Data::Tools {
+                    git: false,
+                    search: true,
+                }
+            };
+            host.remote.as_mut().unwrap().receive(
+                7,
+                Reply {
+                    id: probe.id,
+                    result: Ok(Payload::Data(data)),
+                },
+            );
+            for _ in 0..3 {
+                host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+            }
+            assert_eq!(controls().len(), 2);
+            shell.toggle_dock_activity(true, &mut ClientShellInput::default());
+            host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+            assert!(shell.dock_search_selected());
+            assert!(matches!(request(2).action, Action::Context));
+            host.remote.as_mut().unwrap().receive(
+                7,
+                Reply {
+                    id: request(2).id,
+                    result: Ok(Payload::Context {
+                        token: 46,
+                        root: "/project/after-cd".into(),
+                        pinned: false,
+                    }),
+                },
+            );
+            host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+            assert!(shell.dock_search_selected());
+            assert!(matches!(
+                request(3).action,
+                Action::Fetch {
+                    token: 46,
+                    query: Query::Tools | Query::SearchTools
+                }
+            ));
+        }
     }
 
     #[test]

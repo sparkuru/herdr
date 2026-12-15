@@ -27,6 +27,20 @@ pub(super) fn load(path: &Path) -> Result<Content, String> {
         return Err(NOT_REGULAR.into());
     }
     let file = crate::platform::open_preview_file(path).map_err(read_error)?;
+    load_file(file)
+}
+
+pub(super) fn load_workspace(root: &Path, relative: &Path) -> Result<Content, String> {
+    if !root.is_absolute() || !relative.to_str().is_some_and(crate::remote_files::valid) {
+        return Err("Invalid workspace image path".into());
+    }
+    let file = crate::platform::workspace_files::read(root, relative)
+        .map_err(|error| format!("Cannot read workspace file: {error}"))?;
+    load_file(file)
+}
+
+fn load_file(file: std::fs::File) -> Result<Content, String> {
+    let read_error = |error| format!("Cannot read file: {error}");
     let metadata = file.metadata().map_err(read_error)?;
     if !metadata.is_file() {
         return Err(NOT_REGULAR.into());

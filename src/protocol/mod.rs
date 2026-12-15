@@ -2,6 +2,7 @@
 
 pub mod endpoint;
 pub(crate) mod files;
+pub(crate) mod image_receipt;
 pub(crate) mod render_ansi;
 pub(crate) mod surface_delta;
 pub(crate) mod surface_reuse;

@@ -626,7 +626,16 @@ fn file_preview_graphics_are_local_and_restore_terminal_pixels_after_replacement
         .join("\n")
         .contains("requires Kitty"));
     assert!(!is_placed(&fallback.graphics.into_inline_bytes(), origin));
-    state.set_preview_graphics(true);
+    state.set_preview_profile(Ok(()));
+    state.set_graphics_cell_size(8, 16, false);
+    let estimated = state.compose(106, 30).unwrap();
+    assert!(frame_rows(&estimated.frame)
+        .join(" ")
+        .contains("measured terminal"));
+    assert!(!String::from_utf8_lossy(&estimated.graphics.into_inline_bytes()).contains("a=t"));
+    state.set_graphics_cell_size(0, 16, true);
+    assert!(state.preview_graphics().is_err());
+    state.set_graphics_cell_size(1, 1, true);
     let bytes = state.compose(106, 30).unwrap().graphics.into_inline_bytes();
     assert!(String::from_utf8_lossy(&bytes).contains("a=t"));
     assert!(!is_placed(&bytes, origin));

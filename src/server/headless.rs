@@ -78,6 +78,7 @@ mod bootstrap;
 mod client_views;
 mod endpoint_requests;
 pub(crate) mod files;
+pub(crate) mod image_receipt;
 mod lifecycle;
 mod native_graphics;
 mod notifications;
@@ -1185,6 +1186,11 @@ impl HeadlessServer {
         extension: &str,
         data: &[u8],
     ) -> std::io::Result<crate::server::clipboard_image::StagedClipboardImage> {
+        if self.clients.get(&client_id).is_none_or(|client| {
+            client.staged_clipboard_files.len() >= crate::server::clipboard_image::MAX_STAGED_IMAGES
+        }) {
+            return Err(std::io::Error::other("clipboard staging limit reached"));
+        }
         let staged = crate::server::clipboard_image::stage(client_id, extension, data)?;
         info!(client_id, bytes = data.len(), path = %staged.paste_text, "staged client clipboard image");
         Ok(staged)
@@ -2193,6 +2199,20 @@ impl HeadlessServer {
                 self.send_to_client(client_id, message);
                 false
             }
+            ServerEvent::ImageRequest { client_id, request } => {
+                self.image_request(client_id, request);
+                false
+            }
+            ServerEvent::ImageChecked {
+                client_id,
+                id,
+                exists,
+            } => self.image_checked(client_id, id, exists),
+            ServerEvent::ImageStaged {
+                client_id,
+                id,
+                image,
+            } => self.image_staged(client_id, id, image),
             ServerEvent::ClientClipboardImage {
                 client_id,
                 target,
@@ -2205,6 +2225,14 @@ impl HeadlessServer {
                     extension = %extension,
                     "client clipboard image received"
                 );
+                if self
+                    .clients
+                    .get(&client_id)
+                    .is_some_and(|c| c.image_receipts.armed())
+                {
+                    self.stage_tracked_image(client_id, target, extension, data);
+                    return false;
+                }
                 if !self.client_clipboard_image_target_is_valid(client_id, &target) {
                     return false;
                 }
@@ -2217,13 +2245,13 @@ impl HeadlessServer {
                         );
                         if routed {
                             if let Some(client) = self.clients.get_mut(&client_id) {
-                                client.staged_clipboard_files.push(staged.path);
+                                client.staged_clipboard_files.push(staged.file);
                             } else {
-                                crate::server::clipboard_image::remove_files(vec![staged.path]);
+                                crate::server::clipboard_image::remove_files(vec![staged.file]);
                                 return false;
                             }
                         } else {
-                            crate::server::clipboard_image::remove_files(vec![staged.path]);
+                            crate::server::clipboard_image::remove_files(vec![staged.file]);
                         }
                         routed
                     }

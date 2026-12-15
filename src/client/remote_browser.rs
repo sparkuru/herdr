@@ -1,17 +1,39 @@
-//! Client-owned remote workspace. File names are opaque endpoint-relative
-//! strings. Only the endpoint can turn one into a filesystem path.
-use super::shell::{ClientShellInput, ClientShellState};
+//! Client-owned native workspace for local and SSH sessions. Only explicit
+//! local mode may pass a validated image selection to the local reader.
+use super::shell::{ClientShellInput, ClientShellState, TextEditor};
 use crate::app::state::Palette;
+use crate::extension_capabilities::{Capability, Workspace};
 use crate::protocol::{
-    files::{Data, Item, Query},
+    files::{Data, Item, PathSelection, Query},
     ClientKeyCode as Key, ClientKeyKind, ClientMouseButton, ClientMouseKind, ClientMousePosition,
     ClientPaneInputEvent as Event, ClientShellSnapshot, ClientSurfaceSize, FrameData,
 };
+use crossterm::event::KeyModifiers;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
+mod actions;
+mod search;
+mod toolbar;
+mod transfer;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum TransferAction {
+    Download { remote: String, local: String },
+    Upload { directory: String, local: String },
+    Stage { local: String },
+    Cancel,
+}
+
 const INSTANCE: &str = "remote-workspace";
+const PATH_ACTIONS: [&str; 4] = [
+    " 1 Copy absolute",
+    " 2 Copy relative",
+    " 3 Insert absolute",
+    " 4 Insert relative",
+];
+const PATH_BUTTON: &str = " a Paths ";
 const MAX_ROWS: usize = 8192;
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
@@ -25,8 +47,17 @@ enum Mode {
 #[derive(Debug)]
 enum Row {
     File(Item),
-    More { path: String, offset: usize },
+    More {
+        path: String,
+        offset: usize,
+    },
+    Section(String),
     Change(String, String),
+    Group {
+        path: String,
+        count: usize,
+        collapsed: Vec<Row>,
+    },
     Match(String, usize, String),
 }
 
@@ -42,7 +73,20 @@ impl Row {
 
 #[derive(Default)]
 pub(super) struct RemoteBrowser {
+    pub(super) local: bool,
+    transfers: transfer::Transfers,
     root: String,
+    actions: actions::Actions,
+    command_pane: Option<String>,
+    local_image: Option<String>,
+    pin_prompt: Option<TextEditor>,
+    pin_path: Option<String>,
+    git_marks: std::collections::HashMap<String, String>,
+    fetch_git: bool,
+    tree: Option<(Vec<Row>, usize, usize)>,
+    paths: bool,
+    path_menu: bool,
+    path_action: Option<PathSelection>,
     pinned: bool,
     revision: u64,
     size: Option<ClientSurfaceSize>,
@@ -53,20 +97,155 @@ pub(super) struct RemoteBrowser {
     tools: Option<(bool, bool)>,
     check_tools: bool,
     mode: Mode,
-    search: String,
+    search: TextEditor,
+    search_options: bool,
+    search_literal: bool,
+    limited: bool,
+    options: [bool; 3],
+    match_line: Option<usize>,
+    search_summary: String,
     rows: Vec<Row>,
     selected: usize,
     top: usize,
     pending: Option<Query>,
     reading: bool,
     message: Option<String>,
-    preview: Option<(String, String)>,
+    preview: Option<(String, String, usize)>,
     clear_preview: bool,
     leave: bool,
     dirty: bool,
 }
 
 impl RemoteBrowser {
+    pub(super) fn set_local(&mut self, local: bool) {
+        if self.local != local {
+            self.local = local;
+            self.reset(false);
+        }
+    }
+
+    pub(super) fn set_search_support(&mut self, options: bool, literal: bool) {
+        if self.search_options != options || self.search_literal != literal {
+            self.search_options = options;
+            self.search_literal = literal;
+            self.limited &= literal;
+            self.options = [false; 3];
+            self.dirty = true;
+        }
+    }
+
+    pub(super) fn tools_known(&self) -> bool {
+        self.tools.is_some()
+    }
+
+    pub(super) fn tools_query(&self) -> Query {
+        if self.search_literal {
+            Query::SearchTools
+        } else {
+            Query::Tools
+        }
+    }
+
+    pub(super) fn resume_root(&mut self, pinned: bool, root: String, changed: bool) {
+        if changed {
+            self.transfers.invalidate();
+            self.fetch_git = false;
+            if self.mode != Mode::Search {
+                self.mode = Mode::Files;
+            }
+        }
+        self.pinned = pinned;
+        self.set_root(root);
+        self.refresh();
+    }
+
+    pub(super) fn set_paths_available(&mut self, available: bool) {
+        if self.paths != available {
+            self.paths = available;
+            self.path_menu = false;
+            self.path_action = None;
+            self.dirty = true;
+        }
+    }
+
+    pub(super) fn take_local_pin_path(&mut self) -> Option<String> {
+        self.pin_path.take()
+    }
+
+    fn open_pin_prompt(&mut self) {
+        if self.local {
+            self.pin_prompt = Some(TextEditor::default());
+            self.preview = None;
+            self.local_image = None;
+            self.clear_preview = true;
+            if self.reading {
+                self.replace(None);
+                self.pin_prompt = Some(TextEditor::default());
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn pin_key(&mut self, code: Key, modifiers: u8, text: Option<String>) {
+        self.dirty = true;
+        match code {
+            Key::Esc => self.pin_prompt = None,
+            Key::Enter => {
+                let path = self.pin_prompt.take().filter(|p| !p.is_empty());
+                if let Some(path) = path {
+                    self.replace(None);
+                    self.pin_path = Some(path.to_string());
+                }
+            }
+            Key::Char(c) => self.text(text.as_deref().unwrap_or(&c.to_string())),
+            Key::Backspace | Key::Delete | Key::Left | Key::Right | Key::Home | Key::End => {
+                if let Some(editor) = &mut self.pin_prompt {
+                    editor.handle_key(&crate::input::TerminalKey::new(
+                        code.to_crossterm(),
+                        KeyModifiers::from_bits_truncate(modifiers),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn take_path_action(&mut self) -> Option<PathSelection> {
+        self.path_action.take()
+    }
+
+    pub(super) fn path_notice(&mut self, text: &str) {
+        self.message = Some(clean(text));
+        self.dirty = true;
+    }
+
+    fn show_paths(&mut self) {
+        if !self.paths {
+            self.path_notice("Server lacks path actions");
+        } else if !matches!(self.rows.get(self.selected), Some(Row::File(_))) {
+            self.path_notice("Select a file or folder");
+        } else if self.size.is_none_or(|s| s.rows < 7 || s.cols < 18) {
+            self.path_notice("Resize workspace");
+        } else {
+            self.path_menu = true;
+            self.dirty = true;
+        }
+    }
+
+    fn choose_path(&mut self, index: usize) {
+        self.path_menu = false;
+        self.dirty = true;
+        if let Some(Row::File(item)) = self.rows.get(self.selected) {
+            if index < PATH_ACTIONS.len() {
+                self.path_action = Some(PathSelection {
+                    path: item.path.clone(),
+                    absolute: index.is_multiple_of(2),
+                    insert: index >= 2,
+                });
+            }
+        }
+    }
+
     pub(super) fn pinned(&self) -> bool {
         self.pinned
     }
@@ -80,17 +259,24 @@ impl RemoteBrowser {
     }
 
     pub(super) fn set_root(&mut self, root: String) {
-        self.root = clean(&root);
+        self.root = root;
         self.dirty = true;
     }
 
     pub(super) fn reset(&mut self, pinned: bool) {
         self.pinned = pinned;
         self.root.clear();
+        self.transfers.invalidate();
         self.tools = None;
+        self.limited = false;
+        self.options = [false; 3];
+        self.tree = None;
+        self.git_marks.clear();
+        self.fetch_git = false;
         self.check_tools = true;
         self.mode = Mode::Files;
         self.search.clear();
+        self.leave = false;
         self.reload();
     }
 
@@ -102,6 +288,12 @@ impl RemoteBrowser {
     }
 
     fn replace(&mut self, query: Option<Query>) {
+        self.actions.dismiss();
+        self.path_menu = false;
+        self.path_action = None;
+        self.pin_prompt = None;
+        self.pin_path = None;
+        self.transfers.dismiss();
         self.revision = self.revision.wrapping_add(1);
         // A replacement can cancel an in-flight tool probe. Probe again
         // after the user's action if no capability result has arrived yet.
@@ -109,6 +301,8 @@ impl RemoteBrowser {
         self.reading = matches!(query, Some(Query::Read { .. }));
         self.pending = query;
         self.preview = None;
+        self.local_image = None;
+        self.match_line = None;
         self.clear_preview = true;
         self.message = self.pending.as_ref().map(|_| "Loading…".into());
         self.dirty = true;
@@ -118,6 +312,7 @@ impl RemoteBrowser {
         self.selected = 0;
         self.top = 0;
         self.rows.clear();
+        self.search_summary.clear();
         self.replace(match self.mode {
             Mode::Files => Some(Query::List {
                 path: String::new(),
@@ -125,9 +320,7 @@ impl RemoteBrowser {
             }),
             Mode::Git => Some(Query::Git),
             Mode::Search if self.search.is_empty() => None,
-            Mode::Search => Some(Query::Search {
-                query: self.search.clone(),
-            }),
+            Mode::Search => Some(self.search_query()),
         });
     }
 
@@ -135,27 +328,56 @@ impl RemoteBrowser {
         if !self.visible() {
             return None;
         }
+        if self.mode == Mode::Search && self.tools_known() && std::mem::take(&mut self.check_tools)
+        {
+            return Some(self.tools_query());
+        }
         if let Some(query) = self.pending.take() {
             return Some(query);
         }
         if std::mem::take(&mut self.check_tools) {
-            return Some(Query::Tools);
+            return Some(self.tools_query());
+        }
+        if self.mode == Mode::Files && std::mem::take(&mut self.fetch_git) {
+            return Some(Query::Git);
         }
         None
     }
 
     pub(super) fn receive(&mut self, query: Query, result: Result<Data, String>) {
+        if matches!(query, Query::Tools | Query::SearchTools) {
+            let (git, rg, literal) = match (query, result) {
+                (Query::Tools, Ok(Data::Tools { git, search })) => (git, search, false),
+                (
+                    Query::SearchTools,
+                    Ok(Data::SearchTools {
+                        git,
+                        search,
+                        literal,
+                    }),
+                ) => (git, search, self.search_literal && literal),
+                _ => (false, false, false),
+            };
+            let capability = Workspace::search_capability(rg, literal);
+            let limited = matches!(capability, Capability::Limited(_));
+            let changed = self.limited != limited;
+            self.limited = limited;
+            self.tools = Some((git, rg));
+            self.fetch_git = git && self.mode == Mode::Files;
+            self.check_tools = false;
+            self.dirty = true;
+            if changed {
+                self.options = [false; 3];
+                if self.mode == Mode::Search {
+                    self.reload();
+                }
+            }
+            return;
+        }
         if !self.visible() {
             return;
         }
         self.dirty = true;
-        if matches!(query, Query::Tools) {
-            self.tools = Some(match result {
-                Ok(Data::Tools { git, search }) => (git, search),
-                _ => (false, false),
-            });
-            return;
-        }
         self.message = None;
         self.reading = false;
         match (query, result) {
@@ -164,35 +386,49 @@ impl RemoteBrowser {
                 self.insert_page(path, offset, items, more);
             }
             (Query::Read { path }, Ok(Data::Text { lines, truncated })) => {
+                let line = self.match_line.take();
+                if line.is_some_and(|n| n == 0 || n > lines.len()) {
+                    self.error(if truncated {
+                        "Match beyond truncated preview".into()
+                    } else {
+                        "Match line no longer present".into()
+                    });
+                    return;
+                }
                 let mut title = clean(&path);
+                if let Some(n) = line {
+                    title.push_str(&format!(":{n}"));
+                }
                 if truncated {
                     title.insert_str(0, "[truncated] ");
                 }
                 let mut text = lines.join("\n");
                 text.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
-                self.preview = Some((title, text));
+                self.preview = Some((title, text, line.unwrap_or(1)));
             }
             (Query::Git, Ok(Data::Git { changes })) => {
-                self.rows = changes
-                    .into_iter()
-                    .map(|(path, status)| Row::Change(path, status))
-                    .collect();
-                if self.rows.is_empty() {
-                    self.message = Some("No changes".into());
+                self.git_marks = changes.iter().cloned().collect();
+                if self.mode == Mode::Git {
+                    self.rows.clear();
+                    for (column, title) in ["Staged", "Changes"].into_iter().enumerate() {
+                        let group = changes
+                            .iter()
+                            .filter_map(|(path, xy)| {
+                                let mark = xy.chars().nth(column)?;
+                                (mark != ' ' && !(column == 0 && xy == "??"))
+                                    .then(|| Row::Change(path.clone(), mark.to_string()))
+                            })
+                            .collect::<Vec<_>>();
+                        self.rows
+                            .push(Row::Section(format!("{title} ({})", group.len())));
+                        self.rows.extend(group);
+                    }
                 }
             }
-            (Query::Search { query }, Ok(Data::Search { matches, truncated }))
-                if query == self.search =>
+            (query, Ok(Data::Search { matches, truncated }))
+                if self.mode == Mode::Search && query == self.search_query() =>
             {
-                self.rows = matches
-                    .into_iter()
-                    .map(|(path, line, s)| Row::Match(path, line, s))
-                    .collect();
-                if truncated {
-                    self.message = Some("Results truncated".into());
-                } else if self.rows.is_empty() {
-                    self.message = Some("No matches".into());
-                }
+                self.group_matches(matches, truncated);
             }
             _ => self.error("Unexpected workspace response".into()),
         }
@@ -242,7 +478,15 @@ impl RemoteBrowser {
         let Some(row) = self.rows.get(self.selected) else {
             return;
         };
+        let target_line = match row {
+            Row::Match(_, n, _) => Some(*n),
+            _ => None,
+        };
         let query = match row {
+            Row::Group { .. } => {
+                self.toggle_group();
+                return;
+            }
             Row::More { path, offset } => Query::List {
                 path: path.clone(),
                 offset: *offset,
@@ -266,15 +510,45 @@ impl RemoteBrowser {
             Row::File(Item { path, .. }) | Row::Change(path, _) | Row::Match(path, ..)
                 if self.read =>
             {
+                let image = std::path::Path::new(path)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|ext| {
+                        ["png", "jpg", "jpeg"]
+                            .iter()
+                            .any(|v| ext.eq_ignore_ascii_case(v))
+                    });
+                if image && self.local && target_line.is_none() && crate::remote_files::valid(path)
+                {
+                    let path = path.clone();
+                    self.replace(None);
+                    self.local_image = Some(path);
+                    return;
+                }
                 Query::Read { path: path.clone() }
             }
             _ => return,
         };
         self.replace(Some(query));
+        self.match_line = target_line;
+    }
+
+    fn body(&self, size: ClientSurfaceSize) -> std::ops::Range<u16> {
+        if self.mode == Mode::Search {
+            let layout = self.search_layout(size.cols, size.rows);
+            return layout.start..layout.end;
+        }
+        let start = if size.rows >= 4 { 2 } else { 1 };
+        let reserve = self.message.is_some()
+            || self.pin_prompt.is_some()
+            || (self.mode == Mode::Files
+                && (self.paths || self.transfers.footer())
+                && size.rows >= 4);
+        start..size.rows.saturating_sub(u16::from(reserve))
     }
 
     fn page(&self) -> usize {
-        usize::from(self.size.map_or(0, |s| s.rows).saturating_sub(3)).max(1)
+        self.size.map_or(1, |s| self.body(s).len().max(1))
     }
 
     fn move_by(&mut self, delta: isize) {
@@ -285,15 +559,21 @@ impl RemoteBrowser {
         self.dirty = true;
     }
 
-    fn toggle_git(&mut self) {
-        if self.tools.is_some_and(|(git, _)| git) && self.mode != Mode::Search {
-            self.mode = if self.mode == Mode::Git {
-                Mode::Files
-            } else {
-                Mode::Git
-            };
-            self.reload();
+    fn select_mode(&mut self, mode: Mode) {
+        if self.mode == Mode::Files && !self.rows.is_empty() {
+            self.tree = Some((std::mem::take(&mut self.rows), self.selected, self.top));
         }
+        self.mode = mode;
+        if mode == Mode::Files {
+            if let Some((rows, selected, top)) = self.tree.take() {
+                self.rows = rows;
+                self.selected = selected;
+                self.top = top;
+                self.replace(None);
+                return;
+            }
+        }
+        self.reload();
     }
 
     fn toggle_pin(&mut self) {
@@ -303,25 +583,43 @@ impl RemoteBrowser {
     }
 
     pub(super) fn refresh(&mut self) {
+        self.tree = None;
+        self.git_marks.clear();
         self.check_tools = true;
         self.reload();
     }
 
     fn text(&mut self, text: &str) {
-        if self.mode == Mode::Search {
-            for c in text.chars().filter(|c| !c.is_control()) {
-                if self.search.len() + c.len_utf8() > 1024 {
-                    break;
-                }
-                self.search.push(c);
+        if self.transfers.editing() {
+            self.transfers.insert(text);
+            self.dirty = true;
+            return;
+        }
+        if self.path_menu {
+            if let Some(index) = ["1", "2", "3", "4"].iter().position(|key| *key == text) {
+                self.choose_path(index);
             }
-            self.reload();
+            return;
+        }
+        if let Some(prompt) = &mut self.pin_prompt {
+            if text.len() + prompt.len() <= 4096 && !text.chars().any(char::is_control) {
+                self.dirty |= prompt.insert(text);
+            }
+        } else if self.mode == Mode::Search {
+            self.insert_search(text);
         } else {
             match text {
-                "g" => self.toggle_git(),
-                "r" => self.refresh(),
-                "P" | "p" if !self.pinned => self.toggle_pin(),
-                "u" if self.pinned => self.toggle_pin(),
+                "A" if self.mode == Mode::Files => self.open_actions(),
+                "a" if self.mode == Mode::Files => self.show_paths(),
+                "t" => self.transfer_shortcut('t'),
+                "d" => self.transfer_shortcut('d'),
+                "u" => self.transfer_shortcut('u'),
+                "U" => self.transfer_shortcut('U'),
+                "x" => self.transfer_shortcut('x'),
+                "P" => self.open_pin_prompt(),
+                "c" if self.mode == Mode::Files => self.reload(),
+                "q" => self.leave = true,
+                " " => self.activate(),
                 "j" => self.move_by(1),
                 "k" => self.move_by(-1),
                 _ => {}
@@ -329,33 +627,43 @@ impl RemoteBrowser {
         }
     }
 
+    fn click_row(&mut self, offset: u16) {
+        let index = self.top + usize::from(offset);
+        if index < self.rows.len() {
+            self.selected = index;
+            self.dirty = true;
+            self.activate();
+        }
+    }
+
     fn click(&mut self, x: u16, y: u16) {
         let Some(size) = self.size else {
             return;
         };
-        if y == 0 {
-            if x >= size.cols.saturating_sub(3) {
-                self.refresh()
-            } else {
-                self.toggle_git()
-            }
-        } else if y == 1 && self.mode != Mode::Search {
-            self.toggle_pin();
+        if self.pin_prompt.is_some()
+            || x >= size.cols
+            || y >= size.rows
+            || !crate::protocol::terminal_host::valid_geometry(size.cols, size.rows)
+        {
+            return;
+        }
+        let body = self.body(size);
+        if self.path_menu {
+            self.choose_path(usize::from(y.wrapping_sub(2)));
+        } else if self.mode == Mode::Search {
+            self.search_click(size, x, y);
+        } else if y == 0 {
+            self.toolbar_click(size.cols, x);
+        } else if y == 1 && size.rows >= 4 && !self.pinned {
+            self.open_pin_prompt();
+        } else if body.contains(&y) {
+            self.click_row(y - body.start);
         } else if y + 1 == size.rows {
             if self.message.is_some() {
                 self.message = None;
                 self.dirty = true;
-            } else if x < 10 {
-                self.toggle_pin()
-            } else {
-                self.refresh()
-            }
-        } else if y >= 2 {
-            let index = self.top + usize::from(y - 2);
-            if index < self.rows.len() {
-                self.selected = index;
-                self.dirty = true;
-                self.activate();
+            } else if self.mode == Mode::Files {
+                self.transfer_bar_click(x, size.cols);
             }
         }
     }
@@ -365,6 +673,14 @@ impl RemoteBrowser {
             if id != INSTANCE || !self.visible() {
                 continue;
             }
+            if self.actions.open() {
+                self.action_input(event);
+                continue;
+            }
+            if self.transfers.panel_open() {
+                self.transfer_panel_input(event);
+                continue;
+            }
             match event {
                 Event::Key {
                     kind: ClientKeyKind::Release,
@@ -372,17 +688,50 @@ impl RemoteBrowser {
                 } => {}
                 Event::Key {
                     code,
+                    modifiers,
+                    generated_text,
+                    ..
+                } if self.transfers.editing() => self.transfer_key(code, modifiers, generated_text),
+                Event::Key {
+                    code,
+                    modifiers,
+                    generated_text,
+                    ..
+                } if self.pin_prompt.is_some() => self.pin_key(code, modifiers, generated_text),
+                Event::Key {
+                    code,
+                    modifiers,
+                    generated_text,
+                    ..
+                } if self.mode == Mode::Search
+                    && !matches!(code, Key::Up | Key::Down | Key::PageUp | Key::PageDown) =>
+                {
+                    self.search_key(&code, modifiers, generated_text.as_deref());
+                }
+                Event::Key {
+                    code,
                     generated_text,
                     ..
                 } => match code {
+                    Key::Esc if self.path_menu => {
+                        self.path_menu = false;
+                        self.dirty = true;
+                    }
                     Key::Esc => self.leave = true,
+                    _ if self.path_menu && !matches!(code, Key::Char(_)) => {}
                     Key::Up => self.move_by(-1),
                     Key::Down => self.move_by(1),
                     Key::PageUp => self.move_by(-(self.page() as isize)),
                     Key::PageDown => self.move_by(self.page() as isize),
                     Key::Home => self.move_by(isize::MIN),
                     Key::End => self.move_by(isize::MAX),
-                    Key::Enter | Key::Right => self.activate(),
+                    Key::Enter => self.activate(),
+                    Key::Right
+                        if matches!(self.rows.get(self.selected), Some(Row::File(item)) if item.dir)
+                            && !self.expanded(self.selected) =>
+                    {
+                        self.activate()
+                    }
                     Key::Left if self.mode == Mode::Files => {
                         if !self.expanded(self.selected) {
                             if let Some(row) = self.rows.get(self.selected) {
@@ -398,16 +747,22 @@ impl RemoteBrowser {
                             self.activate();
                         }
                     }
-                    Key::Backspace if self.mode == Mode::Search => {
-                        self.search.pop();
-                        self.reload();
-                    }
                     Key::Char(c) => self.text(generated_text.as_deref().unwrap_or(&c.to_string())),
                     _ => {}
                 },
                 Event::TextCommit(s) => self.text(&s),
-                Event::Paste(s) if self.mode == Mode::Search => self.text(&s),
-                Event::Paste(_) => {}
+                Event::Paste(s)
+                    if self.mode == Mode::Search
+                        || self.pin_prompt.is_some()
+                        || self.transfers.editing() =>
+                {
+                    self.text(&s)
+                }
+                Event::Paste(text) => self.offer_folder_drop(&text),
+                Event::Mouse { .. } if self.pin_prompt.is_some() || self.transfers.editing() => {}
+                Event::Mouse { kind, .. }
+                    if self.path_menu
+                        && !matches!(kind, ClientMouseKind::Down(ClientMouseButton::Left)) => {}
                 Event::Mouse {
                     kind,
                     position,
@@ -450,7 +805,8 @@ impl RemoteBrowser {
             *has_search &= search;
         }
         let (has_git, has_search) = self.tools.unwrap_or_default();
-        shell.set_search_available(files && has_search, outcome);
+        self.fetch_git &= has_git;
+        shell.set_search_available(files && (has_search || self.limited), outcome);
         let next_mode = if shell.dock_search_selected() {
             Mode::Search
         } else if self.mode == Mode::Git && has_git {
@@ -459,8 +815,7 @@ impl RemoteBrowser {
             Mode::Files
         };
         if next_mode != self.mode {
-            self.mode = next_mode;
-            self.reload();
+            self.select_mode(next_mode);
         }
         if self.size != surface {
             self.size = surface;
@@ -468,6 +823,8 @@ impl RemoteBrowser {
             if surface.is_none() {
                 self.replace(None);
                 self.rows.clear();
+                self.stop_batch();
+                self.tree = None;
             }
         }
         let Some(dim) = surface else {
@@ -476,11 +833,27 @@ impl RemoteBrowser {
         // A summary is passive: it must never take terminal input.
         if files {
             shell.ensure_remote_instance(INSTANCE, outcome);
+            if self.transfers.take_focus() {
+                shell.set_dock_focused(true, outcome);
+            }
         } else {
             shell.set_dock_instance(None, outcome);
         }
         if std::mem::take(&mut self.leave) {
             shell.exit_remote_dock(outcome);
+        }
+        if !shell.dock_is_focused() || self.size.is_none_or(|s| s.rows < 7 || s.cols < 18) {
+            self.dirty |= self.path_menu;
+            self.path_menu = false;
+            self.path_action = None;
+        }
+        if !shell.dock_is_focused() {
+            self.actions.dismiss();
+            self.dirty |= self.transfers.editing() || self.transfers.panel_open();
+            self.transfers.dismiss();
+            self.dirty |= self.pin_prompt.take().is_some();
+            self.pin_path = None;
+            self.local_image = None;
         }
         if self.reading && !shell.dock_is_focused() {
             self.replace(None);
@@ -489,8 +862,12 @@ impl RemoteBrowser {
             shell.set_file_preview(None);
             outcome.repaint = true;
         }
-        if let Some((title, text)) = self.preview.take() {
-            shell.show_remote_text(title, text);
+        if let Some(path) = self.local_image.take().filter(|_| self.local) {
+            shell.show_workspace_image(&self.root, path);
+            outcome.repaint = true;
+        }
+        if let Some((title, text, line)) = self.preview.take() {
+            shell.show_remote_text(title, text, line);
             outcome.repaint = true;
         }
         let palette = shell.remote_dock_palette();
@@ -516,6 +893,7 @@ impl RemoteBrowser {
         buffer.set_style(area, normal);
         if files {
             self.draw(&mut buffer, palette, normal);
+            self.actions.frame_ready(dim.cols, dim.rows);
         } else {
             draw_summary(&mut buffer, palette, normal, summary);
         }
@@ -528,51 +906,41 @@ impl RemoteBrowser {
         let area = buffer.area;
         let accent = normal.fg(palette.accent).add_modifier(Modifier::BOLD);
         let muted = normal.fg(palette.overlay1);
-        let title = match self.mode {
-            Mode::Search => " Search",
-            Mode::Git => " Git · Files [g]",
-            Mode::Files if self.tools.is_some_and(|t| t.0) => " Files · Git [g]",
-            Mode::Files => " Files",
-        };
-        buffer.set_stringn(
-            0,
-            0,
-            title,
-            usize::from(area.width.saturating_sub(3)),
-            accent,
-        );
-        buffer.set_string(area.width - 3, 0, " ↻ ", accent);
-        if area.height < 3 {
+        if self.actions.open() {
+            self.draw_actions(buffer, accent, normal);
             return;
         }
-        let label = if self.mode == Mode::Search {
-            ClientShellState::remote_search_label(&self.search, area.width)
+        if self.transfers.panel_open() {
+            self.draw_transfers(buffer, palette, normal);
+            return;
+        }
+        if self.transfers.editing() {
+            self.draw_transfer_prompt(buffer, palette, normal);
+            return;
+        }
+        if self.mode == Mode::Search {
+            self.draw_search(buffer, palette, normal);
         } else {
-            let root = self.root.trim_end_matches(['/', '\\']);
-            let root = root
-                .rsplit(['/', '\\'])
-                .next()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&self.root);
-            format!(" {}{}", if self.pinned { "Pin · " } else { "" }, root)
-        };
-        line(
-            buffer,
-            1,
-            &label,
-            if self.pinned {
-                normal.fg(palette.yellow)
-            } else {
-                normal
-            },
-        );
+            self.draw_toolbar(buffer, palette, normal);
+        }
+        if self.path_menu {
+            for (y, label) in (2..).zip(PATH_ACTIONS) {
+                line(buffer, y, label, accent);
+            }
+            line(buffer, area.height - 1, " Esc Cancel", muted);
+            return;
+        }
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
         let count = self.page();
         self.top = self
             .top
             .min(self.selected)
             .max((self.selected + 1).saturating_sub(count));
-        for (y, i) in (2..area.height - 1).zip(self.top..self.rows.len()) {
+        let body = self.body(ClientSurfaceSize {
+            cols: area.width,
+            rows: area.height,
+        });
+        for (y, i) in body.zip(self.top..self.rows.len()) {
             let row = &self.rows[i];
             let (label, style) = match row {
                 Row::File(item) => {
@@ -597,7 +965,16 @@ impl RemoteBrowser {
                 Row::Change(path, status) => {
                     (format!(" {status} {path}"), normal.fg(palette.yellow))
                 }
-                Row::Match(path, n, content) => (format!(" {path}:{n}  {content}"), normal),
+                Row::Section(label) => (label.clone(), accent),
+                Row::Group {
+                    path,
+                    count,
+                    collapsed,
+                } => {
+                    let icon = if collapsed.is_empty() { "▾" } else { "▸" };
+                    (format!("{icon} {path} ({count})"), accent)
+                }
+                Row::Match(_, n, content) => (format!(" {n}  {content}"), normal),
             };
             let indent = (2 * row.depth()).min(usize::from(area.width / 2)) as u16;
             let style = if i == self.selected {
@@ -614,17 +991,27 @@ impl RemoteBrowser {
                 usize::from(area.width - indent),
                 style,
             );
+            if let Row::File(item) = row {
+                if let Some(xy) = self.git_marks.get(&item.path) {
+                    buffer.set_stringn(area.width - 2, y, clean(xy), 2, style.fg(palette.yellow));
+                }
+            }
         }
-        let footer = match (self.mode, self.pinned) {
-            (Mode::Search, true) => " unpin     refresh",
-            (Mode::Search, false) => " pin       refresh",
-            (_, true) => " u unpin   r refresh",
-            (_, false) => " p pin     r refresh",
-        };
-        if let Some(message) = &self.message {
-            line(buffer, area.height - 1, message, normal.fg(palette.yellow));
-        } else {
-            line(buffer, area.height - 1, footer, muted);
+        if self.mode == Mode::Search {
+            return;
+        }
+        let bottom = area.height - 1;
+        if let Some(prompt) = &self.pin_prompt {
+            let prefix = if area.width > 8 { "Pin: " } else { ">" };
+            let (text, cursor) = prompt.viewport(area.width - prefix.len() as u16);
+            line(buffer, bottom, &format!("{prefix}{text}"), accent);
+            let x = prefix.len() as u16 + cursor;
+            buffer[(x, bottom)]
+                .set_style(normal.bg(palette.accent).fg(palette.accent_foreground()));
+        } else if let Some(message) = &self.message {
+            line(buffer, bottom, message, normal.fg(palette.yellow));
+        } else if self.mode == Mode::Files && area.height >= 4 {
+            self.draw_transfer_bar(buffer, accent);
         }
     }
 }
@@ -699,6 +1086,37 @@ mod tests {
     }
 
     #[test]
+    fn remote_workspace_path_choices_preserve_names_and_cancel_on_context_change() {
+        let mut b = browser();
+        b.insert_page("".into(), 0, vec![file("中文 a'b", false)], true);
+        b.text("a");
+        assert!(!b.path_menu);
+        b.set_paths_available(true);
+        b.text("a");
+        b.text("2");
+        assert_eq!(
+            b.take_path_action(),
+            Some(PathSelection {
+                path: "中文 a'b".into(),
+                absolute: false,
+                insert: false,
+            })
+        );
+        b.message = None;
+        b.click(28, 11);
+        b.click(2, 4);
+        assert!(b.take_path_action().is_some_and(|s| s.absolute && s.insert));
+        b.move_by(1);
+        b.text("a");
+        assert!(!b.path_menu);
+        b.move_by(-1);
+        b.text("a");
+        b.text("4");
+        b.reset(false);
+        assert!(b.take_path_action().is_none());
+    }
+
+    #[test]
     fn remote_tree_pagination_preserves_siblings_and_collapses_descendants() {
         let mut b = browser();
         b.insert_page(
@@ -755,6 +1173,215 @@ mod tests {
     }
 
     #[test]
+    fn remote_search_hidden_probe_preserves_query_and_limits_options() {
+        let mut b = browser();
+        let size = b.size.take();
+        b.set_search_support(true, true);
+        assert_eq!(b.tools_query(), Query::SearchTools);
+        let tools = |search, literal| {
+            Ok(Data::SearchTools {
+                git: false,
+                search,
+                literal,
+            })
+        };
+        b.receive(Query::SearchTools, tools(false, true));
+        assert!(b.tools_known() && b.limited && b.next_query().is_none());
+        b.size = size;
+        b.mode = Mode::Search;
+        b.text("中文");
+        b.search_key(&Key::Char('r'), KeyModifiers::CONTROL.bits(), None);
+        b.resume_root(false, "/workspace".into(), false);
+        assert_eq!(b.next_query(), Some(Query::SearchTools));
+        b.receive(Query::SearchTools, tools(false, true));
+        assert_eq!(
+            b.next_query(),
+            Some(Query::SearchLiteral {
+                query: "中文".to_owned()
+            })
+        );
+        b.receive(Query::SearchTools, tools(true, false));
+        for key in ['t', 'w', 'r'] {
+            b.search_key(&Key::Char(key), KeyModifiers::CONTROL.bits(), None);
+        }
+        b.search_key(&Key::Left, 0, None);
+        b.text("A");
+        assert_eq!(
+            b.next_query(),
+            Some(Query::SearchOptions {
+                query: "中A文".into(),
+                case_sensitive: true,
+                whole_word: true,
+                regex: true,
+            })
+        );
+        b.search_key(&Key::Char('a'), KeyModifiers::CONTROL.bits(), None);
+        b.text("B");
+        assert_eq!(b.search.as_str(), "B");
+        b.receive(Query::SearchTools, tools(false, false));
+        assert!(!b.limited);
+        assert_eq!(b.tools, Some((false, false)));
+    }
+
+    #[test]
+    fn remote_search_group_click_and_preview_do_not_substitute_a_truncated_line() {
+        let mut b = browser();
+        b.mode = Mode::Search;
+        b.group_matches(
+            vec![
+                ("a".into(), 3, "one".into()),
+                ("b".into(), 2, "two".into()),
+                ("a".into(), 4, "another".into()),
+            ],
+            false,
+        );
+        b.click(1, 5);
+        assert_eq!(b.rows.len(), 3);
+        b.click(1, 5);
+        assert_eq!(b.rows.len(), 5);
+        b.click(1, 6);
+        let read = b.next_query().unwrap();
+        assert_eq!(read, Query::Read { path: "a".into() });
+        b.receive(
+            read,
+            Ok(Data::Text {
+                lines: vec!["a".into()],
+                truncated: true,
+            }),
+        );
+        assert!(b.preview.is_none());
+        assert!(b.message.as_ref().unwrap().contains("truncated"));
+        b.activate();
+        let read = b.next_query().unwrap();
+        b.receive(
+            read,
+            Ok(Data::Text {
+                lines: vec!["a".into(), "b".into(), "one".into()],
+                truncated: false,
+            }),
+        );
+        assert_eq!(b.preview, Some(("a:3".into(), "a\nb\none".into(), 3)));
+    }
+
+    #[test]
+    fn remote_workspace_local_images_and_custom_pins_require_local_mode() {
+        let mut b = browser();
+        b.insert_page("".into(), 0, vec![file("a.PNG", false)], false);
+        b.activate();
+        assert!(b.local_image.is_none());
+        assert!(matches!(b.next_query(), Some(Query::Read { .. })));
+        b.text("P");
+        assert!(b.pin_prompt.is_none());
+        b.set_local(true);
+        b.insert_page("".into(), 0, vec![file("a.PNG", false)], false);
+        b.activate();
+        assert_eq!(b.local_image.as_deref(), Some("a.PNG"));
+        b.text("P");
+        b.text("测试 dir");
+        b.pin_key(Key::Enter, 0, None);
+        assert_eq!(b.take_local_pin_path().as_deref(), Some("测试 dir"));
+        b.text("P");
+        b.pin_key(Key::Esc, 0, None);
+        assert!(b.pin_prompt.is_none() && b.take_local_pin_path().is_none());
+    }
+
+    #[test]
+    fn remote_workspace_git_projects_both_columns_and_skips_untracked_in_staged() {
+        let mut b = browser();
+        b.mode = Mode::Git;
+        b.receive(
+            Query::Git,
+            Ok(Data::Git {
+                changes: vec![("both".into(), "AM".into()), ("new".into(), "??".into())],
+            }),
+        );
+        assert!(matches!(&b.rows[0], Row::Section(s) if s == "Staged (1)"));
+        assert!(matches!(&b.rows[1], Row::Change(p, mark) if p == "both" && mark == "A"));
+        assert!(matches!(&b.rows[2], Row::Section(s) if s == "Changes (2)"));
+        assert!(matches!(&b.rows[3], Row::Change(p, mark) if p == "both" && mark == "M"));
+        assert!(matches!(&b.rows[4], Row::Change(p, mark) if p == "new" && mark == "?"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_workspace_transfer_confirmation_requires_current_root_and_absolute_path() {
+        let mut b = browser();
+        b.set_root("/work".into());
+        b.insert_page(
+            "".into(),
+            0,
+            vec![file("a.bin", false), file("doc", true)],
+            false,
+        );
+        b.text("d");
+        assert!(!b.transfers.editing());
+        b.set_transfer_support(true, true);
+        b.text("d");
+        b.text("relative");
+        b.transfer_key(Key::Enter, 0, None);
+        assert!(b.transfers.editing() && b.take_transfer_action().is_none());
+        b.transfer_key(Key::Esc, 0, None);
+        b.text("d");
+        b.text("/tmp/新 文件");
+        b.transfer_key(Key::Enter, 0, None);
+        assert_eq!(
+            b.take_transfer_action(),
+            Some(TransferAction::Download {
+                remote: "a.bin".into(),
+                local: "/tmp/新 文件".into(),
+            })
+        );
+        b.move_by(1);
+        b.text("u");
+        b.text("/tmp/source");
+        b.transfer_key(Key::Enter, 0, None);
+        assert_eq!(
+            b.take_transfer_action(),
+            Some(TransferAction::Upload {
+                directory: "doc".into(),
+                local: "/tmp/source".into(),
+            })
+        );
+        b.text("U");
+        b.text("/tmp/stale");
+        b.reset(false);
+        assert!(b.take_transfer_action().is_none() && !b.transfers.editing());
+        b.set_transfer_status(Some("25%".into()));
+        b.text("x");
+        assert_eq!(b.take_transfer_action(), Some(TransferAction::Cancel));
+    }
+
+    #[test]
+    fn remote_search_delayed_cwd_keeps_editor_and_retires_old_results() {
+        let mut b = browser();
+        b.mode = Mode::Search;
+        b.tools = Some((true, true));
+        b.text("Remo");
+        let old = b.next_query().unwrap();
+        b.receive(
+            old,
+            Ok(Data::Search {
+                matches: vec![("old".into(), 1, "RemoteDemo".into())],
+                truncated: false,
+            }),
+        );
+        assert!(!b.rows.is_empty());
+        let revision = b.revision();
+        b.resume_root(false, String::new(), true);
+        assert!(b.rows.is_empty() && b.tools_known());
+        assert_ne!(revision, b.revision());
+        b.text("teDemo");
+        b.resume_root(false, "/new".into(), true);
+        assert_eq!(b.next_query(), Some(Query::Tools));
+        assert_eq!(
+            b.next_query(),
+            Some(Query::Search {
+                query: "RemoteDemo".into()
+            })
+        );
+    }
+
+    #[test]
     fn remote_search_edits_coalesce_and_context_change_clears_results() {
         let mut b = browser();
         b.mode = Mode::Search;
@@ -778,7 +1405,9 @@ mod tests {
                 truncated: false,
             }),
         );
-        assert_eq!(b.rows.len(), 1);
+        assert_eq!(b.rows.len(), 2);
+        assert!(matches!(&b.rows[0], Row::Group { path, count: 1, .. } if path == "doc"));
+        assert!(matches!(&b.rows[1], Row::Match(path, 3, text) if path == "doc" && text == "peak"));
         b.reset(false);
         assert_ne!(b.revision(), sent);
         assert!(b.rows.is_empty() && b.search.is_empty());

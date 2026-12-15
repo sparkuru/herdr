@@ -183,22 +183,36 @@ impl EndpointServerWelcome {
             input_codec: INPUT_CODEC_V1.into(),
             blob_codec: BLOB_CODEC_V1.into(),
             methods,
-            capabilities: vec![
-                super::surface_reuse::CAPABILITY.into(),
-                super::surface_delta::CAPABILITY.into(),
-                super::surface_scroll::CAPABILITY.into(),
-                SURFACE_INTEREST_CAPABILITY.into(),
-                PRESENTATION_EFFECTS_FENCE_CAPABILITY.into(),
-                HEALTH_CHECK_CAPABILITY.into(),
-                AGENT_VIEW_PROJECTION_CAPABILITY.into(),
-                AGENT_COMPLETIONS_CAPABILITY.into(),
-                AGENT_QUESTIONS_CAPABILITY.into(),
-                super::terminal_host::CAPABILITY.into(),
-                super::files::CAPABILITIES[0].into(),
-                super::files::CAPABILITIES[1].into(),
-                super::files::CAPABILITIES[2].into(),
-                super::files::CAPABILITIES[3].into(),
-            ],
+            capabilities: {
+                let mut capabilities = vec![
+                    super::surface_reuse::CAPABILITY.into(),
+                    super::surface_delta::CAPABILITY.into(),
+                    super::surface_scroll::CAPABILITY.into(),
+                    SURFACE_INTEREST_CAPABILITY.into(),
+                    PRESENTATION_EFFECTS_FENCE_CAPABILITY.into(),
+                    HEALTH_CHECK_CAPABILITY.into(),
+                    AGENT_VIEW_PROJECTION_CAPABILITY.into(),
+                    AGENT_COMPLETIONS_CAPABILITY.into(),
+                    AGENT_QUESTIONS_CAPABILITY.into(),
+                    super::terminal_host::CAPABILITY.into(),
+                    super::files::CAPABILITIES[0].into(),
+                    super::files::CAPABILITIES[1].into(),
+                    super::files::CAPABILITIES[2].into(),
+                    super::files::CAPABILITIES[3].into(),
+                    super::files::PATH_CAPABILITY.into(),
+                    super::files::COMMAND.into(),
+                    super::files::DOWNLOAD.into(),
+                    super::files::LOCAL_CAPABILITY.into(),
+                    super::files::SEARCH_OPTIONS.into(),
+                    super::files::SEARCH_LITERAL.into(),
+                    super::image_receipt::CAPABILITY.into(),
+                ];
+                if crate::platform::workspace_files::CAN_RECEIVE {
+                    capabilities.push(super::files::UPLOAD.into());
+                    capabilities.push(super::files::STAGE.into());
+                }
+                capabilities
+            },
             error: None,
         }
     }
@@ -398,9 +412,8 @@ mod tests {
     #[test]
     fn compatible_server_advertises_endpoint_lifecycle_capabilities() {
         let welcome = EndpointServerWelcome::compatible(Vec::new());
-        assert_eq!(
-            welcome.capabilities,
-            vec![
+        assert_eq!(welcome.capabilities, {
+            let mut expected = vec![
                 super::super::surface_reuse::CAPABILITY.to_string(),
                 super::super::surface_delta::CAPABILITY.to_string(),
                 super::super::surface_scroll::CAPABILITY.to_string(),
@@ -415,8 +428,20 @@ mod tests {
                 super::super::files::CAPABILITIES[1].to_string(),
                 super::super::files::CAPABILITIES[2].to_string(),
                 super::super::files::CAPABILITIES[3].to_string(),
-            ]
-        );
+                super::super::files::PATH_CAPABILITY.to_string(),
+                super::super::files::COMMAND.to_string(),
+                super::super::files::DOWNLOAD.to_string(),
+                super::super::files::LOCAL_CAPABILITY.to_string(),
+                super::super::files::SEARCH_OPTIONS.to_string(),
+                super::super::files::SEARCH_LITERAL.to_string(),
+                super::super::image_receipt::CAPABILITY.to_string(),
+            ];
+            if crate::platform::workspace_files::CAN_RECEIVE {
+                expected.push(super::super::files::UPLOAD.to_string());
+                expected.push(super::super::files::STAGE.to_string());
+            }
+            expected
+        });
     }
 
     #[test]

@@ -565,12 +565,13 @@ impl ClientShellState {
             }
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
+        let preview_graphics = self.preview_graphics();
         if let Some(preview) = &mut self.file_preview {
             preview.compose(
                 &mut frame,
                 layout.pane_surface,
                 &self.config.palette,
-                self.preview_graphics && self.graphics_cell_size.is_known(),
+                preview_graphics,
             );
             occlusion.start_preview(layout.pane_surface);
         }

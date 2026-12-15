@@ -3,7 +3,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct TextEditor {
+pub(in crate::client) struct TextEditor {
     text: String,
     cursor: usize,
     replace_on_type: bool,
@@ -237,9 +237,33 @@ impl TextEditor {
         Some(content_changed || self.text.len() != previous_len)
     }
 
+    pub(in crate::client) fn selected_all(&self) -> bool {
+        self.replace_on_type
+    }
+
+    pub(in crate::client) fn place_cursor(&mut self, width: u16, column: u16) {
+        let (range, _) = self.viewport_range(width);
+        let mut cells = 0;
+        let mut cursor = range.start;
+        for grapheme in self.text[range].graphemes(true) {
+            if cells >= usize::from(column) {
+                break;
+            }
+            cells += grapheme.width();
+            cursor += grapheme.len();
+        }
+        self.cursor = cursor;
+        self.replace_on_type = false;
+    }
+
     pub fn viewport(&self, width: u16) -> (&str, u16) {
+        let (range, cursor) = self.viewport_range(width);
+        (&self.text[range], cursor)
+    }
+
+    fn viewport_range(&self, width: u16) -> (std::ops::Range<usize>, u16) {
         if width == 0 {
-            return ("", 0);
+            return (0..0, 0);
         }
         let mut start = self.cursor;
         let mut cells = 0;
@@ -260,7 +284,7 @@ impl TextEditor {
             }
             end = self.cursor + index + grapheme.len();
         }
-        (&self.text[start..end], cells as u16)
+        (start..end, cells as u16)
     }
 }
 

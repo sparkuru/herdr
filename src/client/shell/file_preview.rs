@@ -11,7 +11,7 @@ pub(super) struct FilePreview {
     owner: Option<Context>,
     title: String,
     body: Body,
-    cached: Option<(Palette, bool, FrameData)>,
+    cached: Option<(Palette, Result<(), &'static str>, FrameData)>,
 }
 
 enum Body {
@@ -123,7 +123,7 @@ impl FilePreview {
         frame: &mut FrameData,
         area: Rect,
         palette: &Palette,
-        graphics: bool,
+        graphics: Result<(), &'static str>,
     ) {
         if self
             .cached
@@ -151,7 +151,12 @@ impl FilePreview {
         }
     }
 
-    fn render(&self, bounds: Rect, palette: &Palette, graphics: bool) -> FrameData {
+    fn render(
+        &self,
+        bounds: Rect,
+        palette: &Palette,
+        graphics: Result<(), &'static str>,
+    ) -> FrameData {
         let mut buffer = Buffer::empty(bounds);
         let style = Style::default().fg(palette.text).bg(palette.panel_bg);
         let block = Block::default()
@@ -163,8 +168,13 @@ impl FilePreview {
         let inner = block.inner(bounds);
         block.render(bounds, &mut buffer);
         if !inner.is_empty() {
-            match &self.body {
-                Body::Text(reader) => {
+            let draw_message = |buffer: &mut Buffer, area: Rect, message: &str| {
+                ratatui::widgets::Paragraph::new(message)
+                    .wrap(ratatui::widgets::Wrap { trim: false })
+                    .render(area, buffer);
+            };
+            match (&self.body, graphics) {
+                (Body::Text(reader), _) => {
                     for (y, &start) in (inner.y..inner.bottom()).zip(&reader.starts[reader.top..]) {
                         buffer.set_stringn(
                             inner.x,
@@ -175,16 +185,9 @@ impl FilePreview {
                         );
                     }
                 }
-                Body::Image(_) if graphics => {}
-                body => {
-                    let message = match body {
-                        Body::Message(message) => message.as_str(),
-                        _ => "Image preview requires Kitty graphics support.",
-                    };
-                    ratatui::widgets::Paragraph::new(message)
-                        .wrap(ratatui::widgets::Wrap { trim: false })
-                        .render(inner, &mut buffer);
-                }
+                (Body::Image(_), Ok(())) => {}
+                (Body::Message(message), _) => draw_message(&mut buffer, inner, message),
+                (Body::Image(_), Err(reason)) => draw_message(&mut buffer, inner, reason),
             }
         }
         FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[])
@@ -192,8 +195,15 @@ impl FilePreview {
 }
 
 impl ClientShellState {
-    pub(crate) fn set_preview_graphics(&mut self, enabled: bool) {
-        self.preview_graphics = enabled;
+    pub(crate) fn set_preview_profile(&mut self, profile: Result<(), &'static str>) {
+        self.preview_profile = profile;
+    }
+
+    pub(super) fn preview_graphics(&self) -> Result<(), &'static str> {
+        self.preview_profile?;
+        (self.preview_pixels_measured && self.graphics_cell_size.is_known())
+            .then_some(())
+            .ok_or("Image preview requires a measured terminal cell size in pixels.")
     }
 
     pub(crate) fn set_file_preview(&mut self, path: Option<std::path::PathBuf>) {
@@ -223,18 +233,43 @@ impl ClientShellState {
             .request(path.filter(|_| self.file_preview.is_some()));
     }
 
+    /// Only the native local browser may use this root-relative loader.
+    pub(crate) fn show_workspace_image(&mut self, root: &str, relative: String) {
+        if !self.dock_is_focused() || self.active_endpoint_id != ClientEndpointId::Local {
+            return;
+        }
+        self.file_preview = Some(FilePreview {
+            owner: None,
+            title: relative.clone(),
+            body: Body::Message("Loading…".into()),
+            cached: None,
+        });
+        self.preview_worker
+            .request_workspace(root.into(), relative.into());
+    }
+
     /// Remote contents are already in memory. Never send an endpoint path
     /// through the local preview worker, even on the default connection.
-    pub(crate) fn show_remote_text(&mut self, title: String, text: String) {
+    pub(crate) fn show_remote_text(&mut self, title: String, text: String, line: usize) {
         if !self.dock_is_focused() {
             return;
         }
         self.preview_worker.request(None);
+        // Anchor at a logical line before wrapping. The reader builds the
+        // preceding rows lazily only when scrolling back above this anchor.
+        let start = if line < 2 {
+            0
+        } else {
+            text.match_indices('\n')
+                .nth(line - 2)
+                .map_or(0, |(i, _)| i + 1)
+        };
         self.file_preview = Some(FilePreview {
             owner: None,
             title,
             body: Body::Text(Reader {
                 text,
+                starts: vec![start],
                 ..Default::default()
             }),
             cached: None,

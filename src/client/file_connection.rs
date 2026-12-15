@@ -1,4 +1,16 @@
-//! Single-flight file requests for a directly attached SSH client.
+//! Single-flight browsing and an independent stop-and-wait file transfer.
+mod transfer;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(super) async fn transfer_ready() {
+    transfer::READY.notified().await;
+}
 use super::{
     endpoint::{EndpointRegistry, EndpointSendOutcome},
     remote_browser::RemoteBrowser,
@@ -17,7 +29,11 @@ pub(super) struct FileConnection {
     focus: Option<String>,
     snapshot_cwd: Option<String>,
     hidden_token: Option<u64>,
-    serial: u64,
+    // A hidden dock may request Context and Tools once, never directory data.
+    probe_started: bool,
+    probe_token: Option<u64>,
+    clipboard: Option<(u64, u64, String)>,
+    transfer: Option<transfer::Active>,
     token: Option<u64>,
     pinned: bool,
     pending: Option<(Request, u64, Instant)>,
@@ -28,7 +44,9 @@ pub(super) struct FileConnection {
 impl FileConnection {
     // Called only for a newly projected snapshot, before the next compose.
     pub(super) fn snapshot_changed(&mut self, shell: &mut ClientShellState) {
-        if !self.browser.visible() || self.pinned {
+        // The snapshot's focused pane is not necessarily the local tab's
+        // first pane. Only the server's LocalContext can invalidate that root.
+        if self.pinned || self.browser.local {
             self.snapshot_cwd = None;
             return;
         }
@@ -38,14 +56,34 @@ impl FileConnection {
         });
         if self.snapshot_cwd.as_deref() != cwd {
             self.snapshot_cwd = cwd.map(str::to_owned);
-            self.token = None;
-            self.poll = None;
-            self.browser.reset(false);
+            if !self.browser.visible() {
+                if !self.browser.tools_known() {
+                    self.probe_started = false;
+                    self.probe_token = None;
+                    self.pending = None;
+                }
+                return;
+            }
+            self.folder_changed();
             shell.invalidate_dock_context();
         }
     }
 
+    fn folder_changed(&mut self) {
+        self.token = None;
+        self.poll = None;
+        // A cwd snapshot may arrive after the first Search keystrokes.
+        // Retire the old revision immediately, but keep the editor until
+        // Context resolves the new root. A focus or identity change in
+        // reconcile still resets the entire browser.
+        self.browser.resume_root(false, String::new(), true);
+    }
+
     pub(super) fn due(&self, now: Instant) -> bool {
+        self.transfer.as_ref().is_some_and(|t| now >= t.deadline) || self.browser_due(now)
+    }
+
+    fn browser_due(&self, now: Instant) -> bool {
         if let Some((_, _, deadline)) = &self.pending {
             return now >= *deadline;
         }
@@ -59,10 +97,21 @@ impl FileConnection {
         let Some((_, boot)) = &self.identity else {
             return;
         };
-        self.serial = self.serial.wrapping_add(1);
+        let action = match action {
+            Action::Context if self.browser.local => Action::LocalContext,
+            Action::Pin { token, pinned } if self.browser.local => Action::LocalPin {
+                token,
+                pinned,
+                path: None,
+            },
+            Action::Fetch { token, query } if self.browser.local => {
+                Action::LocalFetch { token, query }
+            }
+            other => other,
+        };
         let request = Request {
             boot: boot.clone(),
-            id: self.serial,
+            id: next_id(),
             action,
         };
         let Ok(data) = serde_json::to_string(&request) else {
@@ -95,6 +144,12 @@ impl FileConnection {
     }
 
     pub(super) fn receive(&mut self, generation: u64, reply: Reply) {
+        if let Some(active) = self.transfer.as_mut() {
+            if active.expects(generation, reply.id) {
+                active.receive(reply);
+                return;
+            }
+        }
         let Some((request, revision, _)) = &self.pending else {
             return;
         };
@@ -108,37 +163,94 @@ impl FileConnection {
             return;
         };
         match (request.action, reply.result) {
-            (Action::Fetch { query, .. }, Ok(Payload::Data(data))) => {
-                self.browser.receive(query, Ok(data))
+            (Action::CopyStaged { token, .. }, Ok(Payload::CopyPath(path)))
+                if self.token == Some(token)
+                    && !path.is_empty()
+                    && path.len() <= 8192
+                    && !path.chars().any(char::is_control) =>
+            {
+                self.clipboard = Some((token, self.browser.revision(), path));
             }
-            (Action::Fetch { query, .. }, Err(message)) => {
+            (Action::InsertStaged { token, .. }, Ok(Payload::PathQueued))
+                if self.token == Some(token) =>
+            {
+                self.browser.path_notice("Staged paths queued");
+            }
+            (Action::CopyStaged { .. } | Action::InsertStaged { .. }, Err(error)) => {
+                self.browser.path_notice(&error);
+            }
+            (Action::Command { token, .. }, Ok(Payload::PathQueued))
+                if self.token == Some(token) =>
+            {
+                self.browser.path_notice("Command queued")
+            }
+            (Action::Command { .. }, Err(message)) => self.browser.path_notice(&message),
+            (Action::Path { token, selection }, Ok(Payload::CopyPath(path)))
+                if !selection.insert
+                    && self.token == Some(token)
+                    && !path.is_empty()
+                    && path.len() <= 8192
+                    && !path.chars().any(char::is_control)
+                    && ((!selection.absolute && path == selection.path)
+                        || (selection.absolute
+                            && path
+                                .strip_suffix(&selection.path)
+                                .is_some_and(|base| base.ends_with(['/', '\\'])))) =>
+            {
+                self.clipboard = Some((token, self.browser.revision(), path));
+            }
+            (Action::Path { token, selection }, Ok(Payload::PathQueued))
+                if selection.insert && self.token == Some(token) =>
+            {
+                self.browser.path_notice("Path queued");
+            }
+            (Action::Path { .. }, Err(message)) => {
                 if message == "Folder changed" {
-                    self.token = None;
-                    self.poll = None;
-                    self.browser.reset(false);
+                    self.folder_changed();
+                }
+                self.browser.path_notice(&message);
+            }
+            (
+                Action::Fetch { query, .. } | Action::LocalFetch { query, .. },
+                Ok(Payload::Data(data)),
+            ) => self.browser.receive(query, Ok(data)),
+            (Action::Fetch { query, .. } | Action::LocalFetch { query, .. }, Err(message)) => {
+                if message == "Folder changed" {
+                    self.folder_changed();
+                    return;
                 }
                 self.browser.receive(query, Err(message));
             }
             (
-                Action::Context | Action::Pin { .. },
+                Action::Context
+                | Action::LocalContext
+                | Action::Pin { .. }
+                | Action::LocalPin { .. },
                 Ok(Payload::Context {
                     token,
                     root,
                     pinned,
                 }),
             ) => {
-                if self.hidden_token.take() == Some(token) && self.browser.pinned() == pinned {
-                    self.browser.refresh();
+                if !self.browser.visible() {
+                    self.probe_token = Some(token);
+                    self.hidden_token = Some(token);
+                    return;
+                }
+                if let Some(hidden) = self.hidden_token.take() {
+                    // A hidden tools probe can describe the directory before
+                    // the user's first cd. Preserve the new search, never its
+                    // previous folder's queued transfers or selection.
+                    self.browser.resume_root(pinned, root, hidden != token);
                 } else if self.token != Some(token)
                     || self.pinned != pinned
                     || self.browser.pinned() != pinned
                 {
-                    self.browser.reset(pinned);
-                    self.browser.set_root(root);
+                    self.browser.resume_root(pinned, root, true);
                 }
                 self.token = Some(token);
                 self.pinned = pinned;
-                if pinned {
+                if pinned && !self.browser.local {
                     self.poll = None;
                 }
             }
@@ -159,11 +271,42 @@ impl FileConnection {
     ) -> ClientShellInput {
         let endpoint = endpoints.active_id();
         let mut flags = [false; 4];
+        let mut paths = false;
+        let mut commands = false;
+        let mut options = false;
+        let mut literal = false;
+        let mut download = false;
+        let mut upload = false;
+        let mut stage = false;
         let identity = endpoints.connection(endpoint).and_then(|connection| {
             if blocked || !endpoint.is_local() || !endpoints.active_surface_available() {
                 return None;
             }
             let (boot, _) = shell.endpoint_snapshot_identity(endpoint, connection.generation)?;
+            options = connection
+                .negotiation
+                .supports_capability(files::SEARCH_OPTIONS);
+            literal = connection
+                .negotiation
+                .supports_capability(files::SEARCH_LITERAL);
+            if self.browser.local
+                && !connection
+                    .negotiation
+                    .supports_capability(files::LOCAL_CAPABILITY)
+            {
+                return None;
+            }
+            if !self.browser.local {
+                download = crate::platform::workspace_files::CAN_RECEIVE
+                    && connection.negotiation.supports_capability(files::DOWNLOAD);
+                upload = connection.negotiation.supports_capability(files::UPLOAD);
+                stage = connection.negotiation.supports_capability(files::STAGE);
+            }
+            commands =
+                !self.browser.local && connection.negotiation.supports_capability(files::COMMAND);
+            paths = connection
+                .negotiation
+                .supports_capability(files::PATH_CAPABILITY);
             flags =
                 files::CAPABILITIES.map(|name| connection.negotiation.supports_capability(name));
             Some((connection.generation, boot.to_owned()))
@@ -178,6 +321,9 @@ impl FileConnection {
             self.pending = None;
             self.search = None;
             self.hidden_token = None;
+            self.clipboard = None;
+            self.probe_started = false;
+            self.probe_token = None;
             self.identity = identity;
             self.focus = focus;
             self.browser.reset(false);
@@ -191,11 +337,43 @@ impl FileConnection {
             .as_ref()
             .is_some_and(|(_, _, deadline)| now >= *deadline)
         {
+            let insertion = self.pending.as_ref().is_some_and(|(request, _, _)| {
+                matches!(&request.action, Action::InsertStaged { .. })
+                    || matches!(&request.action, Action::Command { .. })
+                    || matches!(&request.action, Action::Path { selection, .. } if selection.insert)
+            });
             self.cancel(endpoints);
-            self.browser.error("File request timed out".into());
+            if insertion {
+                self.browser.path_notice("Insert result unknown");
+            } else {
+                self.browser.error("File request timed out".into());
+            }
         }
         let mut result = ClientShellInput::default();
         let files = flags[0];
+        self.browser.set_paths_available(paths);
+        self.browser
+            .command_support(commands, self.focus.as_deref());
+        self.browser.set_transfer_support(download, upload);
+        self.browser.set_stage_support(stage);
+        self.drive_transfer(endpoints, shell, download, upload, now);
+        self.browser.set_search_support(options, literal);
+        flags[3] |= options;
+        if let Some((token, revision, path)) = self.clipboard.take() {
+            if (paths || stage)
+                && files
+                && self.token == Some(token)
+                && self.browser.revision() == revision
+                && shell.dock_is_focused()
+            {
+                self.browser
+                    .path_notice(if crate::selection::write_osc52_bytes(path.as_bytes()) {
+                        "Clipboard write sent"
+                    } else {
+                        "Clipboard unavailable"
+                    });
+            }
+        }
         self.browser.reconcile(shell, size, flags, &mut result);
         if self
             .search
@@ -206,8 +384,44 @@ impl FileConnection {
         }
         if !files || !self.browser.visible() {
             self.search = None;
-            self.cancel(endpoints);
             self.poll = None;
+            if files && (flags[3] || literal) && !self.browser.tools_known() {
+                if self.pending.as_ref().is_some_and(|(request, revision, _)| {
+                    *revision == self.browser.revision()
+                        && matches!(
+                            request.action,
+                            Action::Context
+                                | Action::LocalContext
+                                | Action::Fetch {
+                                    query: Query::Tools | Query::SearchTools,
+                                    ..
+                                }
+                                | Action::LocalFetch {
+                                    query: Query::Tools | Query::SearchTools,
+                                    ..
+                                }
+                        )
+                }) {
+                    return result;
+                }
+                self.cancel(endpoints);
+                if let Some(token) = self.probe_token.take() {
+                    self.send(
+                        endpoints,
+                        Action::Fetch {
+                            token,
+                            query: self.browser.tools_query(),
+                        },
+                    );
+                    return result;
+                }
+                if !self.probe_started {
+                    self.probe_started = true;
+                    self.send(endpoints, Action::Context);
+                    return result;
+                }
+            }
+            self.cancel(endpoints);
             if self.token.is_some() {
                 self.hidden_token = self.token.take();
             }
@@ -220,17 +434,71 @@ impl FileConnection {
         {
             self.cancel(endpoints);
         }
+        self.probe_token = None;
+        if let Some((text, execute)) = self.browser.take_command() {
+            if let Some(token) = self
+                .token
+                .filter(|_| commands && shell.dock_is_focused() && self.pending.is_none())
+            {
+                self.send(
+                    endpoints,
+                    Action::Command {
+                        token,
+                        text,
+                        execute,
+                    },
+                );
+            } else {
+                self.browser.path_notice("Target changed or busy");
+            }
+            return result;
+        }
+        if let Some(selection) = self.browser.take_path_action() {
+            if paths && shell.dock_is_focused() {
+                if let Some(token) = self.token.filter(|_| self.pending.is_none()) {
+                    self.send(endpoints, Action::Path { token, selection });
+                    return result;
+                }
+                self.browser.path_notice("Files busy · try again");
+                self.browser.reconcile(shell, size, flags, &mut result);
+            }
+        }
         if self.pending.is_some() {
             return result;
         }
+        if let Some((insert, operations)) = self.browser.take_staged_action() {
+            if let Some(token) = self.token.filter(|_| stage && !operations.is_empty()) {
+                let action = if insert {
+                    Action::InsertStaged { token, operations }
+                } else {
+                    Action::CopyStaged {
+                        token,
+                        operation: operations[0],
+                    }
+                };
+                self.send(endpoints, action);
+                return result;
+            }
+            self.browser.path_notice("Staging unavailable");
+        }
         let action = if let Some(token) = self.token {
-            if self.browser.pinned() != self.pinned {
+            if let Some(path) = self
+                .browser
+                .take_local_pin_path()
+                .filter(|_| self.browser.local)
+            {
+                Action::LocalPin {
+                    token,
+                    pinned: true,
+                    path: Some(path),
+                }
+            } else if self.browser.pinned() != self.pinned {
                 Action::Pin {
                     token,
                     pinned: self.browser.pinned(),
                 }
             } else if self.search.is_some() {
-                if !self.due(now) {
+                if !self.browser_due(now) {
                     return result;
                 }
                 let Some((_, _, query)) = self.search.take() else {
@@ -238,7 +506,12 @@ impl FileConnection {
                 };
                 Action::Fetch { token, query }
             } else if let Some(query) = self.browser.next_query() {
-                if matches!(query, Query::Search { .. }) {
+                if matches!(
+                    query,
+                    Query::Search { .. }
+                        | Query::SearchOptions { .. }
+                        | Query::SearchLiteral { .. }
+                ) {
                     self.search = Some((
                         self.browser.revision(),
                         now + Duration::from_millis(150),
@@ -247,17 +520,17 @@ impl FileConnection {
                     return result;
                 }
                 Action::Fetch { token, query }
-            } else if !self.pinned && self.due(now) {
+            } else if (!self.pinned || self.browser.local) && self.browser_due(now) {
                 Action::Context
             } else {
                 return result;
             }
-        } else if self.poll.is_none() || self.due(now) {
+        } else if self.poll.is_none() || self.browser_due(now) {
             Action::Context
         } else {
             return result;
         };
-        self.poll = (!self.pinned).then_some(now + Duration::from_secs(1));
+        self.poll = (!self.pinned || self.browser.local).then_some(now + Duration::from_secs(1));
         self.send(endpoints, action);
         result
     }

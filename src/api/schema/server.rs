@@ -66,4 +66,7 @@ pub struct WorkspaceFileCapabilities {
     pub preview: bool,
     pub git: bool,
     pub search: bool,
+    /// Built-in case-insensitive literal search support, independent of ripgrep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub literal_search: Option<bool>,
 }

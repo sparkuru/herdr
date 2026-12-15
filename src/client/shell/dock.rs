@@ -8,12 +8,6 @@ impl ClientShellState {
         }
     }
 
-    pub(crate) fn remote_search_label(query: &str, width: u16) -> String {
-        let editor = TextEditor::new(query, false);
-        let (visible, _) = editor.viewport(width.saturating_sub(3));
-        format!(" / {visible}▏")
-    }
-
     pub(crate) fn remote_dock_palette(&self) -> &Palette {
         &self.config.palette
     }
@@ -330,7 +324,7 @@ impl ClientShellState {
         self.persist_chrome_preferences(outcome);
     }
 
-    pub(super) fn set_dock_focused(&mut self, focused: bool, outcome: &mut ClientShellInput) {
+    pub(crate) fn set_dock_focused(&mut self, focused: bool, outcome: &mut ClientShellInput) {
         let focused =
             focused && self.dock_available && self.dock_visible && self.dock_instance_id.is_some();
         if self.dock_focused == focused {

@@ -59,7 +59,10 @@ impl ClientShellState {
         bytes
     }
 
-    pub(crate) fn set_graphics_cell_size(&mut self, width_px: u32, height_px: u32) {
+    pub(crate) fn set_graphics_cell_size(&mut self, width_px: u32, height_px: u32, measured: bool) {
+        // The compositor clamps dimensions for ordinary panes. Never treat
+        // these clamps or the fallback 8x16 estimate as preview measurements.
+        self.preview_pixels_measured = measured && width_px > 0 && height_px > 0;
         self.graphics_cell_size = crate::kitty_graphics::HostCellSize {
             width_px: width_px.max(1),
             height_px: height_px.max(1),
@@ -93,7 +96,7 @@ impl ClientShellState {
         if let Some(image) = self
             .file_preview
             .as_ref()
-            .filter(|_| self.preview_graphics && self.endpoint_error.is_none())
+            .filter(|_| self.preview_graphics().is_ok() && self.endpoint_error.is_none())
             .and_then(file_preview::FilePreview::image)
         {
             output.extend(image.encode(

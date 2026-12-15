@@ -79,25 +79,53 @@ fn direct_graphics_capability(
     local_transport && exact_cell_size && cell_size.0 > 0 && cell_size.1 > 0 && profile_allowed
 }
 
-#[cfg(unix)]
 pub(super) fn direct_graphics_profile_allowed() -> bool {
+    terminal_graphics_profile(false).is_ok()
+}
+
+pub(super) fn preview_profile(configured: bool) -> Result<(), &'static str> {
+    if !configured {
+        return Err("Image preview disabled by terminal.kitty_graphics.");
+    }
+    terminal_graphics_profile(true)
+}
+
+#[cfg(unix)]
+fn terminal_graphics_profile(inline_preview: bool) -> Result<(), &'static str> {
+    if is_remote_client_process() || is_ssh_session() {
+        return Err("Image preview requires a local terminal outside SSH.");
+    }
+    if std::env::var_os("TMUX").is_some() || std::env::var_os("STY").is_some() {
+        return Err("Image preview requires a direct terminal outside tmux or screen.");
+    }
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err("Image preview requires terminal input and output.");
+    }
     let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
     let term = std::env::var("TERM").unwrap_or_default();
+    // Konsole 25.04.2 was verified with inline RGB, placements and deletion.
+    // Do not extend this evidence to shared-file transport or other versions.
+    if inline_preview
+        && term == "xterm-256color"
+        && term_program.is_empty()
+        && std::env::var("KONSOLE_VERSION").as_deref() == Ok("250402")
+    {
+        return Ok(());
+    }
     direct_graphics_profile_values(
         &term_program,
         &term,
         std::env::var_os("KITTY_WINDOW_ID").is_some(),
-        is_remote_client_process()
-            || is_ssh_session()
-            || std::env::var_os("TMUX").is_some()
-            || std::env::var_os("STY").is_some(),
-        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        false,
+        true,
     )
+    .then_some(())
+    .ok_or("Image preview requires Kitty graphics. This terminal profile is unverified.")
 }
 
 #[cfg(not(unix))]
-pub(super) fn direct_graphics_profile_allowed() -> bool {
-    false
+fn terminal_graphics_profile(_: bool) -> Result<(), &'static str> {
+    Err("Image preview requires Kitty graphics on a supported Unix terminal.")
 }
 
 fn read_handshake_response(

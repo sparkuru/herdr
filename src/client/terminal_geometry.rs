@@ -52,7 +52,7 @@ pub(super) fn pack_cell_size(width_px: u32, height_px: u32) -> u64 {
     (u64::from(width_px) << 32) | u64::from(height_px)
 }
 
-fn unpack_cell_size(packed: u64) -> Option<(u32, u32)> {
+pub(super) fn unpack_cell_size(packed: u64) -> Option<(u32, u32)> {
     let width_px = (packed >> 32) as u32;
     let height_px = (packed & u64::from(u32::MAX)) as u32;
     (width_px > 0 && height_px > 0).then_some((width_px, height_px))

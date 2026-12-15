@@ -7,6 +7,10 @@ pub(crate) const CAPABILITIES: [&str; 4] = [
     "files.git.v1",
     "files.search.v1",
 ];
+pub(crate) const LOCAL_CAPABILITY: &str = "files.local.v1";
+pub(crate) const SEARCH_OPTIONS: &str = "files.search.options.v1";
+pub(crate) const SEARCH_LITERAL: &str = "files.search.literal.v1";
+pub(crate) const PATH_CAPABILITY: &str = "files.path.v1";
 pub(crate) const REQUEST: &str = "endpoint.files.request.v1";
 pub(crate) const RESPONSE: &str = "endpoint.files.response.v1";
 pub(crate) const LIMIT: usize = 512 * 1024;
@@ -14,10 +18,27 @@ pub(crate) const LIMIT: usize = 512 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Query {
     Tools,
-    List { path: String, offset: usize },
-    Read { path: String },
+    SearchTools,
+    SearchOptions {
+        query: String,
+        case_sensitive: bool,
+        whole_word: bool,
+        regex: bool,
+    },
+    SearchLiteral {
+        query: String,
+    },
+    List {
+        path: String,
+        offset: usize,
+    },
+    Read {
+        path: String,
+    },
     Git,
-    Search { query: String },
+    Search {
+        query: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +49,11 @@ pub(crate) struct Item {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Data {
+    SearchTools {
+        git: bool,
+        search: bool,
+        literal: bool,
+    },
     Tools {
         git: bool,
         search: bool,
@@ -57,10 +83,55 @@ pub(crate) struct Request {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Action {
+    Command {
+        token: u64,
+        text: String,
+        execute: bool,
+    },
+    InsertStaged {
+        token: u64,
+        operations: Vec<u64>,
+    },
+    CopyStaged {
+        token: u64,
+        operation: u64,
+    },
+    Transfer {
+        token: u64,
+        operation: u64,
+        step: Transfer,
+    },
     Cancel,
     Context,
-    Pin { token: u64, pinned: bool },
-    Fetch { token: u64, query: Query },
+    LocalContext,
+    LocalPin {
+        token: u64,
+        pinned: bool,
+        path: Option<String>,
+    },
+    LocalFetch {
+        token: u64,
+        query: Query,
+    },
+    Pin {
+        token: u64,
+        pinned: bool,
+    },
+    Fetch {
+        token: u64,
+        query: Query,
+    },
+    Path {
+        token: u64,
+        selection: PathSelection,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PathSelection {
+    pub path: String,
+    pub absolute: bool,
+    pub insert: bool,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Reply {
@@ -69,10 +140,41 @@ pub(crate) struct Reply {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Payload {
+    Transfer(Receipt),
     Context {
         token: u64,
         root: String,
         pinned: bool,
     },
     Data(Data),
+    CopyPath(String),
+    PathQueued,
+}
+
+pub(crate) const COMMAND: &str = "files.command.v1";
+pub(crate) const STAGE: &str = "files.stage.v1";
+pub(crate) const DOWNLOAD: &str = "files.download.v1";
+pub(crate) const UPLOAD: &str = "files.upload.v1";
+// Encoded uploads must fit the existing 16 KiB Files control envelope.
+pub(crate) const CHUNK: usize = 8192;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum Transfer {
+    Stage { name: String, size: u64 },
+    Download { path: String },
+    Upload { path: String, size: u64 },
+    Read { offset: u64 },
+    Write { offset: u64, bytes: String },
+    Finish { offset: u64 },
+    Cancel,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum Receipt {
+    Staged { path: String },
+    Ready { size: u64 },
+    Chunk { offset: u64, bytes: String },
+    Written { offset: u64 },
+    Finished,
+    Cancelled,
 }

@@ -68,6 +68,7 @@ pub(super) fn render_notice(
         crate::config::ToastHerdrPosition::TopRight,
         top_offset,
         match notice.key.kind {
+            ClientEndpointNoticeKind::Image => palette.accent,
             ClientEndpointNoticeKind::Unsupported | ClientEndpointNoticeKind::Rejected => {
                 palette.red
             }
@@ -77,4 +78,23 @@ pub(super) fn render_notice(
         },
         palette,
     )
+}
+
+impl ClientShellState {
+    pub(crate) fn image_notice(&mut self, title: &str, body: &str) {
+        self.visible_endpoint_notice = Some(ClientVisibleEndpointNotice {
+            key: ClientEndpointNoticeKey {
+                boot_id: self
+                    .snapshot
+                    .as_ref()
+                    .map(|s| s.boot_id.clone())
+                    .unwrap_or_default(),
+                kind: ClientEndpointNoticeKind::Image,
+                code: "clipboard_image".into(),
+            },
+            title: title.into(),
+            body: body.into(),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(8),
+        });
+    }
 }

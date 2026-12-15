@@ -456,8 +456,19 @@ fn status_commands_report_client_and_server_versions() {
 
     let full_json = run_cli_json(&socket_path, &["status", "--json"]);
     assert_eq!(full_json["target"]["host"], "local");
+    let extensions = full_json["extensions"].as_array().unwrap();
+    assert_eq!(extensions.len(), 1);
+    assert_eq!(extensions[0]["name"], "workspace");
+    assert_eq!(
+        extensions[0]["children"][0],
+        serde_json::json!({"name": "files", "status": "available"})
+    );
     assert_eq!(
         full_json["server"]["capabilities"]["workspace_files"]["files"],
+        true
+    );
+    assert_eq!(
+        full_json["server"]["capabilities"]["workspace_files"]["literal_search"],
         true
     );
     assert_eq!(full_json["client"]["version"], env!("CARGO_PKG_VERSION"));

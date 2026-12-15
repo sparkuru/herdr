@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use crate::protocol::{
     ClientKeyCode, ClientKeyKind, ClientMouseButton, ClientMouseKind, ClientPaneInputEvent,
@@ -173,7 +172,8 @@ pub(crate) struct ClientConnection {
     /// Presses forwarded by this shell that need release on abrupt teardown.
     shell_held_inputs: HashMap<ClientShellPressId, ClientShellHeldInput>,
     /// Temporary files staged from this client's local clipboard image pastes.
-    pub(crate) staged_clipboard_files: Vec<PathBuf>,
+    pub(crate) staged_clipboard_files: Vec<crate::server::clipboard_image::StagedFile>,
+    pub(crate) image_receipts: crate::server::headless::image_receipt::Session,
     /// Connection-local workspace and tab projection for a client-owned shell.
     pub(crate) shell_location: Option<ClientShellLocation>,
     /// Optional terminal resource owned by this one negotiated connection.
@@ -252,6 +252,7 @@ impl ClientConnection {
             host_keyboard_protocol_active: None,
             shell_held_inputs: HashMap::new(),
             staged_clipboard_files: Vec::new(),
+            image_receipts: Default::default(),
             shell_location: None,
             files: Default::default(),
             terminal_host: None,

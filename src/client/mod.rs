@@ -28,6 +28,19 @@ mod frame_output;
 #[cfg(test)]
 mod frame_output_tests;
 mod handshake;
+
+/// Read-only CLI evidence. Never solicit a response from a caller's terminal.
+pub(crate) fn preview_status() -> Option<Result<(), &'static str>> {
+    use std::io::IsTerminal as _;
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return None;
+    }
+    if let Err(reason) = handshake::preview_profile(true) {
+        return Some(Err(reason));
+    }
+    let (_, _, w, h, exact) = terminal_geometry::initial_terminal_geometry(true, false).ok()?;
+    (exact && w > 0 && h > 0).then_some(Ok(()))
+}
 mod image_files;
 mod input;
 mod loop_config;
@@ -118,9 +131,9 @@ use attach::direct_attach_pixel_mouse;
 use attach::AttachEscapeState;
 #[cfg(unix)]
 use attach::{write_attach_semantic_action, AttachInputAction};
-use clipboard_images::{
-    client_remote_image_paste_key, endpoint_accepts_local_images, write_remote_image_to_server,
-};
+#[cfg(unix)]
+use clipboard_images::write_remote_image_to_server;
+use clipboard_images::{client_remote_image_paste_key, endpoint_accepts_local_images};
 #[cfg(windows)]
 use clipboard_images::{read_image_file_from_client_events, should_bridge_clipboard_image_events};
 #[cfg(unix)]
@@ -494,7 +507,7 @@ async fn run_client_loop(
         repaint_pending: false,
         presentation_frozen: false,
         deferred_local_activation: None,
-        terminal_host: terminal_host::TerminalHostClient::new(!is_remote_client),
+        terminal_host: terminal_host::TerminalHostClient::for_launch(!is_remote_client),
         draw_host_cursor,
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
@@ -503,10 +516,12 @@ async fn run_client_loop(
     if let Some(shell) = state.shell.as_mut() {
         shell.set_host_reports_key_releases(config.host_escape_disambiguation_active);
         shell.set_host_erase_byte(crate::platform::terminal_erase_byte());
-        shell.set_graphics_cell_size(initial_cell_width_px, initial_cell_height_px);
-        shell.set_preview_graphics(
-            state.kitty_graphics_enabled && handshake::direct_graphics_profile_allowed(),
+        shell.set_graphics_cell_size(
+            initial_cell_width_px,
+            initial_cell_height_px,
+            initial_pixel_geometry_exact,
         );
+        shell.set_preview_profile(handshake::preview_profile(state.kitty_graphics_enabled));
         shell.set_endpoint_catalog(&endpoint_catalog.ssh);
         shell.set_endpoint_methods_for(
             &endpoint::ClientEndpointId::Local,
@@ -683,6 +698,7 @@ async fn run_client_loop(
 
     // Main event loop.
     let mut client_timer = timer::ClientLoopTimer::new();
+    let mut image_receipts = clipboard_images::Receipts::default();
     let mut power_monitor = crate::platform::HostPowerMonitor::start(
         state.shell.is_some() && !is_remote_client && state.attach_escape.is_none(),
     );
@@ -813,6 +829,7 @@ async fn run_client_loop(
             .map_or(Duration::from_millis(100), |shell| {
                 shell.timer_delay(std::time::Instant::now())
             });
+        let timer_delay = image_receipts.tick(&mut state, &write_stream, now, timer_delay);
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
         let immediate_event = scheduled_activation.take();
         #[cfg(windows)]
@@ -822,6 +839,10 @@ async fn run_client_loop(
             tokio::select! {
                 ev = power_monitor.recv() => ClientLoopEvent::HostPower(ev),
                 _ = tokio::time::sleep_until(timer_deadline.into()) => ClientLoopEvent::Timer,
+                _ = file_connection::transfer_ready() => {
+                    reconcile_terminal_host(&mut state, &mut write_stream, pending_activation.is_some());
+                    continue;
+                },
                 ev = stdin_rx.recv(), if stdin_open => match ev {
                     Some(event) => event,
                     None => {
@@ -841,6 +862,10 @@ async fn run_client_loop(
                 biased;
                 ev = power_monitor.recv() => ClientLoopEvent::HostPower(ev),
                 _ = tokio::time::sleep_until(timer_deadline.into()) => ClientLoopEvent::Timer,
+                _ = file_connection::transfer_ready() => {
+                    reconcile_terminal_host(&mut state, &mut write_stream, pending_activation.is_some());
+                    continue;
+                },
                 ev = supervisor_rx.recv() => ev.map(ClientLoopEvent::EndpointSupervisor).unwrap_or(ClientLoopEvent::Timer),
                 ev = event_rx.recv() => ev.unwrap_or(ClientLoopEvent::Timer),
             }
@@ -865,11 +890,21 @@ async fn run_client_loop(
                     write_stream.active_surface_available(),
                 );
                 if state.shell.is_some() {
+                    let events = crate::raw_input::parse_framed_input(&data);
                     if will_query_host_cell_size {
-                        let events = crate::raw_input::parse_framed_input(&data);
                         if let Some((width_px, height_px)) = reported_cell_size_from_events(&events)
                         {
                             store_reported_cell_size(&reported_cell_size, width_px, height_px);
+                            // A measurement can match the default exactly and
+                            // therefore produce no resize event.
+                            if !state.pixel_geometry_exact
+                                && state.reported_cell_size == (width_px, height_px)
+                            {
+                                if let Some(shell) = state.shell.as_mut() {
+                                    shell.set_graphics_cell_size(width_px, height_px, true);
+                                    state.request_repaint();
+                                }
+                            }
                         }
                     }
                     let image_target = state
@@ -877,13 +912,41 @@ async fn run_client_loop(
                         .as_ref()
                         .and_then(|shell| shell.clipboard_image_target());
                     if let Some(target) = image_target.clone() {
+                        if pending_activation.is_none() && image_bridge_active {
+                            match events.as_slice() {
+                                [crate::raw_input::RawInputEvent::Paste(text)]
+                                    if matches!(
+                                        &target,
+                                        crate::protocol::ClientClipboardImageTarget::Pane(_)
+                                    ) && state.terminal_host.remote.as_mut().is_some_and(
+                                        |files| files.browser.offer_pane_drop(text),
+                                    ) =>
+                                {
+                                    reconcile_terminal_host(&mut state, &mut write_stream, false);
+                                    continue;
+                                }
+                                [crate::raw_input::RawInputEvent::Key(key)]
+                                    if image_receipts.recover(
+                                        &mut state,
+                                        &mut write_stream,
+                                        &target,
+                                        key,
+                                    ) =>
+                                {
+                                    continue
+                                }
+                                _ => {}
+                            }
+                        }
+
                         if should_bridge_clipboard_image_paste(
                             &data,
                             image_bridge_active,
                             state.remote_image_paste_key,
                         ) {
                             if let Some(image) = crate::platform::read_clipboard_image() {
-                                write_remote_image_to_server(
+                                image_receipts.send(
+                                    &mut state,
                                     &mut write_stream,
                                     target,
                                     image,
@@ -898,7 +961,8 @@ async fn run_client_loop(
                         if let Some(image) =
                             read_image_file_from_terminal_drop(&data, image_bridge_active)
                         {
-                            write_remote_image_to_server(
+                            image_receipts.send(
+                                &mut state,
                                 &mut write_stream,
                                 target,
                                 image,
@@ -907,7 +971,6 @@ async fn run_client_loop(
                             continue;
                         }
                     }
-                    let events = crate::raw_input::parse_framed_input(&data);
                     if events.iter().any(|event| {
                         matches!(
                             event,
@@ -1192,13 +1255,47 @@ async fn run_client_loop(
                         .as_ref()
                         .and_then(|shell| shell.clipboard_image_target());
                     if let Some(target) = image_target.clone() {
+                        if pending_activation.is_none() && image_bridge_active {
+                            if let [crate::protocol::ClientInputEvent::Paste { text }] =
+                                events.as_slice()
+                            {
+                                if matches!(
+                                    &target,
+                                    crate::protocol::ClientClipboardImageTarget::Pane(_)
+                                ) && state
+                                    .terminal_host
+                                    .remote
+                                    .as_mut()
+                                    .is_some_and(|files| files.browser.offer_pane_drop(text))
+                                {
+                                    reconcile_terminal_host(&mut state, &mut write_stream, false);
+                                    continue;
+                                }
+                            }
+                            if let [event] = events.as_slice() {
+                                if let crate::raw_input::RawInputEvent::Key(key) =
+                                    event.to_raw_input_event()
+                                {
+                                    if image_receipts.recover(
+                                        &mut state,
+                                        &mut write_stream,
+                                        &target,
+                                        &key,
+                                    ) {
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+
                         if should_bridge_clipboard_image_events(
                             &events,
                             image_bridge_active,
                             state.remote_image_paste_key,
                         ) {
                             if let Some(image) = crate::platform::read_clipboard_image() {
-                                write_remote_image_to_server(
+                                image_receipts.send(
+                                    &mut state,
                                     &mut write_stream,
                                     target,
                                     image,
@@ -1213,7 +1310,8 @@ async fn run_client_loop(
                         if let Some(image) =
                             read_image_file_from_client_events(&events, image_bridge_active)
                         {
-                            write_remote_image_to_server(
+                            image_receipts.send(
+                                &mut state,
                                 &mut write_stream,
                                 target,
                                 image,
@@ -1319,7 +1417,11 @@ async fn run_client_loop(
                 // Resizing invalidates both the host-side blit baseline and pane hit geometry.
                 state.request_repaint();
                 if let Some(shell) = state.shell.as_mut() {
-                    shell.set_graphics_cell_size(cell_width_px, cell_height_px);
+                    let measured = pixel_geometry_exact
+                        || terminal_geometry::unpack_cell_size(
+                            reported_cell_size.load(Ordering::Acquire),
+                        ) == Some((cell_width_px, cell_height_px));
+                    shell.set_graphics_cell_size(cell_width_px, cell_height_px, measured);
                     shell.invalidate_pane_surface();
                 }
                 let msg = if let Some(shell) = &state.shell {
@@ -2116,6 +2218,10 @@ async fn run_client_loop(
                                     scheduled_activation = Some(event);
                                 }
                             }
+                            continue;
+                        }
+                        if kind == crate::protocol::image_receipt::RESPONSE {
+                            image_receipts.receive(&mut state, &endpoint_id, generation, &data);
                             continue;
                         }
                         if kind == crate::protocol::files::RESPONSE {

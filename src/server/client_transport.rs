@@ -658,6 +658,20 @@ pub(crate) enum ServerEvent {
         size: usize,
         max: usize,
     },
+    ImageRequest {
+        client_id: u64,
+        request: crate::protocol::image_receipt::Request,
+    },
+    ImageChecked {
+        client_id: u64,
+        id: u64,
+        exists: bool,
+    },
+    ImageStaged {
+        client_id: u64,
+        id: u64,
+        image: crate::server::clipboard_image::PendingImage,
+    },
     /// A client sent local clipboard image bytes to paste into a remote pane.
     ClientClipboardImage {
         client_id: u64,
@@ -1588,6 +1602,17 @@ fn client_read_loop_with_endpoint_controls(
                     client_id,
                     token: data,
                 }
+            }
+            ClientMessage::EndpointControl { kind, data }
+                if kind == crate::protocol::image_receipt::REQUEST =>
+            {
+                if data.len() > crate::protocol::image_receipt::LIMIT {
+                    continue;
+                }
+                let Ok(request) = serde_json::from_str(&data) else {
+                    continue;
+                };
+                ServerEvent::ImageRequest { client_id, request }
             }
             ClientMessage::EndpointControl { kind, data }
                 if kind == crate::protocol::files::REQUEST =>
