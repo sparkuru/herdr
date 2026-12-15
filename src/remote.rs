@@ -1,6 +1,9 @@
 mod args;
 mod attach;
 mod host;
+mod ports;
+mod workgroup;
+pub(crate) use workgroup::run_workgroup;
 mod process;
 mod restart_policy;
 mod saved;
@@ -10,6 +13,7 @@ mod ssh_agent;
 pub(crate) use args::*;
 pub(crate) use attach::*;
 pub(crate) use host::run_remote_client_bridge;
+pub(crate) use ports::run_remote_ports;
 pub(crate) use saved::*;
 
 pub(crate) fn run_remote_api_bridge(args: &[String]) -> std::io::Result<()> {

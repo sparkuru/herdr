@@ -1121,7 +1121,7 @@ impl RemoteSsh {
         command
     }
 
-    fn sh_output(&self, script: &str) -> io::Result<Output> {
+    pub(super) fn sh_output(&self, script: &str) -> io::Result<Output> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(super::process::cancelled());
         }

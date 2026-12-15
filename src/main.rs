@@ -540,7 +540,19 @@ fn main() -> io::Result<()> {
         }
     };
 
+    if args.get(1).is_some_and(|arg| arg == "workgroup") {
+        let target = remote_launch.as_ref().map(|remote| remote.target.as_str());
+        return finish_cli(
+            remote::run_workgroup(target, &args[2..]).map(cli::CommandOutcome::Handled),
+        );
+    }
     if let Some(remote) = &remote_launch {
+        if args.get(1).is_some_and(|arg| arg == "ports") {
+            return finish_cli(
+                remote::run_remote_ports(&remote.target, &args[2..])
+                    .map(cli::CommandOutcome::Handled),
+            );
+        }
         if args.get(1).is_some_and(|arg| arg == "status") {
             return finish_cli(cli::run_remote_status(&remote.target, &args[2..]));
         }
@@ -555,7 +567,9 @@ fn main() -> io::Result<()> {
             )
         })
     {
-        eprintln!("error: --remote supports only the default launch command and status");
+        eprintln!(
+            "error: --remote supports only the default launch command, status, ports and workgroup"
+        );
         eprintln!("run 'herdr --help' for usage");
         std::process::exit(2);
     }
@@ -617,6 +631,10 @@ fn main() -> io::Result<()> {
         println!("       herdr --machine <label-or-id> <command>");
         println!("       herdr --remote <ssh-target> [--session <name>]");
         println!("       herdr --remote <ssh-target> [--session <name>] status [--json]");
+        println!("       herdr --remote <ssh-target> ports [LOCAL:REMOTE ...]");
+        println!("       herdr --remote <ssh-target> workgroup save <name>");
+        println!("       herdr --remote <ssh-target> workgroup restore <name> --new-tab");
+        println!("       herdr workgroup show|open <name>");
         println!("       herdr session attach <name>");
         println!("       herdr completion zsh");
         println!("       herdr machine <subcommand> ...");

@@ -31,6 +31,7 @@ mod notification_policy;
 mod notifications;
 mod overlay_input;
 mod preferences;
+pub(crate) use preferences::WorkgroupSidebar;
 mod preview;
 mod preview_worker;
 mod render;

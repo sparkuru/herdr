@@ -10,6 +10,19 @@ pub(crate) fn open_preview_file(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// OpenSSH -W owns both directions until its forwarding channel closes.
+pub(crate) fn ssh_forward_stdio(
+    command: &mut std::process::Command,
+    stream: std::net::TcpStream,
+) -> std::io::Result<()> {
+    use std::os::fd::OwnedFd;
+    stream.set_nonblocking(false)?;
+    command
+        .stdin(OwnedFd::from(stream.try_clone()?))
+        .stdout(OwnedFd::from(stream));
+    Ok(())
+}
+
 pub(crate) struct ChildPipe(std::fs::File);
 
 impl ChildPipe {

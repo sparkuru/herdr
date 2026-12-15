@@ -34,6 +34,7 @@ mod loop_config;
 mod notifications;
 mod remote_browser;
 mod shell;
+pub(crate) use shell::WorkgroupSidebar;
 mod shell_runtime;
 mod startup;
 mod state;
