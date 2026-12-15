@@ -1458,7 +1458,7 @@ impl ClientShellState {
             self.pending_pane_surface = None;
         }
         if generation_changed || endpoint_boot_changed {
-            self.set_file_preview(None);
+            self.clear_file_preview();
         }
         self.active_snapshot_generation = generation;
         self.graphics.set_scope(&graphics_scope);

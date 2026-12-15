@@ -14,10 +14,6 @@ struct Lease {
     boot_id: String,
 }
 
-fn is_search_entry(entry: &Entry) -> bool {
-    entry.plugin_id == "fork.files" && entry.entrypoint == "search"
-}
-
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum WorkspaceProvider {
     #[default]
@@ -36,14 +32,11 @@ pub(super) struct TerminalHostClient {
     list_request: Option<u64>,
     open_request: Option<u64>,
     // Target of the current instance or outstanding Open, independent of rail clicks.
-    opening_search: bool,
     entries: Vec<Entry>,
     instance: Option<String>,
     desired: Option<ClientSurfaceSize>,
     sent_geometry: Option<Option<ClientSurfaceSize>>,
     sent_focus: Option<bool>,
-    preview_focus: Option<u64>,
-    preview_serial: u64,
     pending_context: Option<(String, Context)>,
     pending_frame: Option<Frame>,
     attempted_open: bool,
@@ -71,14 +64,11 @@ impl TerminalHostClient {
             next_request: 1,
             list_request: None,
             open_request: None,
-            opening_search: false,
             entries: Vec::new(),
             instance: None,
             desired: None,
             sent_geometry: None,
             sent_focus: None,
-            preview_focus: None,
-            preview_serial: 0,
             pending_context: None,
             pending_frame: None,
             attempted_open: false,
@@ -101,9 +91,6 @@ impl TerminalHostClient {
         let message = terminal_host::request_message(&request).ok()?;
         if endpoints.send_to(&lease.endpoint, &message) != EndpointSendOutcome::Sent {
             return None;
-        }
-        if let RequestAction::Focus { focused, .. } = request.action {
-            self.preview_focus = focused.then_some(id);
         }
         Some(id)
     }
@@ -249,7 +236,6 @@ impl TerminalHostClient {
         self.lease = None;
         self.list_request = None;
         self.open_request = None;
-        self.opening_search = false;
         self.entries.clear();
         self.desired = None;
         self.sent_geometry = None;
@@ -316,17 +302,6 @@ impl TerminalHostClient {
         }
         self.send_input(endpoints, std::mem::take(&mut outcome.dock_events));
         let desired = shell.dock_surface_size(size.0, size.1);
-        if self.open_request.is_none() && self.opening_search != shell.dock_search_selected() {
-            // Close and Open share the ordered connection. Never issue a second
-            // Open while waiting for the first instance ID needed to close it.
-            if let Some(instance_id) = self.instance.take() {
-                let _ = self.send(endpoints, RequestAction::Close { instance_id });
-            }
-            self.pending_context = None;
-            self.pending_frame = None;
-            self.attempted_open = false;
-            self.opening_search = shell.dock_search_selected();
-        }
         let became_visible = desired.is_some() && self.desired.is_none();
         if became_visible {
             self.attempted_open = false;
@@ -372,12 +347,7 @@ impl TerminalHostClient {
         } else if let Some(size) = desired {
             if self.open_request.is_none() && self.list_request.is_none() && !self.attempted_open {
                 self.attempted_open = true;
-                if let Some(entry) = self
-                    .entries
-                    .iter()
-                    .find(|entry| is_search_entry(entry) == self.opening_search)
-                    .cloned()
-                {
+                if let Some(entry) = self.entries.first().cloned() {
                     self.open_request = self.send(
                         endpoints,
                         RequestAction::Open {
@@ -407,22 +377,6 @@ impl TerminalHostClient {
         }
         if let Some(frame) = self.pending_frame.as_ref() {
             if shell.set_dock_frame(frame.clone()) {
-                // A host frame may be coalesced or repeated. Consume an
-                // activation once, only after the shell accepts its context.
-                if let Some(preview) = &frame.preview {
-                    if self.preview_focus == Some(preview.focus_request_id)
-                        && preview.serial > self.preview_serial
-                        && preview
-                            .path
-                            .as_deref()
-                            .is_none_or(terminal_host::FilePreview::valid_path)
-                    {
-                        self.preview_serial = preview.serial;
-                        if shell.dock_is_focused() {
-                            shell.set_file_preview(preview.path.as_deref().map(Into::into));
-                        }
-                    }
-                }
                 self.pending_frame = None;
                 repaint = true;
             }
@@ -480,7 +434,7 @@ impl TerminalHostClient {
                     self.entries = entries;
                     return outcome;
                 }
-                shell.set_search_available(entries.iter().any(is_search_entry), &mut outcome);
+                shell.set_search_available(false, &mut outcome);
                 self.entries = entries;
                 self.attempted_open = false;
             }
@@ -489,12 +443,8 @@ impl TerminalHostClient {
                     || (status.request_id == 0 && self.instance.is_none()) =>
             {
                 self.open_request = None;
-                if status.request_id != 0
-                    && (self.desired.is_none()
-                        || self.opening_search != shell.dock_search_selected())
-                {
-                    // Hidden or superseded while Open was in flight. Never
-                    // present a stale instance or send it the new query.
+                if status.request_id != 0 && self.desired.is_none() {
+                    // The dock was hidden while Open was in flight.
                     let _ = self.send(endpoints, RequestAction::Close { instance_id });
                     self.attempted_open = self.desired.is_none();
                     return outcome;
@@ -504,17 +454,11 @@ impl TerminalHostClient {
                     // the automatic provider without launching a second host.
                     if self.remote.take().is_some() {
                         shell.invalidate_dock_context();
-                        shell.set_search_available(
-                            self.entries.iter().any(is_search_entry),
-                            &mut outcome,
-                        );
-                        self.opening_search = shell.dock_search_selected();
+                        shell.set_search_available(false, &mut outcome);
                     }
                     shell.set_dock_visible(true, &mut outcome);
                 }
                 self.instance = Some(instance_id.clone());
-                self.preview_focus = None;
-                self.preview_serial = 0;
                 self.sent_geometry = None;
                 self.sent_focus = None;
                 self.pending_context = None;
@@ -591,10 +535,6 @@ impl TerminalHostClient {
             {
                 if self.open_request == Some(status.request_id) {
                     self.open_request = None;
-                    if self.opening_search != shell.dock_search_selected() {
-                        self.attempted_open = false;
-                        return outcome;
-                    }
                 }
                 if self.list_request == Some(status.request_id) {
                     self.list_request = None;
@@ -743,7 +683,7 @@ mod tests {
             assert!(matches!(list.action, RequestAction::List));
             let entries = installed
                 .then(|| Entry {
-                    plugin_id: "fork.files".into(),
+                    plugin_id: "demo.panel".into(),
                     entrypoint: "files".into(),
                     title: "Files".into(),
                 })
@@ -956,7 +896,6 @@ mod tests {
         host.desired = Some(size);
         host.sent_geometry = Some(Some(size));
         host.sent_focus = Some(true);
-        host.preview_focus = Some(42);
         let context = Context {
             version: 1,
             revision: 1,
@@ -976,11 +915,7 @@ mod tests {
             instance_id: "instance-a".into(),
             revision: 1,
             context_revision: 1,
-            preview: Some(terminal_host::FilePreview {
-                serial: 1,
-                focus_request_id: 42,
-                path: None,
-            }),
+            preview: None,
             frame: crate::protocol::FrameData::from_ratatui_buffer(
                 &ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(
                     0, 0, size.cols, size.rows,
@@ -999,7 +934,6 @@ mod tests {
             &mut shell,
             &endpoints
         ));
-        assert_eq!(host.preview_serial, 1);
         sent.lock().unwrap().clear();
 
         for (workspace, tab) in [("w2", "t2"), ("w1", "t1")] {
@@ -1017,9 +951,7 @@ mod tests {
 
         let mut late = frame.clone();
         late.revision = 2;
-        late.preview.as_mut().unwrap().serial = 2;
         assert!(!host.frame(&ClientEndpointId::Local, 7, late, &mut shell, &endpoints));
-        assert_eq!(host.preview_serial, 1);
         let mut fresh_context = context;
         fresh_context.revision = 2;
         host.status(
@@ -1038,8 +970,6 @@ mod tests {
         );
         let mut fresh_frame = frame;
         fresh_frame.revision = 3;
-        fresh_frame.preview.as_mut().unwrap().serial = 3;
-        fresh_frame.preview.as_mut().unwrap().focus_request_id = 41;
         fresh_frame.context_revision = 2;
         assert!(host.frame(
             &ClientEndpointId::Local,
@@ -1049,7 +979,6 @@ mod tests {
             &endpoints
         ));
         assert!(host.pending_frame.is_none());
-        assert_eq!(host.preview_serial, 1);
     }
 
     #[test]
@@ -1287,98 +1216,6 @@ mod tests {
     }
 
     #[test]
-    fn switching_surfaces_retires_the_old_instance_and_superseded_open() {
-        let (mut host, mut shell, mut endpoints, sent) = fixture();
-        let last = || request(sent.lock().unwrap().last().unwrap());
-        let status = |request_id, event| Status {
-            boot_id: "boot-a".into(),
-            request_id,
-            event,
-        };
-        let opened = |id: &str| StatusEvent::Opened {
-            instance_id: id.into(),
-            title: id.into(),
-        };
-        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
-        shell.set_dock_visible(true, &mut ClientShellInput::default());
-        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
-        let entries = ["files", "search"]
-            .map(|entrypoint| Entry {
-                plugin_id: "fork.files".into(),
-                entrypoint: entrypoint.into(),
-                title: entrypoint.into(),
-            })
-            .into();
-        host.status(
-            &ClientEndpointId::Local,
-            7,
-            status(last().request_id, StatusEvent::Entries { entries }),
-            &mut shell,
-            &mut endpoints,
-        );
-        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
-        let files = last();
-        assert!(
-            matches!(files.action, RequestAction::Open { entrypoint, .. } if entrypoint == "files")
-        );
-        host.status(
-            &ClientEndpointId::Local,
-            7,
-            status(files.request_id, opened("a")),
-            &mut shell,
-            &mut endpoints,
-        );
-        shell.toggle_dock_activity(true, &mut ClientShellInput::default());
-        sent.lock().unwrap().clear();
-        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
-        let first = request(&sent.lock().unwrap()[0]);
-        assert!(matches!(first.action, RequestAction::Close { instance_id } if instance_id == "a"));
-        let search = last();
-        assert!(
-            matches!(search.action, RequestAction::Open { entrypoint, .. } if entrypoint == "search")
-        );
-        shell.toggle_dock_activity(false, &mut ClientShellInput::default());
-        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
-        assert_eq!(last().request_id, search.request_id);
-        host.status(
-            &ClientEndpointId::Local,
-            7,
-            status(search.request_id, opened("b")),
-            &mut shell,
-            &mut endpoints,
-        );
-        assert!(host.instance.is_none());
-        assert!(
-            matches!(last().action, RequestAction::Close { instance_id } if instance_id == "b")
-        );
-        host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
-        assert!(
-            matches!(last().action, RequestAction::Open { entrypoint, .. } if entrypoint == "files")
-        );
-        host.status(
-            &ClientEndpointId::Local,
-            7,
-            status(last().request_id, opened("c")),
-            &mut shell,
-            &mut endpoints,
-        );
-        host.status(
-            &ClientEndpointId::Local,
-            7,
-            status(
-                first.request_id,
-                StatusEvent::Closed {
-                    instance_id: "a".into(),
-                },
-            ),
-            &mut shell,
-            &mut endpoints,
-        );
-        assert_eq!(host.instance.as_deref(), Some("c"));
-        assert!(shell.dock_is_focused());
-    }
-
-    #[test]
     fn hidden_during_open_closes_the_late_instance_and_public_open_shows_it() {
         let (mut host, mut shell, mut endpoints, sent) = fixture();
         host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
@@ -1537,7 +1374,7 @@ mod tests {
             &mut shell,
             &endpoints,
         ));
-        shell.set_file_preview(Some("/repo/example.txt".into()));
+        shell.show_remote_text("example.txt".into(), "example".into(), 1);
         let pending = host.status(
             &ClientEndpointId::Local,
             7,

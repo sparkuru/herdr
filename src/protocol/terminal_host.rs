@@ -130,12 +130,6 @@ pub(crate) struct FilePreview {
     pub path: Option<String>,
 }
 
-impl FilePreview {
-    pub(crate) fn valid_path(path: &str) -> bool {
-        path.len() <= 3000 && !path.contains('\0') && std::path::Path::new(path).is_absolute()
-    }
-}
-
 /// Every frame is a full, independently recoverable replacement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Frame {

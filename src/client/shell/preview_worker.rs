@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 
 type Loaded = Result<Content, String>;
-type Job = (PathBuf, Option<PathBuf>, mpsc::Sender<Loaded>);
+type Job = (PathBuf, PathBuf, mpsc::Sender<Loaded>);
 
 #[derive(Default)]
 pub(super) struct PreviewWorker {
@@ -14,27 +14,16 @@ pub(super) struct PreviewWorker {
 }
 
 impl PreviewWorker {
-    pub(super) fn request(&mut self, path: Option<PathBuf>) {
-        self.enqueue(path, None);
+    pub(super) fn cancel(&mut self) {
+        // Discard both queued work and any reply from a running decoder.
+        self.reply = None;
+        *self.pending.lock().expect("preview queue") = None;
     }
 
     pub(super) fn request_workspace(&mut self, root: PathBuf, relative: PathBuf) {
-        self.enqueue(Some(relative), Some(root));
-    }
-
-    fn enqueue(&mut self, path: Option<PathBuf>, root: Option<PathBuf>) {
-        // Dropping the previous receiver invalidates even an already decoded
-        // result. Closing also removes any job that hasn't started yet.
-        self.reply = None;
-        let job = path.map(|path| {
-            let (tx, rx) = mpsc::channel();
-            self.reply = Some(rx);
-            (path, root, tx)
-        });
-        *self.pending.lock().expect("preview queue") = job;
-        if self.reply.is_none() {
-            return;
-        }
+        let (tx, rx) = mpsc::channel();
+        self.reply = Some(rx);
+        *self.pending.lock().expect("preview queue") = Some((root, relative, tx));
         if let Some(wake) = &self.wake {
             match wake.try_send(()) {
                 Ok(()) | Err(mpsc::TrySendError::Full(())) => return,
@@ -47,12 +36,8 @@ impl PreviewWorker {
             .name("file-preview".into())
             .spawn(move || loop {
                 let job = pending.lock().expect("preview queue").take();
-                if let Some((path, root, reply)) = job {
-                    let result = match root {
-                        Some(root) => preview::load_workspace(&root, &path),
-                        None => preview::load(&path),
-                    };
-                    let _ = reply.send(result);
+                if let Some((root, relative, reply)) = job {
+                    let _ = reply.send(preview::load_workspace(&root, &relative));
                 }
                 if rx.recv().is_err() {
                     break;
@@ -87,19 +72,20 @@ mod tests {
         let mut worker = PreviewWorker::default();
         let (wake, _rx) = mpsc::sync_channel(1);
         worker.wake = Some(wake);
-        worker.request(Some("first".into()));
+        worker.request_workspace("/repo".into(), "first".into());
         let (_, _, first) = worker.pending.lock().unwrap().take().unwrap();
-        worker.request(Some("second".into()));
-        worker.request(Some("third".into()));
-        let (path, _, third) = worker.pending.lock().unwrap().take().unwrap();
+        worker.request_workspace("/repo".into(), "second".into());
+        worker.request_workspace("/repo".into(), "third".into());
+        let (root, path, third) = worker.pending.lock().unwrap().take().unwrap();
+        assert_eq!(root, PathBuf::from("/repo"));
         assert_eq!(path, PathBuf::from("third"));
         assert!(first.send(Err("obsolete".into())).is_err());
         assert!(worker.poll().is_none());
         third.send(Ok(Content::Text("current".into()))).unwrap();
         assert!(matches!(worker.poll(), Some(Ok(Content::Text(s))) if s == "current"));
-        worker.request(Some("fourth".into()));
+        worker.request_workspace("/repo".into(), "fourth".into());
         let (_, _, fourth) = worker.pending.lock().unwrap().take().unwrap();
-        worker.request(None);
+        worker.cancel();
         assert!(fourth.send(Err("closed".into())).is_err());
         assert!(worker.poll().is_none());
     }

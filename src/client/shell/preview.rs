@@ -18,28 +18,12 @@ pub(super) enum Content {
     },
 }
 
-pub(super) fn load(path: &Path) -> Result<Content, String> {
-    if !path.is_absolute() {
-        return Err("Preview requires an absolute local path".into());
-    }
-    let read_error = |error| format!("Cannot read file: {error}");
-    if !path.symlink_metadata().map_err(read_error)?.is_file() {
-        return Err(NOT_REGULAR.into());
-    }
-    let file = crate::platform::open_preview_file(path).map_err(read_error)?;
-    load_file(file)
-}
-
 pub(super) fn load_workspace(root: &Path, relative: &Path) -> Result<Content, String> {
     if !root.is_absolute() || !relative.to_str().is_some_and(crate::remote_files::valid) {
         return Err("Invalid workspace image path".into());
     }
     let file = crate::platform::workspace_files::read(root, relative)
         .map_err(|error| format!("Cannot read workspace file: {error}"))?;
-    load_file(file)
-}
-
-fn load_file(file: std::fs::File) -> Result<Content, String> {
     let read_error = |error| format!("Cannot read file: {error}");
     let metadata = file.metadata().map_err(read_error)?;
     if !metadata.is_file() {
@@ -167,17 +151,30 @@ mod tests {
 
     #[test]
     fn preview_reads_original_text_and_rejects_non_files_and_oversized_files() {
-        let path = std::env::temp_dir().join(format!("herdr-preview-{}", std::process::id()));
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let name = format!("herdr-preview-{}", std::process::id());
+        let relative = Path::new(&name);
+        let path = root.join(relative);
         let mut file = fs::File::create_new(&path).unwrap();
         let text = format!("\t  例子 🐧  \r\n\n{}  \n", "long line".repeat(2_000));
         file.write_all(text.as_bytes()).unwrap();
-        assert!(matches!(load(&path), Ok(Content::Text(s)) if s == text));
+        assert!(matches!(load_workspace(&root, relative), Ok(Content::Text(s)) if s == text));
+        for invalid in [path.as_path(), Path::new("../file")] {
+            assert_eq!(
+                load_workspace(&root, invalid).unwrap_err(),
+                "Invalid workspace image path"
+            );
+        }
         file.set_len(MAX_FILE_BYTES as u64 + 1).unwrap();
         drop(file);
-        assert_eq!(load(&path).unwrap_err(), FILE_TOO_LARGE);
+        assert_eq!(load_workspace(&root, relative).unwrap_err(), FILE_TOO_LARGE);
         fs::remove_file(&path).unwrap();
-        assert!(load(&path).is_err());
-        assert_eq!(load(&std::env::temp_dir()).unwrap_err(), NOT_REGULAR);
+        assert!(load_workspace(&root, relative).is_err());
+        fs::create_dir(&path).unwrap();
+        assert!(load_workspace(&root, relative)
+            .unwrap_err()
+            .contains("regular file"));
+        fs::remove_dir(&path).unwrap();
     }
 
     #[test]

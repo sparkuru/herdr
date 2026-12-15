@@ -792,17 +792,12 @@ fn file_preview_wraps_scrolls_and_returns_input_without_forwarding_the_close_cli
     let layout = state.layout(106, 30);
     let pane = layout.pane_surface;
     let dock = layout.dock_surface;
-    state.set_file_preview(Some("/repo/demo.rs".into()));
     let source = format!(
         "\talpha  beta\r\n{}tail\n{}bottom",
         "界".repeat(55),
         "\n".repeat(34)
     );
-    state
-        .file_preview
-        .as_mut()
-        .unwrap()
-        .show(Ok(preview::Content::Text(source)));
+    state.show_remote_text("demo.rs".into(), source, 1);
     let frame = state.compose(106, 30).unwrap();
     let visible = frame_rows(&frame.frame).join("\n");
     assert!(visible.contains("    alpha  beta"));
@@ -823,7 +818,7 @@ fn file_preview_wraps_scrolls_and_returns_input_without_forwarding_the_close_cli
         click(MouseEventKind::Up(MouseButton::Left), dock.x, dock.y),
     ]);
     assert_eq!(select.dock_events.len(), 2);
-    state.set_file_preview(Some("/repo/new.rs".into()));
+    state.show_remote_text("new.rs".into(), "replacement".into(), 1);
     assert!(frame_rows(&state.compose(106, 30).unwrap().frame)
         .join("\n")
         .contains("new.rs"));
@@ -855,18 +850,16 @@ fn file_preview_wraps_scrolls_and_returns_input_without_forwarding_the_close_cli
 #[test]
 fn file_preview_closes_on_escape_and_context_change_but_survives_resize() {
     let mut state = open_dock();
-    state.set_file_preview(Some("/repo/example".into()));
+    state.show_remote_text("example".into(), "original".into(), 1);
     let mut outcome = ClientShellInput::default();
     state.set_dock_layout_size(106, 32, &mut outcome);
-    let mut next = context(&state, 2);
-    next.rows = state.dock_surface_size(106, 32).unwrap().rows;
-    assert!(state.set_dock_context("instance-a", &next));
     assert!(state.file_preview.is_some());
-    next.revision += 1;
-    next.cwd = Some("/other".into());
-    assert!(state.set_dock_context("instance-a", &next));
+    let mut next = snapshot();
+    next.boot_id = "replacement-server".into();
+    state.set_snapshot(Box::new(next));
     assert!(state.file_preview.is_none());
-    state.set_file_preview(Some("/other/example".into()));
+    state.show_remote_text("example".into(), "replacement".into(), 1);
+    assert!(state.file_preview.is_some());
     state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
         KeyCode::Esc,
         KeyModifiers::empty(),

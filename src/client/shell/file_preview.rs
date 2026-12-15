@@ -1,14 +1,12 @@
 //! Read-only client layer. The dock keeps keyboard focus and owns selection.
 use super::*;
 use crate::kitty_graphics::surface::PreviewImage;
-use crate::protocol::terminal_host::Context;
 use crossterm::event::{MouseEvent, MouseEventKind};
 use preview::Content;
 use ratatui::widgets::{Block, Borders, Widget};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) struct FilePreview {
-    owner: Option<Context>,
     title: String,
     body: Body,
     cached: Option<(Palette, Result<(), &'static str>, FrameData)>,
@@ -88,12 +86,6 @@ impl Reader {
 }
 
 impl FilePreview {
-    pub(super) fn matches(&self, context: &Context) -> bool {
-        self.owner
-            .as_ref()
-            .is_some_and(|owner| owner.same_file_context(context))
-    }
-
     pub(super) fn image(&self) -> Option<&PreviewImage> {
         match &self.body {
             Body::Image(image) => Some(image),
@@ -206,31 +198,10 @@ impl ClientShellState {
             .ok_or("Image preview requires a measured terminal cell size in pixels.")
     }
 
-    pub(crate) fn set_file_preview(&mut self, path: Option<std::path::PathBuf>) {
-        if path.is_none() && self.file_preview.is_none() {
-            return;
+    pub(crate) fn clear_file_preview(&mut self) {
+        if self.file_preview.take().is_some() {
+            self.preview_worker.cancel();
         }
-        self.file_preview = path.as_ref().and_then(|path| {
-            if !self.dock_is_focused() || self.active_endpoint_id != ClientEndpointId::Local {
-                return None;
-            }
-            let owner = self.dock_context.clone()?;
-            let title = path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .chars()
-                .map(|c| if c.is_control() { '�' } else { c })
-                .collect();
-            Some(FilePreview {
-                owner: Some(owner),
-                title,
-                body: Body::Message("Loading…".into()),
-                cached: None,
-            })
-        });
-        self.preview_worker
-            .request(path.filter(|_| self.file_preview.is_some()));
     }
 
     /// Only the native local browser may use this root-relative loader.
@@ -239,7 +210,6 @@ impl ClientShellState {
             return;
         }
         self.file_preview = Some(FilePreview {
-            owner: None,
             title: relative.clone(),
             body: Body::Message("Loading…".into()),
             cached: None,
@@ -254,7 +224,7 @@ impl ClientShellState {
         if !self.dock_is_focused() {
             return;
         }
-        self.preview_worker.request(None);
+        self.preview_worker.cancel();
         // Anchor at a logical line before wrapping. The reader builds the
         // preceding rows lazily only when scrolling back above this anchor.
         let start = if line < 2 {
@@ -265,7 +235,6 @@ impl ClientShellState {
                 .map_or(0, |(i, _)| i + 1)
         };
         self.file_preview = Some(FilePreview {
-            owner: None,
             title,
             body: Body::Text(Reader {
                 text,

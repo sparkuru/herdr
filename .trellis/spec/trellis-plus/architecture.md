@@ -136,13 +136,13 @@ Surface declarations must explicitly choose context-independent output or the ac
 
 ### 1. Scope / trigger
 
-Apply when changing Space creation, restore, failed Pane move recovery, terminal contexts or the local Files plugin. Space IDs can recur in independent sessions.
+Apply when changing Space creation, restore, failed Pane move recovery, terminal contexts or native Files. Space IDs can recur in independent sessions.
 
 ### 2. Signatures
 
 - `WorkspaceSnapshot.state_nonce: Option<[u64; 2]>` is optional persisted JSON. `WorkspaceStateIdentity::new(id, saved)` derives a key once from the session data directory, Space ID and saved or fresh nonce.
-- `TerminalInstanceContext.workspace_key: Option<String>` is optional JSON. The Files plugin accepts 64 lowercase hex digits and writes `pin-<key>.json` under `HERDR_PLUGIN_STATE_DIR` by atomic replacement.
-- `Browser.selection` returns a plugin-local `Selection(revision, root, path)` or None. Repo-wide changes may refer to a path outside the tree root. Explicit activation uses the local preview contract below.
+- `TerminalInstanceContext.workspace_key: Option<String>` is optional JSON. Native pins use the 64 lowercase hexadecimal Space key. Store one UTF-8 JSON string per absolute directory in `config::state_dir()/workspace/pins/pin-<key>.json` using a private temporary file and atomic replacement. Limit encoded state to 65536 bytes.
+- Validate the root token, target and saved pin before applying `Action::LocalPin`. Reject stale changes with `Folder changed`.
 
 ### 3. Contracts
 
@@ -158,7 +158,7 @@ A restored Space keeps its pin when reordered. A legacy snapshot receives a fres
 
 ### 6. Tests
 
-Run the `workspace_state_key` and `api_pane_move_recovery_restores_removed_source_workspace` tests for identity changes. Use `python3 -B -m unittest discover -s tests/file_plugin` for worktrees, dual XY states, PTY interaction, stale scans and pin isolation.
+Run the `workspace_state_key` and `api_pane_move_recovery_restores_removed_source_workspace` tests for identity changes. Exercise Unicode paths, stale tokens and provider separation with `workspace_files_local_pin` and `workspace_files_local_provider`.
 
 ### 7. Wrong vs correct
 
@@ -166,15 +166,15 @@ Keying a pin by `w1` can mix sessions. Use the host-provided opaque key and igno
 
 ### Local desktop activity bar
 
-The client places the dock between the native sidebar and terminal. The width of `ClientShellLayout.activity` comes from the existing sidebar allocation and is persisted as an optional `activity_width` clamped to 4–7 columns. When both panels are collapsed, a capability change may resize the terminal. Keep the render and hit rectangles of vertical HERDR and WORKSPACE labels in sync. Reserve the bottom menu before assigning labels. Use the full-width + for workspace creation only when the activity menu is present. Local terminal host capability and mouse capture are prerequisites. Preserve native compact navigation during keyboard workspace selection, hidden mode and mobile geometry. Render and hit-test buttons against the same rectangle after overlay routing. The first two buttons toggle independent panels. Closing HERDR releases plugin input and returns to the current terminal, including from prefix or copy mode. Retain WORKSPACE visibility and cancel pending plugin autofocus. The local Files plugin uses the same single-row toolbar layout for rendering and mouse targets. Only the active view has a filled label. The diamond shows the current pin state.
+The client places the dock between the native sidebar and terminal. The width of `ClientShellLayout.activity` comes from the existing sidebar allocation and is persisted as an optional `activity_width` clamped to 4–7 columns. When both panels are collapsed, a capability change may resize the terminal. Keep the render and hit rectangles of vertical HERDR and WORKSPACE labels in sync. Reserve the bottom menu before assigning labels. Use the full-width + for workspace creation only when the activity menu is present. Local terminal host capability and mouse capture are prerequisites. Preserve native compact navigation during keyboard workspace selection, hidden mode and mobile geometry. Render and hit-test buttons against the same rectangle after overlay routing. The first two buttons toggle independent panels. Closing HERDR releases plugin input and returns to the current terminal, including from prefix or copy mode. Retain WORKSPACE visibility and cancel pending plugin autofocus. Native Files uses the same single-row toolbar layout for rendering and mouse targets. Only the active view has a filled label. The diamond shows the current pin state.
 
 When changing sidebar width or collapse state, capture the old dock rectangle before mutation. A changed origin requires a graphics transition and input release. A size change additionally invalidates the acknowledged plugin frame. Drag width is measured from the dock's left edge. Cover these transitions with the `activity_bar_` tests and `dock_resize_hides_stale_kitty_placements_and_restores_main_images`.
 
 ### Workspace search surface
 
-Only expose SEARCH when the active local host lists `fork.files/search`. WORKSPACE selects the first eligible non-search surface. Reuse the ordered Close and Open actions. If a switch supersedes an outstanding Open, wait for its instance ID and close it before requesting its successor. Never route early query input to the underlying terminal. Exercise this with `switching_surfaces_retires_the_old_instance_and_superseded_open` and `activity_search_switches_in_place_without_leaking_queries_to_the_console`.
+The native browser exposes SEARCH when the target supports search or a limited fallback. Keep queries in memory and discard stale responses on directory or connection changes. Exercise `remote_workspace_hidden_probe_enables_first_search_without_enumerating_files` and `activity_search_switches_in_place_without_leaking_queries_to_the_console`.
 
-The search process consumes the same acknowledged context and Space pin as files. Keep queries in memory, cancel trailing work on hide or directory changes, and suppress cancelled results. Invoke rg with an argument vector, cap output and elapsed time, and sanitize the text of matches and paths before terminal output. Missing rg affects only the search panel. Run `python3 -B -m unittest discover -s tests/file_plugin` with rg available.
+For local connections, auto selection prefers installed panels and otherwise uses native Files when advertised. `HERDR_WORKSPACE_PROVIDER=native` or `plugin` selects the provider for one launch. A plugin surface opens the first listed entry without assigning behavior based on its ID. Hide SEARCH during plugin ownership. Close a late instance if the panel was hidden during Open.
 
 ### Desktop frame geometry
 
@@ -184,58 +184,31 @@ When framing a local desktop, use `ClientShellLayout.content` for menu and toast
 
 ### 1. Scope and trigger
 
-The local `fork.files` entrypoint `files` opens a client-only reader over
-`pane_surface`. Keep the existing dock placement, terminal PTY, Pane graph and
-modal popup priority. Search and SSH endpoints cannot initiate local reads.
+Selecting a file in the native browser opens the central reader while the dock retains keyboard focus. Keep the terminal PTY, Pane graph and modal priority intact.
 
 ### 2. Signatures
 
-The plugin emits OSC `5150;herdr-preview-v1;<revision>;<base64-path>` on
-explicit file activation. An empty payload closes the reader.
-`terminal_host::Frame.preview` is optional JSON with `serial`,
-`focus_request_id` and nullable `path`. Missing preview data means no action.
-`StatusEvent::Pending.geometry_only` defaults to false. Neither extension
-changes a generation-1 core codec.
+`load_workspace(root: &Path, relative: &Path)` reads local data on a worker. SSH text comes from a server response. Keep optional frame fields in the published codec. Plugin frames cannot initiate filesystem reads.
 
 ### 3. Contracts
 
-Check host instance, accepted frame, context revision, current focus request
-and increasing serial before dispatch. Preserve the selection only for an
-unlocked resize with the same visible endpoint, Space ID and key, Tab,
-first Pane and cwd. Release the previous result receiver on close or
-replacement. Keep at most one current read and one queued path per client.
-Compose Kitty previews in their own cache using ID `0x20000000`. Occlude
-terminal images underneath and crop the preview around higher overlays.
+Keep at most one current read and one queued selection. Drop pending results on replacement or close. Compose Kitty previews in their own cache using ID `0x20000000`. Occlude underlying terminal images and clip around higher overlays.
 
 ### 4. Validation and errors
 
-Accept absolute UTF-8 paths up to 3000 bytes without NUL. Require regular
-files, reject final symlinks and bound reads to 16 MiB. Reject binary data,
-unsupported controls and text over 2 MiB. Bound PNG and JPEG to 8,388,608
-pixels and 16,384 per axis. Show decoding and graphics capability errors
-inside the reader. Keep file I/O and decoding off the client event loop.
+Reject absolute and parent-relative selections. Require regular files and bound local reads to 16 MiB. Reject binary data, unsupported controls and text over 2 MiB. Bound PNG and JPEG to 8,388,608 pixels and 16,384 per axis. Show decoding and graphics errors inside the reader.
 
-### 5. Good, base and bad cases
+### 5. Cases
 
-Selecting B after A displays B even if A finishes late. Old hosts still
-display the path. Replaying a coalesced frame after Esc must never reopen A.
-Clicking the preview consumes both press and release before resuming terminal
-input. Opening a pin prompt dismisses the reader while retaining dock focus.
+Selecting B after A displays B even if A finishes late. A resize preserves the active selection. A close click consumes both press and release.
 
 ### 6. Required tests
 
-Run the `file_preview` and `preview_` tests, the endpoint test
-`pending_host_invalidates_old_frames_but_keeps_input_focus` and the Files
-plugin PTY tests. Exercise live image replacement and window resizing in a
-Kitty-compatible terminal. Verify that the original terminal receives the
-next input without stray pixels or a forwarded close click.
+Run the `preview_`, `file_preview` and `dock_` tests. Verify focus, stale results and the terminal input path after dismissal.
 
 ### 7. Wrong vs correct
 
-Unconditionally invalidating the entire dock context on Pending closes the
-reader during a window resize. For a geometry-only notification invalidate
-the old dock frame and wait for the resized acknowledgement while keeping
-the reader. A changed owner still clears it immediately.
+Resolve selections under the current browsing root on the machine holding the file. Never interpret a remote path as a local filename.
 
 ## Direct SSH workspace files
 

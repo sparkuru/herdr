@@ -324,11 +324,6 @@ impl HeadlessServer {
                     .filter(|host| host.terminal_id.as_str() == instance_id)
                 {
                     host.focused = focused;
-                    if host.plugin_id == "fork.files" && host.entrypoint == "files" {
-                        if let Some(ack) = &host.context_ack {
-                            ack.set_preview_focus(if focused { request.request_id } else { 0 });
-                        }
-                    }
                 }
                 self.sync_terminal_host_focus(client_id);
             }
@@ -961,7 +956,7 @@ impl HeadlessServer {
     }
 
     pub(super) fn send_terminal_host_frame(&mut self, client_id: u64) -> bool {
-        let Some((terminal_id, context, revision, preview)) =
+        let Some((terminal_id, context, revision)) =
             self.clients.get(&client_id).and_then(|client| {
                 let host = client.terminal_host.as_ref()?;
                 (client.is_active_shell_client()
@@ -978,9 +973,6 @@ impl HeadlessServer {
                         host.terminal_id.clone(),
                         host.context.clone(),
                         host.frame_revision.saturating_add(1),
-                        host.context_ack
-                            .as_ref()
-                            .and_then(|ack| ack.preview(host.context.revision)),
                     )
                 })
             })
@@ -1006,7 +998,7 @@ impl HeadlessServer {
             instance_id: terminal_id.to_string(),
             revision,
             context_revision: context.revision,
-            preview,
+            preview: None,
             frame: FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, cursor, &hyperlinks),
             mouse_reporting: runtime.mouse_reporting_enabled(),
             sgr_pixel_mouse: runtime.sgr_pixel_mouse_enabled(),

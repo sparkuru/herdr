@@ -611,7 +611,7 @@ fn file_preview_graphics_are_local_and_restore_terminal_pixels_after_replacement
         origin
     ));
 
-    state.set_file_preview(Some("/repo/x.png".into()));
+    state.show_workspace_image("/repo", "x.png".into());
     state
         .file_preview
         .as_mut()
@@ -657,15 +657,10 @@ fn file_preview_graphics_are_local_and_restore_terminal_pixels_after_replacement
     assert!(press.dock_events.is_empty());
 
     state.set_pane_surface(underlying);
-    state.set_file_preview(Some("/repo/x.txt".into()));
-    state
-        .file_preview
-        .as_mut()
-        .unwrap()
-        .show(Ok(preview::Content::Text("replacement".into())));
+    state.show_remote_text("x.txt".into(), "replacement".into(), 1);
     let text = state.compose(106, 30).unwrap();
     assert!(String::from_utf8_lossy(&text.graphics.into_inline_bytes()).contains("a=d,d=I"));
-    state.set_file_preview(None);
+    state.clear_file_preview();
     let restored = state.compose(106, 30).unwrap();
     assert!(is_placed(&restored.graphics.into_inline_bytes(), origin));
 }

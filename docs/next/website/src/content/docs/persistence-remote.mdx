@@ -60,7 +60,7 @@ Locally, Herdr uses the built-in panel when the server supports `files.local.v1`
 
 Click **Files** or **Git** to switch views, **◇** to pin the displayed folder for this Space, **◆** to resume following the pane, or **↻** to refresh. Move with the arrow keys or `j` and `k`. Press Enter or Space to activate a row, `c` to collapse the tree, or `q` to return focus to the terminal.
 
-The local native panel follows the first pane in the tab's unzoomed layout. Press `P` or click the unpinned folder name to enter an absolute path or a path relative to the displayed folder. Local pins are shared with the Files plugin and survive a restore of the same Space. SSH pins last for the connection. PNG and JPEG previews require a local file and a supported terminal.
+The local native panel follows the first pane in the tab's unzoomed layout. Press `P` or click the unpinned folder name to enter an absolute path or a path relative to the displayed folder. Local pins survive a restore of the same Space. SSH pins last for the connection. PNG and JPEG previews require a local file and a supported terminal. Local images are limited to 16 MiB, 8,388,608 pixels and 16,384 pixels per side.
 
 Use a direct terminal with Kitty graphics and a measured cell size. On an unfamiliar terminal Herdr asks once about inline graphics without displaying a test image. A missing or negative reply leaves text browsing available. The query never grants shared-file access. SSH, tmux and screen remain excluded. Set `terminal.kitty_graphics = false` to disable graphics and the query. The read-only `status` command does not probe the terminal and may report unknown.
 

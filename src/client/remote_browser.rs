@@ -859,7 +859,7 @@ impl RemoteBrowser {
             self.replace(None);
         }
         if std::mem::take(&mut self.clear_preview) {
-            shell.set_file_preview(None);
+            shell.clear_file_preview();
             outcome.repaint = true;
         }
         if let Some(path) = self.local_image.take().filter(|_| self.local) {

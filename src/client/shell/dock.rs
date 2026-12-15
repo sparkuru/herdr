@@ -72,7 +72,7 @@ impl ClientShellState {
         if let Some(previous) = self.dock_instance_id.take() {
             self.release_dock_input(&previous, outcome);
         }
-        self.set_file_preview(None);
+        self.clear_file_preview();
         self.dock_instance_id = instance_id;
         self.remote_dock = None;
         self.dock_frame = None;
@@ -144,7 +144,7 @@ impl ClientShellState {
     }
 
     pub(crate) fn invalidate_dock_context(&mut self) {
-        self.set_file_preview(None);
+        self.clear_file_preview();
         self.invalidate_dock_geometry();
     }
 
@@ -192,13 +192,6 @@ impl ClientShellState {
                 .is_some_and(|current| current.revision == context.revision && current != context)
         {
             return false;
-        }
-        if self
-            .file_preview
-            .as_ref()
-            .is_some_and(|preview| !preview.matches(context))
-        {
-            self.set_file_preview(None);
         }
         if self.dock_context.as_ref() != Some(context) {
             self.dock_frame = None;
@@ -331,7 +324,7 @@ impl ClientShellState {
             return;
         }
         if !focused {
-            self.set_file_preview(None);
+            self.clear_file_preview();
             if let Some(instance_id) = self.dock_instance_id.clone() {
                 self.release_dock_input(&instance_id, outcome);
             }

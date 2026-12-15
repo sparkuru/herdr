@@ -1,5 +1,4 @@
-//! Share the local Files plugin's Space-keyed JSON pins, including its
-//! ASCII-only reader. Only the bounded file worker accesses these paths.
+//! Per-Space native pins. Only the bounded file worker accesses these paths.
 use super::{Action, AtomicBool, Mutex, Ordering, Roots, Target};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -14,7 +13,7 @@ pub(super) fn resolve(
     action: &Action,
     cancelled: &AtomicBool,
 ) -> Result<Option<PathBuf>, String> {
-    let dir = crate::plugin_paths::plugin_state_dir("fork.files");
+    let dir = crate::config::state_dir().join("workspace").join("pins");
     resolve_in(&dir, roots, owner, action, cancelled)
 }
 
@@ -118,18 +117,8 @@ fn store(file: &Path, pin: Option<&Path>) -> io::Result<()> {
     if !pin.is_absolute() || path.chars().any(char::is_control) {
         return Err(io::Error::other("Invalid pinned folder"));
     }
-    let mut ascii = Vec::new();
-    for unit in serde_json::to_string(path)
-        .map_err(io::Error::other)?
-        .encode_utf16()
-    {
-        if unit <= 127 {
-            ascii.push(unit as u8);
-        } else {
-            write!(ascii, "\\u{unit:04x}")?;
-        }
-    }
-    if ascii.len() > MAX_PIN_BYTES as usize {
+    let encoded = serde_json::to_vec(path).map_err(io::Error::other)?;
+    if encoded.len() > MAX_PIN_BYTES as usize {
         return Err(io::Error::other("Pin path too long"));
     }
     let dir = file
@@ -142,7 +131,7 @@ fn store(file: &Path, pin: Option<&Path>) -> io::Result<()> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let mut out = crate::platform::create_private_state_file(&temp)?;
-    let written = out.write_all(&ascii);
+    let written = out.write_all(&encoded);
     drop(out);
     if let Err(err) = written.and_then(|()| crate::platform::replace_file(&temp, file)) {
         let _ = fs::remove_file(&temp);
@@ -206,7 +195,7 @@ mod tests {
         let path = apply(pin).unwrap().unwrap();
         assert_eq!(path, nested.canonicalize().unwrap());
         let saved = folder.join(format!("pin-{}.json", owner.space));
-        assert!(fs::read(&saved).unwrap().is_ascii());
+        assert!(fs::read_to_string(&saved).unwrap().contains("测试 🦀"));
         let fresh = Mutex::new(Roots::default());
         assert_eq!(
             resolve_in(&folder, &fresh, &owner, &Action::LocalContext, &cancelled).unwrap(),

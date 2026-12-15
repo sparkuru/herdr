@@ -502,15 +502,6 @@ impl HostContextAckTracker {
         let expected = self.state.expected();
         let mut matched = false;
         self.collector.observe(bytes, |body, _, _| {
-            if let Some(data) = body.strip_prefix(b"5150;herdr-preview-v1;") {
-                let Some(split) = data.iter().position(|byte| *byte == b';') else {
-                    return;
-                };
-                if &data[..split] == expected.to_string().as_bytes() {
-                    self.state.record_preview(expected, &data[split + 1..]);
-                }
-                return;
-            }
             let Some(value) = body.strip_prefix(b"5150;herdr-context-ack-v1;") else {
                 return;
             };
@@ -952,36 +943,6 @@ pub(super) fn restore_host_terminal_theme_if_needed(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn file_preview_tracks_only_current_host_context_and_focus() {
-        use super::*;
-        let state = std::sync::Arc::new(super::super::HostContextAck::new(2));
-        let mut tracker = HostContextAckTracker::new(state.clone());
-        let open = b"\x1b]5150;herdr-preview-v1;2;L2E=\x07";
-        tracker.observe(open);
-        assert!(state.preview(2).is_none());
-        state.set_preview_focus(9);
-        assert_eq!(tracker.observe(&open[..20]), None);
-        assert_eq!(tracker.observe(&open[20..]), None);
-        assert!(!state.is_confirmed(2));
-        let first = state.preview(2).unwrap();
-        assert_eq!(first.path.as_deref(), Some("/a"));
-        assert_eq!(first.focus_request_id, 9);
-        for invalid in ["1;", "3;", "02;", "2;?", "2;YQ==", "2;LwA="] {
-            tracker.observe(format!("\x1b]5150;herdr-preview-v1;{invalid}\x07").as_bytes());
-        }
-        assert_eq!(state.preview(2), Some(first.clone()));
-        tracker.observe(open);
-        assert!(state.preview(2).unwrap().serial > first.serial);
-        state.set_preview_focus(10);
-        assert!(state.preview(2).is_none());
-        tracker.observe(b"\x1b]5150;herdr-preview-v1;2;\x07");
-        assert_eq!(state.preview(2).unwrap().path, None);
-        state.expect(3);
-        tracker.observe(open);
-        assert!(state.preview(3).is_none());
-    }
-
     #[test]
     fn host_context_ack_is_bounded_ordered_and_exact_across_chunks() {
         use super::*;

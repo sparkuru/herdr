@@ -34,6 +34,8 @@ the manifest.
 
 ## Docked terminal surfaces
 
+Herdr includes file browsing, Git status and search. Open **WORKSPACE** or **SEARCH** without installing a plugin. See [Browse files and search](/docs/persistence-remote/#browse-files-and-search) for controls and how to choose between built-in and plugin panels.
+
 An installed local plugin can declare an independent terminal surface:
 
 ```toml
@@ -47,7 +49,7 @@ command = ["./panel"]
 On a local desktop with mouse capture, drag the activity bar's right edge to
 resize it from 4 to 7 columns. Click **HERDR** to show Spaces and Agents.
 Click it again to hide them and return keyboard focus to the terminal.
-**WORKSPACE** toggles the docked plugin independently.
+**WORKSPACE** toggles the docked panel independently.
 Short windows use icons (`▦`, `▤`) as needed,
 keeping **HERDR** in full whenever possible. The bottom `☰` opens the global
 menu. Click the `+` below Spaces to create a workspace.
@@ -55,8 +57,8 @@ menu. Click the `+` below Spaces to create a workspace.
 The default shortcut is the
 prefix followed by `u`, unless a custom binding already uses it. Use prefix then
 `Tab` to move focus between the panel and the terminal, and drag the divider to
-resize the panel. The first enabled, supported surface sorted by plugin and
-entrypoint ID opens. The panel is available for local workspaces on compatible
+resize the panel. In plugin mode, the first enabled, supported surface sorted by plugin and
+entrypoint ID opens. Plugin panels are available for local workspaces on compatible
 endpoints; older or remote endpoints keep their existing terminal behavior.
 Each server allows up to 16 active or closing plugin terminals. When all slots
 are occupied, opening another panel reports a local capacity error; existing
@@ -65,7 +67,9 @@ panel until the controller releases it and its geometry is restored.
 
 The command receives `HERDR_PLUGIN_CONTEXT_PATH`, a private UTF-8 JSON file
 containing `version`, `revision`, `endpoint`, `workspace_id`, `tab_id`,
-`first_pane_id`, `cwd`, `visible`, `cols`, and `rows`. The file is replaced
+`first_pane_id`, `cwd`, `visible`, `cols`, and `rows`.
+The optional `workspace_key` field identifies a restored Space within its session.
+The file is replaced
 atomically when the context changes; read the newest revision and suspend
 unnecessary work while hidden. Keyboard input remains on the plugin's PTY.
 The file and process are removed when the instance or owning client closes.
@@ -96,33 +100,6 @@ and modal popups. On disconnect, the instance is detached immediately and its
 process begins shutting down; releases and focus-out are best-effort.
 The first version displays terminal text; plugin Kitty graphics are unsupported.
 The repository example is `examples/plugins/terminal-surface`.
-
-Link the local Files and Git panel with `herdr plugin link ./examples/plugins/files`
-(Python 3.10+). Open the panel and click a folder to expand it.
-Click **Files** for the tree or **Git** for staged and working-tree changes.
-Press `c` to collapse all folders. Click ↻ to refresh, ◇ to pin the displayed
-root or ◆ to follow the first Pane in the current Tab again. Press `P` to enter
-a path. The optional context field
-`workspace_key` identifies a restored Space within its session. Without it,
-the plugin disables pinning.
-
-Click a file in the tree or Git view, or press Enter or Space on its row, to
-preview it over the terminal. Select another file to replace the preview.
-Use the wheel over the preview or Page Up and Page Down to scroll text.
-Press Esc or click the terminal area to close the preview and resume typing.
-The first click closes the preview without sending a click to the application.
-
-Preview supports local regular files only. UTF-8 text and code wrap at the
-edge of the preview and are limited to 2 MiB. Static PNG and JPEG images
-require an enabled, compatible Kitty graphics terminal such as Kitty,
-Ghostty or WezTerm. Images are limited to 16 MiB on disk, 8,388,608 pixels
-and 16,384 pixels per side. Symbolic links are skipped.
-
-With ripgrep (`rg`) installed, click **SEARCH** to search the pinned directory
-or the first Pane's directory. Toggle case sensitivity (`Aa`), whole words
-(`ab`) or regular expressions (`.*`). Click a filename to fold its matches.
-Ctrl+A selects the query and Ctrl+C clears it.
-Click **WORKSPACE** to return to the file tree.
 
 ## Trust and security
 
