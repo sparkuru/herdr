@@ -46,7 +46,7 @@ pub fn stdin_reader_loop(
     host_escape_disambiguation_active: bool,
     initial_host_input: Vec<u8>,
     #[cfg(unix)] direct_response: Arc<std::sync::Mutex<super::direct_graphics::ResponseMatcher>>,
-    #[cfg(unix)] direct_response_active: Arc<AtomicBool>,
+    #[cfg(unix)] preview_probe_id: Option<u32>,
 ) {
     #[cfg(windows)]
     {
@@ -72,7 +72,7 @@ pub fn stdin_reader_loop(
         host_escape_disambiguation_active,
         initial_host_input,
         direct_response,
-        direct_response_active,
+        preview_probe_id,
     );
 }
 
@@ -88,13 +88,16 @@ fn unix_stdin_reader_loop(
     host_escape_disambiguation_active: bool,
     initial_host_input: Vec<u8>,
     direct_response: Arc<std::sync::Mutex<super::direct_graphics::ResponseMatcher>>,
-    direct_response_active: Arc<AtomicBool>,
+    preview_probe_id: Option<u32>,
 ) {
     let stdin = io::stdin();
     let mut reader = stdin.lock();
     let mut scratch = [0u8; 4096];
     let mut framer = crate::raw_input::RawInputByteFramer::for_host_input();
     framer.set_host_escape_disambiguation_active(host_escape_disambiguation_active);
+    if let Some(id) = preview_probe_id {
+        framer.host_graphics_query_sent(id);
+    }
     if host_color_query_sent {
         framer.host_color_query_sent();
         framer.enable_host_color_scheme_change_tracking();
@@ -106,6 +109,10 @@ fn unix_stdin_reader_loop(
     let mut pending_palette = Vec::new();
     let mut pending_mode = None;
     let mut last_geometry = None;
+    let direct_response_active = direct_response
+        .lock()
+        .map(|matcher| matcher.active_handle())
+        .unwrap_or_default();
     let mut direct_filter = super::direct_graphics::InputFilter::default();
 
     if !initial_host_input.is_empty() {

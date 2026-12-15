@@ -4,6 +4,60 @@ const KITTY_SUFFIX: &[u8] = b"\x1b\\";
 const RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 const LATE_RESPONSE_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// One non-displaying query on a direct terminal. Keep the ID after the
+/// deadline so a late or duplicate host reply cannot become pane input.
+pub(super) struct PreviewProbe {
+    pub(super) image_id: u32,
+    pub(super) deadline: Option<std::time::Instant>,
+}
+
+impl PreviewProbe {
+    pub(super) fn start(mut writer: impl std::io::Write) -> std::io::Result<Self> {
+        use std::hash::BuildHasher as _;
+        let image_id = (std::collections::hash_map::RandomState::new().hash_one(()) as u32)
+            % i32::MAX as u32
+            + 1;
+        write!(writer, "\x1b_Ga=q,t=d,i={image_id},s=1,v=1,f=24;/wAA\x1b\\")?;
+        writer.flush()?;
+        Ok(Self {
+            image_id,
+            deadline: Some(std::time::Instant::now() + std::time::Duration::from_millis(750)),
+        })
+    }
+
+    pub(super) fn response(&self, data: &[u8]) -> Option<bool> {
+        let (controls, result) = response_fields(data)?;
+        matching_response_controls(controls, self.image_id).then_some(result == b"OK")
+    }
+
+    pub(super) fn resolve(
+        &mut self,
+        now: std::time::Instant,
+        reply: Option<bool>,
+    ) -> Option<Result<(), &'static str>> {
+        let result = if now >= self.deadline? {
+            Err("Image preview unavailable: Kitty graphics query timed out.")
+        } else if reply? {
+            Ok(())
+        } else {
+            Err("Image preview unavailable: terminal rejected inline Kitty graphics.")
+        };
+        self.deadline = None;
+        Some(result)
+    }
+}
+
+fn response_fields(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    if bytes.len() > MAX_RESPONSE_BYTES {
+        return None;
+    }
+    let payload = bytes
+        .strip_prefix(KITTY_PREFIX)?
+        .strip_suffix(KITTY_SUFFIX)?;
+    let separator = payload.iter().position(|byte| *byte == b';')?;
+    Some((&payload[..separator], &payload[separator + 1..]))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Response {
     pub(super) transfer_id: u64,
@@ -92,23 +146,16 @@ impl ResponseMatcher {
 
     pub(super) fn consume(&mut self, bytes: &[u8]) -> Option<Option<Response>> {
         self.expire();
-        if !bytes.starts_with(b"\x1b_G")
-            || bytes.len() > MAX_RESPONSE_BYTES
-            || !bytes.ends_with(b"\x1b\\")
-        {
-            return None;
-        }
-        let payload = &bytes[3..bytes.len() - 2];
-        let separator = payload.iter().position(|byte| *byte == b';')?;
+        let (controls, result) = response_fields(bytes)?;
         if let Some((retired_id, _)) = self.retired {
-            if matching_response_controls(&payload[..separator], retired_id) {
+            if matching_response_controls(controls, retired_id) {
                 self.retired = None;
                 self.refresh_active();
                 return Some(None);
             }
         }
         let (transfer_id, image_id, _) = self.expected?;
-        if !matching_response_controls(&payload[..separator], image_id) {
+        if !matching_response_controls(controls, image_id) {
             return None;
         }
         self.expected = None;
@@ -116,7 +163,7 @@ impl ResponseMatcher {
         Some(Some(Response {
             transfer_id,
             image_id,
-            success: &payload[separator + 1..] == b"OK",
+            success: result == b"OK",
         }))
     }
 }
@@ -309,6 +356,62 @@ pub(super) fn valid_control(control: &str, image_id: u32, expected_len: usize) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_preview_probe_consumes_only_its_framed_reply() {
+        let mut query = Vec::new();
+        let mut probe = PreviewProbe::start(&mut query).unwrap();
+        let id = probe.image_id;
+        assert_eq!(
+            query,
+            format!("\x1b_Ga=q,t=d,i={id},s=1,v=1,f=24;/wAA\x1b\\").as_bytes()
+        );
+        let now = probe.deadline.unwrap() - std::time::Duration::from_millis(1);
+        let reply = format!("\x1b_Gi={id};OK\x1b\\");
+        let bytes = format!("a{reply}z");
+        for split in 0..=bytes.len() {
+            let mut framer = crate::raw_input::RawInputByteFramer::for_host_input();
+            let mut chunks = framer.push(&bytes.as_bytes()[..split]);
+            chunks.extend(framer.push(&bytes.as_bytes()[split..]));
+            let mut input = Vec::new();
+            let mut replies = Vec::new();
+            for chunk in chunks {
+                if let Some(reply) = probe.response(&chunk) {
+                    replies.push(reply);
+                } else {
+                    input.extend(chunk);
+                }
+            }
+            assert_eq!(input, b"az");
+            assert_eq!(replies, [true]);
+        }
+        let paste = format!("\x1b[200~{reply}\x1b[201~");
+        let mut framer = crate::raw_input::RawInputByteFramer::for_host_input();
+        assert_eq!(
+            framer.push(paste.as_bytes()),
+            vec![paste.as_bytes().to_vec()]
+        );
+        assert_eq!(probe.response(paste.as_bytes()), None);
+        assert_eq!(probe.response(b"\x1b"), None);
+        assert_eq!(probe.resolve(now, Some(true)), Some(Ok(())));
+        assert_eq!(probe.response(b"\x1b_Gi=0;OK\x1b\\"), None);
+        assert_eq!(probe.resolve(now, Some(false)), None);
+    }
+
+    #[test]
+    fn inline_preview_probe_rejects_errors_and_drains_late_replies() {
+        let mut probe = PreviewProbe::start(std::io::sink()).unwrap();
+        let deadline = probe.deadline.unwrap();
+        let reply = format!("\x1b_Gi={};OK\x1b\\", probe.image_id);
+        assert!(probe.resolve(deadline, None).unwrap().is_err());
+        assert_eq!(probe.response(reply.as_bytes()), Some(true));
+        assert_eq!(probe.resolve(deadline, Some(true)), None);
+        let mut probe = PreviewProbe::start(std::io::sink()).unwrap();
+        let error = format!("\x1b_Gi={};EINVAL\x1b\\", probe.image_id);
+        let now = probe.deadline.unwrap() - std::time::Duration::from_millis(1);
+        let reply = probe.response(error.as_bytes());
+        assert!(probe.resolve(now, reply).unwrap().is_err());
+    }
 
     #[test]
     fn matches_only_the_armed_image_and_preserves_unrelated_input() {

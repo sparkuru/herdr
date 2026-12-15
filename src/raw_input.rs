@@ -204,6 +204,8 @@ pub(crate) struct RawInputByteFramer {
     // Keep the discarded prefix separate from continuation bytes awaiting validation.
     timed_out_mouse_prefix: Option<Vec<u8>>,
     lone_escape_recently_flushed: bool,
+    #[cfg(unix)]
+    host_graphics_tail: Option<Vec<u8>>,
     host_color_replies_awaited: u16,
     #[cfg(windows)]
     host_default_color_query_issued: bool,
@@ -282,6 +284,11 @@ impl RawInputByteFramer {
             }
         }
         self.drain_available_chunks()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn host_graphics_query_sent(&mut self, id: u32) {
+        self.host_graphics_tail = Some(format!("_Gi={id};").into_bytes());
     }
 
     /// Hold a lone trailing ESC for one idle flush so an OSC 10/11 reply split
@@ -474,6 +481,12 @@ impl RawInputByteFramer {
     }
 
     pub(crate) fn flush_timeout(&mut self) -> Vec<Vec<u8>> {
+        // A partial ID could just be a user typing an underscore after
+        // Escape. Release ambiguous text on the ordinary keyboard timeout.
+        #[cfg(unix)]
+        if self.lone_escape_recently_flushed && self.buffer.first() == Some(&b'_') {
+            self.lone_escape_recently_flushed = false;
+        }
         let mut chunks = self.drain_available_chunks();
         self.expire_unanswered_host_queries();
 
@@ -766,6 +779,16 @@ impl RawInputByteFramer {
             }
 
             if self.lone_escape_recently_flushed {
+                // If the leading Escape already timed out, restore only this
+                // client's exact query prefix for normal APC framing.
+                #[cfg(unix)]
+                if let Some(tail) = &self.host_graphics_tail {
+                    if self.buffer.starts_with(tail) {
+                        self.buffer.insert(0, ESC);
+                    } else if tail.starts_with(&self.buffer) {
+                        break;
+                    }
+                }
                 if starts_with_incomplete_orphaned_sgr_mouse_tail(&self.buffer) {
                     break;
                 }
@@ -845,6 +868,21 @@ impl RawInputByteFramer {
                 self.buffer.drain(..terminator_len);
                 self.discard_until = None;
                 self.discarded_tail_bytes = 0;
+                continue;
+            }
+
+            // Hosts preserving doubled Escape must still separate an actual
+            // Escape key immediately followed by our graphics response.
+            #[cfg(unix)]
+            if !self.split_coalesced_escape
+                && self.buffer.starts_with(b"\x1b\x1b")
+                && self
+                    .host_graphics_tail
+                    .as_ref()
+                    .is_some_and(|tail| self.buffer[2..].starts_with(tail))
+            {
+                chunks.push(vec![ESC]);
+                self.buffer.remove(0);
                 continue;
             }
 
@@ -2731,6 +2769,33 @@ mod tests {
             KeyCode::Char('x'),
             KeyModifiers::empty(),
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graphics_probe_reassembles_only_its_own_orphaned_reply() {
+        let reply = b"\x1b_Gi=1234;OK\x1b\\";
+        for preserve in [true, false] {
+            for split in 1..reply.len() {
+                let mut framer = RawInputByteFramer::with_host_input_policy(preserve);
+                framer.host_graphics_query_sent(1234);
+                assert!(framer.push(b"\x1b").is_empty());
+                assert_eq!(framer.flush_timeout(), [vec![ESC]]);
+                assert!(framer.push(&reply[1..split]).is_empty());
+                assert_eq!(framer.push(&reply[split..]), [reply.to_vec()]);
+                let adjacent = [b"\x1b".as_slice(), reply].concat();
+                assert_eq!(framer.push(&adjacent), [vec![ESC], reply.to_vec()]);
+            }
+        }
+        for text in [b"_".as_slice(), b"_Gi=12345;", b"_Gi=1234x"] {
+            let mut framer = RawInputByteFramer::for_host_input();
+            framer.host_graphics_query_sent(1234);
+            assert!(framer.push(b"\x1b").is_empty());
+            assert_eq!(framer.flush_timeout(), [vec![ESC]]);
+            let mut chunks = framer.push(text);
+            chunks.extend(framer.flush_timeout());
+            assert_eq!(chunks.concat(), text);
+        }
     }
 
     #[test]

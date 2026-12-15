@@ -80,18 +80,19 @@ fn direct_graphics_capability(
 }
 
 pub(super) fn direct_graphics_profile_allowed() -> bool {
-    terminal_graphics_profile(false).is_ok()
+    terminal_graphics_profile() == Ok(true)
 }
 
-pub(super) fn preview_profile(configured: bool) -> Result<(), &'static str> {
+/// Ok(false) permits a client-only inline query, never shared file access.
+pub(super) fn preview_profile(configured: bool) -> Result<bool, &'static str> {
     if !configured {
         return Err("Image preview disabled by terminal.kitty_graphics.");
     }
-    terminal_graphics_profile(true)
+    terminal_graphics_profile()
 }
 
 #[cfg(unix)]
-fn terminal_graphics_profile(inline_preview: bool) -> Result<(), &'static str> {
+fn terminal_graphics_profile() -> Result<bool, &'static str> {
     if is_remote_client_process() || is_ssh_session() {
         return Err("Image preview requires a local terminal outside SSH.");
     }
@@ -103,28 +104,17 @@ fn terminal_graphics_profile(inline_preview: bool) -> Result<(), &'static str> {
     }
     let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
     let term = std::env::var("TERM").unwrap_or_default();
-    // Konsole 25.04.2 was verified with inline RGB, placements and deletion.
-    // Do not extend this evidence to shared-file transport or other versions.
-    if inline_preview
-        && term == "xterm-256color"
-        && term_program.is_empty()
-        && std::env::var("KONSOLE_VERSION").as_deref() == Ok("250402")
-    {
-        return Ok(());
-    }
-    direct_graphics_profile_values(
+    Ok(direct_graphics_profile_values(
         &term_program,
         &term,
         std::env::var_os("KITTY_WINDOW_ID").is_some(),
         false,
         true,
-    )
-    .then_some(())
-    .ok_or("Image preview requires Kitty graphics. This terminal profile is unverified.")
+    ))
 }
 
 #[cfg(not(unix))]
-fn terminal_graphics_profile(_: bool) -> Result<(), &'static str> {
+fn terminal_graphics_profile() -> Result<bool, &'static str> {
     Err("Image preview requires Kitty graphics on a supported Unix terminal.")
 }
 

@@ -35,8 +35,10 @@ pub(crate) fn preview_status() -> Option<Result<(), &'static str>> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return None;
     }
-    if let Err(reason) = handshake::preview_profile(true) {
-        return Some(Err(reason));
+    match handshake::preview_profile(true) {
+        Err(reason) => return Some(Err(reason)),
+        Ok(false) => return None,
+        Ok(true) => {}
     }
     let (_, _, w, h, exact) = terminal_geometry::initial_terminal_geometry(true, false).ok()?;
     (exact && w > 0 && h > 0).then_some(Ok(()))
@@ -521,7 +523,6 @@ async fn run_client_loop(
             initial_cell_height_px,
             initial_pixel_geometry_exact,
         );
-        shell.set_preview_profile(handshake::preview_profile(state.kitty_graphics_enabled));
         shell.set_endpoint_catalog(&endpoint_catalog.ssh);
         shell.set_endpoint_methods_for(
             &endpoint::ClientEndpointId::Local,
@@ -565,6 +566,29 @@ async fn run_client_loop(
 
     let mut endpoint_commands = endpoint_commands::EndpointCommands::default();
 
+    #[cfg(unix)]
+    let mut preview_probe = None;
+    if let Some(shell) = state.shell.as_mut() {
+        let profile = match handshake::preview_profile(state.kitty_graphics_enabled) {
+            Ok(true) => Ok(()),
+            Err(reason) => Err(reason),
+            #[cfg(unix)]
+            Ok(false) if state.attach_escape.is_none() => {
+                preview_probe = direct_graphics::PreviewProbe::start(io::stdout()).ok();
+                if preview_probe.is_some() {
+                    Err("Waiting for the terminal's Kitty graphics response.")
+                } else {
+                    Err("Could not query the terminal for Kitty graphics.")
+                }
+            }
+            Ok(false) => Err("Image preview requires a direct local terminal."),
+        };
+        shell.set_preview_profile(profile);
+    }
+
+    #[cfg(unix)]
+    let preview_probe_id = preview_probe.as_ref().map(|probe| probe.image_id);
+
     // Spawn the stdin reader thread.
     let will_query_host_terminal_theme = state.attach_escape.is_none();
     let host_theme_query_pending = Arc::new(AtomicU32::new(0));
@@ -580,11 +604,6 @@ async fn run_client_loop(
     let stdin_initial_host_input = std::mem::take(&mut config.initial_host_input);
     #[cfg(unix)]
     let stdin_direct_response = state.direct_graphics_response.clone();
-    #[cfg(unix)]
-    let stdin_direct_response_active = stdin_direct_response
-        .lock()
-        .map(|matcher| matcher.active_handle())
-        .unwrap_or_default();
     std::thread::spawn(move || {
         input::stdin_reader_loop(
             stdin_tx,
@@ -599,7 +618,7 @@ async fn run_client_loop(
             #[cfg(unix)]
             stdin_direct_response,
             #[cfg(unix)]
-            stdin_direct_response_active,
+            preview_probe_id,
         );
     });
 
@@ -831,6 +850,11 @@ async fn run_client_loop(
             });
         let timer_delay = image_receipts.tick(&mut state, &write_stream, now, timer_delay);
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
+        #[cfg(unix)]
+        let timer_deadline = preview_probe
+            .as_ref()
+            .and_then(|probe| probe.deadline)
+            .map_or(timer_deadline, |deadline| timer_deadline.min(deadline));
         let immediate_event = scheduled_activation.take();
         #[cfg(windows)]
         let event = if let Some(event) = immediate_event {
@@ -873,6 +897,26 @@ async fn run_client_loop(
         let now = std::time::Instant::now();
         if let Some(shell) = state.shell.as_mut() {
             shell.tick_popup_pending(now);
+        }
+
+        // The host framer already separates complete APC strings from keys
+        // and bracketed paste. Do not arm the shared-file matcher here: an
+        // unanswered inline query must never hold a user's Escape key.
+        #[cfg(unix)]
+        if let Some(probe) = preview_probe.as_mut() {
+            let reply = match &event {
+                ClientLoopEvent::StdinInput(data) => probe.response(data),
+                _ => None,
+            };
+            if let Some(profile) = probe.resolve(now, reply) {
+                if let Some(shell) = state.shell.as_mut() {
+                    shell.set_preview_profile(profile);
+                    state.request_repaint();
+                }
+            }
+            if reply.is_some() {
+                continue;
+            }
         }
 
         match event {
