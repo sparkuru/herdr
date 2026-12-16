@@ -132,7 +132,11 @@ impl ClientShellState {
         let RawInputEvent::Mouse(mouse) = event else {
             return false;
         };
-        if self.overlay.is_some()
+        if self.dock_menu_open
+            || outcome.native_menu_press
+            || (self.remote_dock.is_some() && self.dock_mouse_gesture.is_some())
+            || self.preview_release.is_some()
+            || self.overlay.is_some()
             || self.popup_pending
             || self.hits.popup.is_some()
             || contains(self.hits.notification_toast, (mouse.column, mouse.row))

@@ -848,6 +848,12 @@ async fn run_client_loop(
             .map_or(Duration::from_millis(100), |shell| {
                 shell.timer_delay(std::time::Instant::now())
             });
+        image_receipts.recover_from_menu(
+            &mut state,
+            &mut write_stream,
+            is_remote_client,
+            pending_activation.is_some(),
+        );
         let timer_delay = image_receipts.tick(&mut state, &write_stream, now, timer_delay);
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
         #[cfg(unix)]

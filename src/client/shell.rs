@@ -35,6 +35,7 @@ pub(crate) use preferences::WorkgroupSidebar;
 mod preview;
 mod preview_worker;
 mod render;
+pub(crate) use render::draw_menu_panel;
 mod scroll;
 mod settings;
 mod space_colors;

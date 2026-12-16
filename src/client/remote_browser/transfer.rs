@@ -2,23 +2,86 @@
 use super::*;
 use std::collections::VecDeque;
 mod history;
+mod prompt;
+use super::menu::Popup;
 use history::{Entry, Review};
+
+// Static ASCII labels share one cell layout for painting and hit testing.
+pub(super) struct Buttons(pub(super) &'static [(&'static str, Key)]);
+
+impl Buttons {
+    fn cells(&self, width: u16) -> impl Iterator<Item = (u16, &'static str, Key)> {
+        self.0.iter().scan(0, move |left, (label, key)| {
+            let x = *left;
+            *left += label.len() as u16 + 2;
+            (x + label.len() as u16 <= width).then(|| (x, *label, key.clone()))
+        })
+    }
+
+    pub(super) fn hit(&self, column: u16, width: u16) -> Option<(&'static str, Key)> {
+        self.cells(width).find_map(|(x, label, key)| {
+            (x..x + label.len() as u16)
+                .contains(&column)
+                .then_some((label, key))
+        })
+    }
+
+    pub(super) fn draw(
+        &self,
+        buffer: &mut Buffer,
+        y: u16,
+        palette: &Palette,
+        hover: Option<&str>,
+    ) -> u16 {
+        let mut end = 0;
+        for (x, label, _) in self.cells(buffer.area.width) {
+            let style = if hover == Some(label) {
+                Style::default().fg(palette.text).bg(palette.active_row_bg)
+            } else {
+                Style::default().fg(palette.accent).bg(palette.panel_bg)
+            };
+            buffer.set_string(x, y, label, style.add_modifier(Modifier::BOLD));
+            end = x + label.len() as u16 + 1;
+        }
+        end
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Progress {
+    done: u64,
+    total: u64,
+    bytes_per_second: f64,
+}
+
+impl Progress {
+    fn percent(self) -> u64 {
+        (u128::from(self.done) * 100 / u128::from(self.total.max(1))).min(100) as u64
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Transfers {
-    download: bool,
-    upload: bool,
+    pub(super) download: bool,
+    pub(super) upload: bool,
     prompt: Option<Prompt>,
+    pub(in crate::client::remote_browser) footer_focus: Option<&'static str>,
+    root_at_start: String,
+    details_offset: Option<usize>,
     action: Option<TransferAction>,
-    status: Option<String>,
-    stage: bool,
+    pub(super) status: Option<String>,
+    pub(super) stage: bool,
     armed: bool,
     focus: bool,
-    panel: bool,
+    pub(super) panel: bool,
+    pub(super) button_hover: Option<&'static str>,
+    popup: Option<Popup>,
     selected: usize,
     review: Option<Review>,
-    current: Option<TransferAction>,
-    queue: VecDeque<TransferAction>,
+    progress: Option<Progress>,
+    list_top: usize,
+    pub(super) current: Option<TransferAction>,
+    pub(super) queue: VecDeque<TransferAction>,
     history: VecDeque<Entry>,
     batch_limit: Option<u64>,
     staged: Vec<u64>,
@@ -29,15 +92,34 @@ struct Prompt {
     upload: bool,
     remote: String,
     local: TextEditor,
+    error: Option<&'static str>,
+    original_top: usize,
+    dropped: bool,
 }
 
 impl Transfers {
+    pub(super) fn popup_open(&self) -> bool {
+        self.popup.is_some()
+    }
+
+    pub(super) fn close_popup(&mut self) {
+        self.popup = None;
+    }
+
     pub(super) fn dismiss(&mut self) {
+        self.close_popup();
+        self.button_hover = None;
         self.prompt = None;
+        self.footer_focus = None;
+        self.details_offset = None;
         self.panel = false;
         self.review = None;
         self.focus = false;
         self.action = None;
+    }
+
+    pub(super) fn reviewing(&self) -> bool {
+        self.review.is_some()
     }
 
     pub(super) fn editing(&self) -> bool {
@@ -51,27 +133,14 @@ impl Transfers {
     pub(super) fn insert(&mut self, text: &str) {
         if let Some(prompt) = &mut self.prompt {
             if text.len() + prompt.local.len() <= 4096 && !text.chars().any(char::is_control) {
+                self.footer_focus = None;
+                prompt.error = None;
+                prompt.dropped = false;
                 prompt.local.insert(text);
+            } else {
+                prompt.error = Some("Invalid or oversized path");
             }
         }
-    }
-
-    fn buttons(&self) -> Vec<(&'static str, char)> {
-        if self.status.is_some() {
-            return vec![("t", 't'), ("x Cancel", 'x')];
-        }
-        let mut items = Vec::new();
-        if self.footer() {
-            items.push(("t Tasks", 't'));
-        }
-        if self.download {
-            items.push(("d Save", 'd'));
-        }
-        if self.upload {
-            items.push(("u Send", 'u'));
-            items.push(("U Root", 'U'));
-        }
-        items
     }
 }
 
@@ -96,6 +165,34 @@ impl RemoteBrowser {
         })
     }
 
+    pub(in crate::client) fn transfer_progress(
+        &mut self,
+        done: u64,
+        total: u64,
+        bytes_per_second: f64,
+    ) {
+        let progress = Progress {
+            done,
+            total,
+            bytes_per_second,
+        };
+        self.transfers.progress = Some(progress);
+        let arrow = if matches!(
+            self.transfers.current,
+            Some(TransferAction::Download { .. })
+        ) {
+            "↓"
+        } else {
+            "↑"
+        };
+        self.set_transfer_status(Some(format!(
+            "{arrow} {}% {:.0} KiB/s {done}/{total}",
+            progress.percent(),
+            bytes_per_second / 1024.0
+        )));
+        self.dirty = true;
+    }
+
     pub(in crate::client) fn set_transfer_status(&mut self, status: Option<String>) {
         if self.transfers.status != status {
             self.transfers.status = status;
@@ -109,7 +206,10 @@ impl RemoteBrowser {
         }
         if key == 't' && self.transfers.footer() {
             self.transfers.armed = false;
-            self.transfers.panel = true;
+            self.transfers.close_popup();
+            self.transfers.button_hover = None;
+            self.split.reset_focus();
+            self.transfers.panel = !self.transfers.panel;
             self.message = None;
             self.dirty = true;
             return;
@@ -130,7 +230,7 @@ impl RemoteBrowser {
             },
             'u' if self.transfers.upload => match selected {
                 Some(Row::File(item)) if item.dir => item.path.clone(),
-                _ => return self.path_notice("Select a folder or U for root"),
+                _ => return self.path_notice("Select a folder or choose Upload to root"),
             },
             'U' if self.transfers.upload => String::new(),
             _ => return,
@@ -138,188 +238,124 @@ impl RemoteBrowser {
         if self.root.is_empty() || (!remote.is_empty() && !crate::remote_files::valid(&remote)) {
             return self.path_notice("Invalid transfer destination or source");
         }
-        if self.size.is_none_or(|s| s.rows < 5 || s.cols < 14) {
+        if self.size.is_none_or(|s| s.rows < 5 || s.cols < 12) {
             return self.path_notice("Resize workspace");
         }
-        self.replace(None);
+        if self.reading {
+            let panel = self.transfers.panel;
+            self.replace(None);
+            self.transfers.panel = panel;
+        }
+        self.menu = None;
+        self.hover = None;
+        self.message = None;
+        self.transfers.footer_focus = None;
+        self.dirty = true;
+        self.transfers.button_hover = None;
         self.transfers.prompt = Some(Prompt {
             upload: key != 'd',
             remote,
             local: TextEditor::default(),
+            error: None,
+            original_top: self.top,
+            dropped: false,
         });
     }
 
-    pub(super) fn transfer_key(&mut self, code: Key, modifiers: u8, text: Option<String>) {
-        let Some(prompt) = self.transfers.prompt.as_mut() else {
-            return;
-        };
-        self.dirty = true;
-        match code {
-            Key::Esc => {
-                self.transfers.dismiss();
-                self.message = None;
-            }
-            Key::Enter => {
-                if self.size.is_none_or(|s| s.rows < 5 || s.cols < 14) {
-                    self.message = Some("Resize workspace".into());
-                    return;
-                }
-                let local = prompt.local.to_string();
-                let path = std::path::Path::new(&local);
-                if !path.is_absolute()
-                    || path.file_name().is_none()
-                    || local.ends_with(std::path::MAIN_SEPARATOR)
-                {
-                    self.message = Some("Enter an absolute file path".into());
-                    return;
-                }
-                let remote = std::mem::take(&mut prompt.remote);
-                self.transfers.action = Some(if prompt.upload {
-                    TransferAction::Upload {
-                        directory: remote,
-                        local,
-                    }
-                } else {
-                    TransferAction::Download { remote, local }
-                });
-                self.transfers.prompt = None;
-                self.message = None;
-            }
-            Key::Char(c) => self
-                .transfers
-                .insert(text.as_deref().unwrap_or(&c.to_string())),
-            Key::Backspace | Key::Delete | Key::Left | Key::Right | Key::Home | Key::End => {
-                prompt.local.handle_key(&crate::input::TerminalKey::new(
-                    code.to_crossterm(),
-                    KeyModifiers::from_bits_truncate(modifiers),
-                ));
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn draw_transfer_prompt(
-        &self,
-        buffer: &mut Buffer,
-        palette: &Palette,
-        normal: Style,
-    ) {
-        let Some(prompt) = &self.transfers.prompt else {
-            return;
-        };
-        let accent = normal.fg(palette.accent).add_modifier(Modifier::BOLD);
-        let w = buffer.area.width;
-        let h = buffer.area.height;
-        line(
-            buffer,
-            0,
-            if prompt.upload {
-                "Upload to"
+    fn transfer_bar(&self, width: u16) -> Buttons {
+        if !self.transfers.footer() {
+            Buttons(&[])
+        } else if self.transfers.status.is_some() {
+            if width < 13 {
+                Buttons(&[("List", Key::Char('t')), ("Cancel", Key::Char('x'))])
             } else {
-                "Download from"
-            },
-            accent,
-        );
-        let target = if prompt.remote.is_empty() {
-            clean(&self.root)
-        } else {
-            format!(
-                "{}/{}",
-                clean(self.root.trim_end_matches(['/', '\\'])),
-                clean(&prompt.remote)
-            )
-        };
-        let target = TextEditor::new(&target, false);
-        let (visible, _) = target.viewport(w);
-        if visible.len() < target.len() {
-            line(buffer, 1, &format!("…{visible}"), normal);
-        } else {
-            line(buffer, 1, visible, normal);
-        }
-        if h < 5 || w < 14 {
-            line(buffer, h - 1, "Resize workspace", normal.fg(palette.yellow));
-        } else {
-            line(
-                buffer,
-                2,
-                if prompt.upload {
-                    "Local source"
-                } else {
-                    "Save locally as"
-                },
-                accent,
-            );
-            let (text, cursor) = prompt.local.viewport(w);
-            line(buffer, 3, text, normal);
-            buffer[(cursor, 3)]
-                .set_style(normal.bg(palette.accent).fg(palette.accent_foreground()));
-            line(
-                buffer,
-                h - 1,
-                self.message
-                    .as_deref()
-                    .unwrap_or("Enter confirm · Esc cancel"),
-                normal.fg(palette.yellow),
-            );
-        }
-    }
-
-    pub(super) fn transfer_bar(
-        &self,
-        width: u16,
-        mut button: impl FnMut(u16, &'static str, char),
-    ) -> u16 {
-        let end = if self.paths && self.transfers.status.is_none() {
-            width.saturating_sub(PATH_BUTTON.len() as u16)
-        } else {
-            width
-        };
-        let mut x = 0;
-        for (label, key) in self.transfers.buttons() {
-            let len = label.len() as u16;
-            if x + len > end {
-                break;
+                Buttons(&[("Tasks", Key::Char('t')), ("Cancel", Key::Char('x'))])
             }
-            button(x, label, key);
-            x += len + 1;
+        } else if width < 5 {
+            Buttons(&[("List", Key::Char('t'))])
+        } else if width < 9 {
+            Buttons(&[("Tasks", Key::Char('t'))])
+        } else {
+            Buttons(&[("Transfers", Key::Char('t'))])
         }
-        x
     }
 
-    pub(super) fn draw_transfer_bar(&self, buffer: &mut Buffer, style: Style) {
+    fn transfer_bar_hit(&self, x: u16, width: u16) -> Option<(&'static str, Key)> {
+        let buttons = self.transfer_bar(width);
+        // The single launcher owns the row. Keep Cancel and progress separate.
+        if let [(label, key)] = buttons.0 {
+            return (x < width && label.len() <= usize::from(width)).then(|| (*label, key.clone()));
+        }
+        buttons.hit(x, width)
+    }
+
+    fn button_at(&self, x: u16, y: u16) -> Option<(&'static str, Key)> {
+        if self.transfers.editing() {
+            return self.prompt_button_at(x, y);
+        }
+        let size = self.panel_size()?;
+        if x >= size.cols || y >= size.rows || self.menu.is_some() || self.transfers.popup_open() {
+            return None;
+        }
+        let footer = y + 1 == size.rows;
+        let buttons = if self.actions.open() {
+            self.actions.footer_buttons(size, y)?
+        } else if self.transfers.panel_open() {
+            return self.panel_button_at(x, y, size);
+        } else if footer && self.mode == Mode::Files && size.rows >= 4 && self.pin_prompt.is_none()
+        {
+            return self.transfer_bar_hit(x, size.cols);
+        } else {
+            return None;
+        };
+        buttons.hit(x, size.cols)
+    }
+
+    pub(super) fn button_hover(&mut self, x: u16, y: u16) {
+        // Mouse feedback alone must not make a presented confirmation stale.
+        let hover = self.button_at(x, y).map(|(label, _)| label);
+        self.hover_dirty |= self.transfers.button_hover != hover;
+        if hover.is_some() && self.transfers.footer_focus.take().is_some() {
+            self.hover_dirty = true;
+        }
+        self.transfers.button_hover = hover;
+    }
+
+    pub(super) fn draw_transfer_bar(&self, buffer: &mut Buffer, palette: &Palette, normal: Style) {
         let y = buffer.area.height - 1;
         let width = buffer.area.width;
-        let x = self.transfer_bar(width, |start, label, _| {
-            buffer.set_string(start, y, label, style);
-        });
+        let buttons = self.transfer_bar(width);
+        if let [(label, _)] = buttons.0 {
+            let Some(padding) = width.checked_sub(label.len() as u16) else {
+                return;
+            };
+            let style = if self.transfers.button_hover == Some(*label) {
+                normal
+                    .bg(palette.active_row_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                normal.fg(palette.overlay1)
+            };
+            buffer.set_style(Rect::new(0, y, width, 1), style);
+            buffer.set_string(padding.div_ceil(2), y, *label, style);
+            return;
+        }
+        let x = buttons.draw(buffer, y, palette, self.transfers.button_hover);
         if let Some(status) = &self.transfers.status {
             if x < width {
-                buffer.set_string(x, y, clean(status), style);
+                buffer.set_string(
+                    x,
+                    y,
+                    clean(status),
+                    normal.fg(palette.accent).add_modifier(Modifier::BOLD),
+                );
             }
-        } else if self.paths {
-            buffer.set_string(
-                width.saturating_sub(PATH_BUTTON.len() as u16),
-                y,
-                PATH_BUTTON,
-                style,
-            );
         }
     }
 
     pub(super) fn transfer_bar_click(&mut self, x: u16, width: u16) {
-        let mut action = None;
-        self.transfer_bar(width, |start, label, key| {
-            if (start..start + label.len() as u16).contains(&x) {
-                action = Some(key);
-            }
-        });
-        if let Some(key) = action {
+        if let Some((_, Key::Char(key))) = self.transfer_bar_hit(x, width) {
             self.transfer_shortcut(key);
-        } else if self.paths
-            && self.transfers.status.is_none()
-            && x >= width.saturating_sub(PATH_BUTTON.len() as u16)
-        {
-            self.show_paths();
         }
     }
 }

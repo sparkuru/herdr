@@ -1,8 +1,7 @@
 use super::*;
 use ratatui::{
-    style::Color,
     text::Line,
-    widgets::{Block, BorderType, Paragraph, Widget},
+    widgets::{Paragraph, Widget},
 };
 
 fn workspace_selection_background(palette: &Palette) -> ratatui::style::Color {
@@ -258,48 +257,22 @@ pub(crate) fn render_collapsed_sidebar(
     );
 }
 
-pub(in crate::client::shell) fn workspace_footer_rows(area: Rect, activity: bool) -> u16 {
-    // Leave room for a complete workspace row even on short screens.
-    if activity && area.width >= 3 && area.height >= WORKSPACE_HEADER_ROWS + 6 {
-        3
-    } else {
-        1
-    }
-}
-
 pub(in crate::client::shell) fn render_new_workspace_button(
     buffer: &mut Buffer,
     workspace_area: Rect,
     hits: &mut ShellHitMap,
+    palette: &Palette,
 ) {
     if workspace_area.is_empty() {
         return;
     }
-    let height = workspace_footer_rows(workspace_area, true);
-    let button = Rect::new(
+    hits.new_workspace = Rect::new(
         workspace_area.x,
-        workspace_area.bottom() - height,
+        workspace_area.bottom() - 1,
         workspace_area.width,
-        height,
-    );
-    hits.new_workspace = button;
-    // Match the plugin's ANSI cyan outline and red mnemonic.
-    if height == 3 {
-        Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Color::Indexed(6)))
-            .render(button, buffer);
-    }
-    put_text(
-        buffer,
-        button.x + button.width / 2,
-        button.y + height / 2,
         1,
-        "+",
-        Style::default()
-            .fg(Color::Indexed(9))
-            .add_modifier(Modifier::BOLD),
     );
+    super::render_add_button(buffer, hits.new_workspace, palette);
 }
 
 pub(crate) fn render_sidebar(
@@ -334,17 +307,13 @@ pub(crate) fn render_sidebar(
     );
 
     let entries = workspace_entries(snapshot, state.collapsed_groups);
-    let footer_rows = super::sidebar::workspace_footer_rows(
-        workspace_area,
-        config.mouse_capture && menu_in_activity,
-    );
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
         workspace_area.width,
         workspace_area
             .height
-            .saturating_sub(WORKSPACE_HEADER_ROWS + footer_rows),
+            .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
     );
     hits.workspace_body = body;
     let row_heights = entries
@@ -514,7 +483,7 @@ pub(crate) fn render_sidebar(
     }
 
     if config.mouse_capture && menu_in_activity {
-        render_new_workspace_button(buffer, workspace_area, hits);
+        render_new_workspace_button(buffer, workspace_area, hits, palette);
     } else if config.mouse_capture {
         let footer_y = workspace_area.bottom().saturating_sub(1);
         hits.new_workspace = Rect::new(

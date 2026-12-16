@@ -261,6 +261,78 @@ fn dock_mouse_release_survives_focus_and_popup_transition() {
 }
 
 #[test]
+fn native_transfer_path_input_owns_prefix_until_dismissed() {
+    let mut state = open_dock();
+    let frame = state.dock_frame.take().unwrap().frame;
+    state.set_remote_dock_frame(Some(frame.clone()), false, None, true);
+    state.set_dock_focused(true, &mut ClientShellInput::default());
+    let input = state.handle_input_bytes(b"\x02");
+    assert!(!input.dock_events.is_empty());
+    assert_eq!(state.mode, ClientShellMode::Terminal);
+    state.set_remote_dock_frame(Some(frame), false, None, false);
+    state.handle_input_bytes(b"\x02");
+    assert_eq!(state.mode, ClientShellMode::Prefix);
+}
+
+#[test]
+fn native_transfer_divider_captures_only_its_own_drag_until_release() {
+    use crate::protocol::{ClientMouseButton, ClientMouseKind};
+
+    let mut state = open_dock();
+    let area = state.hits.dock_surface;
+    let frame = state.dock_frame.take().unwrap().frame;
+    state.set_remote_dock_frame(Some(frame), false, Some(8), false);
+    let down = |row| {
+        click(
+            MouseEventKind::Down(MouseButton::Left),
+            area.x,
+            area.y + row,
+        )
+    };
+    let ordinary = state.handle_raw_events(vec![
+        down(7),
+        click(MouseEventKind::Up(MouseButton::Left), area.x, area.y + 7),
+    ]);
+    assert_eq!(ordinary.dock_events.len(), 1);
+    assert!(state.dock_mouse_gesture.is_none());
+
+    let input = state.handle_raw_events(vec![
+        down(8),
+        click(MouseEventKind::Drag(MouseButton::Left), area.right() + 3, 0),
+        click(MouseEventKind::Up(MouseButton::Left), 0, area.bottom()),
+    ]);
+    assert!(input.requests.is_empty());
+    assert!(state.dock_mouse_gesture.is_none());
+    assert_eq!(input.dock_events.len(), 3);
+    for ((id, event), (kind, column, row)) in input.dock_events.iter().zip([
+        (ClientMouseKind::Down(ClientMouseButton::Left), 0, 8),
+        (
+            ClientMouseKind::Drag(ClientMouseButton::Left),
+            area.width - 1,
+            0,
+        ),
+        (
+            ClientMouseKind::Up(ClientMouseButton::Left),
+            0,
+            area.height - 1,
+        ),
+    ]) {
+        assert_eq!(id, "instance-a");
+        let ClientPaneInputEvent::Mouse {
+            kind: actual,
+            position,
+            geometry: None,
+            ..
+        } = event
+        else {
+            panic!("expected cell-based dock mouse input");
+        };
+        assert_eq!(*actual, kind);
+        assert_eq!(*position, ClientMousePosition::Cell { column, row });
+    }
+}
+
+#[test]
 fn dock_divider_drag_resizes_central_and_plugin_surfaces() {
     let mut state = open_dock();
     let divider = state.hits.dock_divider;
@@ -685,10 +757,11 @@ fn activity_labels_adapt_without_losing_menu_or_workspace_controls() {
         );
         let menu = state.hits.global_launcher;
         assert_eq!(menu.bottom(), height - u16::from(height >= 6));
-        assert!(lines.iter().any(|line| line.contains('☰')));
+        assert!(lines.iter().any(|line| line.contains("...")));
     }
     let new = state.hits.new_workspace;
     assert!(new.width > 5);
+    assert_eq!(new.height, 1);
     let menu = state.hits.global_launcher;
     state.handle_raw_events(vec![click(
         MouseEventKind::Down(MouseButton::Left),
@@ -948,4 +1021,82 @@ fn remote_file_preview_uses_endpoint_text_and_clears_on_root_change() {
     browser.reset(false);
     browser.reconcile(&mut state, (106, 30), flags, &mut outcome);
     assert!(state.file_preview.is_none());
+}
+
+#[test]
+fn native_context_menu_outside_press_and_release_do_not_reach_pane() {
+    use crate::client::remote_browser::RemoteBrowser;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let mut browser = RemoteBrowser::default();
+    let mut outcome = ClientShellInput::default();
+    let flags = [true, true, false, false];
+    browser.reconcile(&mut state, (106, 30), flags, &mut outcome);
+    state.set_dock_visible(true, &mut outcome);
+    browser.reset(false);
+    browser.set_root("/repo".into());
+    browser.reconcile(&mut state, (106, 30), flags, &mut outcome);
+    state.set_pane_surface(surface());
+    state.compose(106, 30).unwrap();
+    let dock = state.hits.dock_surface;
+    let pane = state.layout(106, 30).pane_surface;
+    for batched in [false, true] {
+        let right = click(
+            MouseEventKind::Down(MouseButton::Right),
+            dock.x + 1,
+            dock.y + 1,
+        );
+        let mut events = vec![right];
+        if !batched {
+            let input = state.handle_raw_events(std::mem::take(&mut events));
+            browser.input(input.dock_events);
+            browser.reconcile(&mut state, (106, 30), flags, &mut outcome);
+            assert!(browser.menu_open());
+        }
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            events.push(click(kind, pane.x + 2, pane.y + 2));
+        }
+        let input = state.handle_raw_events(events);
+        assert!(input.requests.is_empty());
+        browser.input(input.dock_events);
+        assert!(!browser.menu_open());
+        assert!(state.dock_is_focused());
+        browser.reconcile(&mut state, (106, 30), flags, &mut outcome);
+    }
+}
+
+#[test]
+fn desktop_hover_preserves_active_tab_and_clears_on_leave() {
+    let mut state = open_dock();
+    let mut snap = snapshot();
+    let mut second = snap.tabs[0].clone();
+    second.tab_id = "tab_2".into();
+    second.focused = false;
+    snap.tabs.push(second);
+    state.set_snapshot(Box::new(snap));
+    let frame =
+        |state: &mut ClientShellState| state.compose(106, 30).unwrap().to_ratatui_buffer().unwrap();
+    let before = frame(&mut state);
+    let active = state.hits.tabs[0].0;
+    for rect in [
+        state.hits.tabs[1].0,
+        state.hits.new_tab,
+        state.hits.new_workspace,
+    ] {
+        assert_eq!(rect.height, 1);
+        let moved = state.handle_raw_events(vec![click(MouseEventKind::Moved, rect.x, rect.y)]);
+        assert!(moved.repaint && moved.requests.is_empty());
+        let after = frame(&mut state);
+        assert_eq!(after[(active.x, active.y)], before[(active.x, active.y)]);
+        assert_eq!(
+            after[(rect.right() - 1, rect.y)].bg,
+            state.config.palette.active_row_bg
+        );
+        state.handle_raw_events(vec![click(MouseEventKind::Moved, 0, 0)]);
+        let left = frame(&mut state);
+        assert_eq!(left[(rect.x, rect.y)], before[(rect.x, rect.y)]);
+    }
 }

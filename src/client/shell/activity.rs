@@ -15,7 +15,7 @@ fn buttons(area: Rect, search: SearchActivity) -> [(Rect, &'static str); 4] {
     let has_search = search != SearchActivity::Unavailable;
     let count = 3 + u16::from(has_search);
     let mut extra = area.height.saturating_sub(count);
-    let mut labels = ["▦", "▤", if has_search { "⌕" } else { "" }, "☰"];
+    let mut labels = ["▦", "▤", if has_search { "⌕" } else { "" }, "..."];
     for (label, name) in labels.iter_mut().zip(["HERDR", "WORKSPACE", "SEARCH"]) {
         let cost = name.len() as u16 - 1;
         if label.is_empty() || extra < cost {
@@ -32,7 +32,12 @@ fn buttons(area: Rect, search: SearchActivity) -> [(Rect, &'static str); 4] {
         if label.is_empty() {
             return (Rect::default(), label);
         }
-        let height = label.chars().count() as u16 + padding * 2;
+        let rows = if index == 3 {
+            1
+        } else {
+            label.chars().count() as u16
+        };
+        let height = rows + padding * 2;
         if index == 3 {
             y = area.bottom() - height;
         }
@@ -75,6 +80,7 @@ pub(super) fn render_activity(
     hits: &mut ShellHitMap,
     snapshot: Option<&ClientShellSnapshot>,
     search: SearchActivity,
+    hover: Option<usize>,
 ) {
     if layout.content != buffer.area {
         render_frame(buffer, layout, Style::default().fg(config.palette.overlay0));
@@ -103,22 +109,35 @@ pub(super) fn render_activity(
         }
         let style = if active[index] {
             let style = Style::default()
-                .bg(palette.active_row_bg)
-                .fg(palette.accent);
+                .bg(palette.accent)
+                .fg(palette.accent_foreground())
+                .add_modifier(Modifier::BOLD);
             buffer.set_style(rect, style);
-            for row in rect.y..rect.bottom() {
-                render::put_text(buffer, rect.x, row, 1, "▎", style);
-            }
-            style.add_modifier(Modifier::BOLD)
-        } else if index == 3 {
-            let style = Style::default().bg(palette.surface0).fg(palette.accent);
+            style
+        } else if hover == Some(index) {
+            let style = Style::default().bg(palette.active_row_bg).fg(palette.text);
             buffer.set_style(rect, style);
-            style.add_modifier(Modifier::BOLD)
+            style
         } else {
             Style::default().fg(palette.overlay1)
         };
+        let style = if hover == Some(index) && active[index] {
+            style.add_modifier(Modifier::UNDERLINED)
+        } else {
+            style
+        };
         let x = rect.x + rect.width / 2;
-        if label.is_ascii() {
+        if index == 3 {
+            // U+2630 occupies one or two cells depending on the terminal.
+            render::put_text(
+                buffer,
+                rect.x + rect.width.saturating_sub(3) / 2,
+                rect.y + rect.height / 2,
+                rect.width.min(3),
+                label,
+                style,
+            );
+        } else if label.is_ascii() {
             let top = rect.y + (rect.height - label.len() as u16) / 2;
             for (offset, letter) in label.chars().enumerate() {
                 buffer[(x, top + offset as u16)]
@@ -166,6 +185,16 @@ impl ClientShellState {
         }
     }
 
+    pub(super) fn activity_at(&self, point: (u16, u16)) -> Option<usize> {
+        let area = self.hits.activity;
+        if !contains(area, point) {
+            return None;
+        }
+        buttons(area, self.search_activity)
+            .iter()
+            .position(|(rect, _)| contains(*rect, point))
+    }
+
     pub(super) fn handle_activity_click(
         &mut self,
         point: (u16, u16),
@@ -179,10 +208,7 @@ impl ClientShellState {
             self.chrome_drag = Some(ClientChromeDrag::ActivityWidth);
             return true;
         }
-        let Some(button) = buttons(area, self.search_activity)
-            .iter()
-            .position(|(rect, _)| contains(*rect, point))
-        else {
+        let Some(button) = self.activity_at(point) else {
             return true;
         };
         if button < 3 && self.mode != ClientShellMode::Terminal {

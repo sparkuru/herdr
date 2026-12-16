@@ -1,11 +1,13 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Button {
+pub(super) enum Button {
     Files,
     Git,
     Pin,
     Refresh,
+    Menu,
+    SearchOption(usize),
 }
 
 /// Geometry in zero-based terminal cells, shared by drawing and mouse input.
@@ -20,9 +22,9 @@ fn toolbar(width: u16, pinned: bool) -> [(Button, u16, &'static str); 4] {
         ];
     }
     let (files, git) = if width >= 16 {
-        ("[Files]", "[Git]")
+        (" Files ", " Git ")
     } else {
-        ("[F]", "[G]")
+        (" F ", " G ")
     };
     let space = width - (files.len() + git.len()) as u16 - 3;
     let margin = u16::from(space >= 3);
@@ -46,6 +48,31 @@ impl RemoteBrowser {
         )
     }
 
+    pub(super) fn toolbar_hover(&mut self, x: u16, y: u16) {
+        let Some(size) = self.size else { return };
+        let hover = if x >= size.cols {
+            None
+        } else if self.mode == Mode::Search {
+            self.search_layout(size.cols, size.rows)
+                .option_at(x, y)
+                .map(Button::SearchOption)
+        } else if y == 0 {
+            toolbar(size.cols, self.pinned)
+                .into_iter()
+                .find_map(|(button, start, label)| {
+                    (start..start + label.chars().count() as u16)
+                        .contains(&x)
+                        .then_some(button)
+                })
+        } else if y == 1 && self.mode == Mode::Files && size.rows >= 4 && x >= size.cols - 3 {
+            Some(Button::Menu)
+        } else {
+            None
+        };
+        self.hover_dirty |= self.hover != hover;
+        self.hover = hover;
+    }
+
     pub(super) fn toolbar_click(&mut self, width: u16, x: u16) {
         for (button, start, label) in toolbar(width, self.pinned) {
             if !(start..start + label.chars().count() as u16).contains(&x) {
@@ -57,6 +84,9 @@ impl RemoteBrowser {
                     self.select_mode(Mode::Git);
                 }
                 Button::Pin => self.toggle_pin(),
+                Button::Refresh if !self.local && self.mode == Mode::Files => {
+                    self.request_refresh()
+                }
                 Button::Refresh => self.refresh(),
                 _ => {}
             }
@@ -67,9 +97,21 @@ impl RemoteBrowser {
     pub(super) fn draw_toolbar(&self, buffer: &mut Buffer, palette: &Palette, normal: Style) {
         let accent = normal.fg(palette.accent).add_modifier(Modifier::BOLD);
         let muted = normal.fg(palette.overlay1);
+        let hover = normal
+            .bg(palette.active_row_bg)
+            .add_modifier(Modifier::BOLD);
         for (button, x, label) in toolbar(buffer.area.width, self.pinned) {
             if matches!(button, Button::Pin | Button::Refresh) {
-                buffer.set_string(x, 0, label, accent);
+                buffer.set_string(
+                    x,
+                    0,
+                    label,
+                    if self.hover == Some(button) {
+                        hover.fg(palette.accent)
+                    } else {
+                        accent
+                    },
+                );
                 continue;
             }
             let active = (button == Button::Files) == (self.mode == Mode::Files);
@@ -80,12 +122,12 @@ impl RemoteBrowser {
                     .add_modifier(Modifier::BOLD)
             } else if button == Button::Git && !self.tools.is_some_and(|t| t.0) {
                 muted
+            } else if self.hover == Some(button) {
+                hover
             } else {
                 normal
             };
-            buffer.set_string(x, 0, label, muted);
-            let offset = u16::from(label.starts_with('['));
-            buffer.set_string(x + offset, 0, label.trim_matches(['[', ']']), style);
+            buffer.set_string(x, 0, label, style);
         }
         if buffer.area.height >= 4 {
             let style = if self.pinned {
@@ -93,7 +135,35 @@ impl RemoteBrowser {
             } else {
                 normal.add_modifier(Modifier::BOLD)
             };
-            line(buffer, 1, &self.root_label(), style);
+            if self.mode == Mode::Files {
+                let end = buffer.area.width - 3;
+                if self.refreshing() {
+                    let status = "Refreshing…";
+                    let start = end.saturating_sub(status.chars().count() as u16);
+                    buffer.set_stringn(
+                        0,
+                        1,
+                        self.root_label(),
+                        usize::from(start.saturating_sub(1)),
+                        style,
+                    );
+                    buffer.set_stringn(start, 1, status, usize::from(end), accent);
+                } else {
+                    buffer.set_stringn(0, 1, self.root_label(), usize::from(end), style);
+                }
+                buffer.set_string(
+                    end,
+                    1,
+                    " … ",
+                    if self.hover == Some(Button::Menu) {
+                        hover
+                    } else {
+                        accent
+                    },
+                );
+            } else {
+                line(buffer, 1, &self.root_label(), style);
+            }
         }
     }
 }
@@ -116,9 +186,9 @@ mod tests {
                 if width < 10 {
                     "F"
                 } else if width < 16 {
-                    "[F]"
+                    " F "
                 } else {
-                    "[Files]"
+                    " Files "
                 }
             );
             assert!(git + label.len() as u16 <= pin && pin < refresh && refresh < width);

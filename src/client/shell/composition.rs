@@ -20,6 +20,44 @@ fn restore_mode_bar(
 }
 
 impl ClientShellState {
+    fn render_control_hover(&self, buffer: &mut Buffer) {
+        if self.overlay.is_some() || self.chrome_drag.is_some() || self.outer_focused == Some(false)
+        {
+            return;
+        }
+        let Some((control, point)) = self.control_pointer else {
+            return;
+        };
+        let rect = match control {
+            HoverControl::NewWorkspace => self.hits.new_workspace,
+            HoverControl::NewTab => self.hits.new_tab,
+            HoverControl::Tab(index) => {
+                let Some((rect, id)) = self.hits.tabs.get(index) else {
+                    return;
+                };
+                if self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.focused_tab_id.as_ref())
+                    == Some(id)
+                {
+                    return;
+                }
+                *rect
+            }
+        };
+        let palette = &self.config.palette;
+        if super::contains(rect, point) {
+            buffer.set_style(
+                rect,
+                Style::default()
+                    .bg(palette.active_row_bg)
+                    .fg(palette.text)
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
+    }
+
     fn compose_unavailable(
         &mut self,
         cols: u16,
@@ -110,7 +148,9 @@ impl ClientShellState {
             &mut self.hits,
             self.snapshot.as_deref(),
             self.search_activity,
+            self.activity_hover,
         );
+        self.render_control_hover(&mut buffer);
         if self.config.auto_space_colors
             && self.config.mouse_capture
             && super::space_colors::background_available(
@@ -291,6 +331,7 @@ impl ClientShellState {
             &mut self.hits,
             self.snapshot.as_deref(),
             self.search_activity,
+            self.activity_hover,
         );
         if !layout.dock_surface.is_empty() {
             if self.config.mouse_capture {
@@ -322,6 +363,7 @@ impl ClientShellState {
                 );
             }
         }
+        self.render_control_hover(&mut buffer);
         if self.config.auto_space_colors
             && self.config.mouse_capture
             && super::space_colors::background_available(

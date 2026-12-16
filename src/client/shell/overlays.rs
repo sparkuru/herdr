@@ -219,7 +219,7 @@ pub(crate) fn render_context_menu(
     })
 }
 
-fn panel(
+pub(crate) fn panel(
     b: &mut Buffer,
     a: Rect,
     c: ratatui::style::Color,

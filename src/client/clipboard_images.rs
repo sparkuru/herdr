@@ -254,6 +254,7 @@ fn recognized_image_extension(extension: &str) -> Option<&'static str> {
 }
 
 use super::endpoint::{ClientEndpointId, EndpointRegistry, EndpointSendOutcome};
+use super::shell::{ImageRecovery, StagedPaneImage};
 use super::ClientState;
 use crate::protocol::image_receipt::{self, Action, Outcome, Reply, Request};
 use std::time::{Duration, Instant};
@@ -314,9 +315,16 @@ impl Receipts {
         });
     }
 
+    fn clear_image(&mut self, state: &mut ClientState) {
+        self.latest = None;
+        if let Some(shell) = state.shell.as_mut() {
+            shell.staged_image = None;
+        }
+    }
+
     fn unknown(&mut self, state: &mut ClientState) {
         self.pending = None;
-        self.latest = None;
+        self.clear_image(state);
         notice(
             state,
             "Image paste result unknown",
@@ -378,9 +386,10 @@ impl Receipts {
                 target: target.clone(),
             },
         };
+        self.clear_image(state);
         self.latest = Some(Receipt {
             endpoint,
-            boot: boot.into(),
+            boot: request.boot.clone(),
             generation,
             target: target.clone(),
             image: self.serial,
@@ -426,8 +435,9 @@ impl Receipts {
         {
             if self.pending.is_some() {
                 self.unknown(state);
+            } else {
+                self.clear_image(state);
             }
-            self.latest = None;
             return delay;
         }
         let Some(pending) = self.pending.as_ref() else {
@@ -451,26 +461,63 @@ impl Receipts {
         if key.modifiers != (KeyModifiers::CONTROL | KeyModifiers::ALT) {
             return false;
         }
-        let Some(receipt) = self.latest.as_ref() else {
-            return false;
-        };
-        let (operation, action) = match key.code {
-            KeyCode::Char('y') => (
-                Operation::Copy,
-                Action::Copy {
-                    image: receipt.image,
-                },
-            ),
-            KeyCode::Char('i') => (
-                Operation::Reinsert,
-                Action::Reinsert {
-                    image: receipt.image,
-                },
-            ),
+        let request = match key.code {
+            KeyCode::Char('y') => ImageRecovery::Copy,
+            KeyCode::Char('i') => ImageRecovery::Reinsert,
             _ => return false,
         };
-        if key.kind != KeyEventKind::Press || self.pending.is_some() {
-            return true;
+        if self.latest.is_none() {
+            return false;
+        }
+        if key.kind == KeyEventKind::Press {
+            self.recover_image(state, endpoints, target, request);
+        }
+        true
+    }
+
+    pub(super) fn recover_from_menu(
+        &mut self,
+        state: &mut ClientState,
+        endpoints: &mut EndpointRegistry,
+        remote_client_process: bool,
+        activation_pending: bool,
+    ) {
+        let Some(shell) = state.shell.as_mut() else {
+            return;
+        };
+        let Some(staged) = shell.staged_image.as_mut() else {
+            return;
+        };
+        let Some(request) = staged.request.take() else {
+            return;
+        };
+        if activation_pending
+            || self.latest.as_ref().is_none_or(|r| r.image != staged.image)
+            || !endpoint_accepts_local_images(
+                remote_client_process,
+                endpoints.active_id(),
+                endpoints.active_surface_available(),
+            )
+        {
+            return;
+        }
+        if let Some(target) = shell.clipboard_image_target() {
+            self.recover_image(state, endpoints, &target, request);
+        }
+    }
+
+    fn recover_image(
+        &mut self,
+        state: &mut ClientState,
+        endpoints: &mut EndpointRegistry,
+        target: &ClientClipboardImageTarget,
+        request: ImageRecovery,
+    ) {
+        let Some(receipt) = self.latest.as_ref() else {
+            return;
+        };
+        if self.pending.is_some() {
+            return;
         }
         if &receipt.target != target
             || endpoints.active_id() != &receipt.endpoint
@@ -486,8 +533,13 @@ impl Receipts {
                 "Image action unavailable",
                 "Return to the original terminal",
             );
-            return true;
+            return;
         }
+        let image = receipt.image;
+        let (operation, action) = match request {
+            ImageRecovery::Copy => (Operation::Copy, Action::Copy { image }),
+            ImageRecovery::Reinsert => (Operation::Reinsert, Action::Reinsert { image }),
+        };
         let boot = receipt.boot.clone();
         self.start(operation);
         if !control(
@@ -500,7 +552,6 @@ impl Receipts {
         ) {
             self.unknown(state);
         }
-        true
     }
 
     pub(super) fn receive(
@@ -529,7 +580,7 @@ impl Receipts {
         self.pending = None;
         match result {
             Outcome::StageFailed if operation == Operation::Paste => {
-                self.latest = None;
+                self.clear_image(state);
                 notice(
                     state,
                     "Image staging failed",
@@ -538,7 +589,7 @@ impl Receipts {
             }
             Outcome::Rejected => {
                 if operation == Operation::Paste {
-                    self.latest = None;
+                    self.clear_image(state);
                 }
                 notice(
                     state,
@@ -547,20 +598,32 @@ impl Receipts {
                 );
             }
             Outcome::Expired => {
-                self.latest = None;
+                self.clear_image(state);
                 notice(state, "Image expired", "Temporary file unavailable");
             }
             Outcome::Staged { queued } if operation != Operation::Copy => {
+                if let (Some(shell), ClientClipboardImageTarget::Pane(pane_id)) =
+                    (state.shell.as_mut(), &receipt.target)
+                {
+                    shell.staged_image = Some(StagedPaneImage {
+                        pane_id: pane_id.clone(),
+                        image: receipt.image,
+                        request: None,
+                    });
+                }
                 let title = if queued {
                     "Image staged · path queued"
                 } else {
                     "Image staged · path not queued"
                 };
-                notice(
-                    state,
-                    title,
-                    "Ctrl+Alt+Y copy · Ctrl+Alt+I reinsert · temporary",
-                );
+                let hint = match &receipt.target {
+                    ClientClipboardImageTarget::Pane(_) => "Temporary · right-click pane for path",
+                    ClientClipboardImageTarget::Popup(_)
+                    | ClientClipboardImageTarget::DirectTerminal => {
+                        "Ctrl+Alt+Y copy · Ctrl+Alt+I reinsert · temporary"
+                    }
+                };
+                notice(state, title, hint);
             }
             Outcome::CopyPath(path)
                 if operation == Operation::Copy
@@ -634,6 +697,9 @@ mod receipt_tests {
         );
         assert!(receipts.pending.is_none());
         assert_eq!(receipts.latest.as_ref().unwrap().image, 1);
+        let staged = state.shell.as_ref().unwrap().staged_image.as_ref().unwrap();
+        assert_eq!(staged.pane_id, "1");
+        assert_eq!(staged.image, 1);
         receipts.start(Operation::Reinsert);
         receipts.receive(
             &mut state,
@@ -642,6 +708,7 @@ mod receipt_tests {
             &reply("current", 2, Outcome::Expired),
         );
         assert!(receipts.latest.is_none());
+        assert!(state.shell.as_ref().unwrap().staged_image.is_none());
         assert!(receipts.pending.is_none());
     }
 }

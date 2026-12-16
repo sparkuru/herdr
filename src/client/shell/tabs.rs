@@ -167,14 +167,7 @@ pub(crate) fn render_tab_bar(
         );
     }
     if mouse_chrome {
-        put_text(
-            buffer,
-            hits.new_tab.x,
-            area.y,
-            hits.new_tab.width,
-            " + ",
-            Style::default().fg(palette.overlay1).bg(palette.panel_bg),
-        );
+        render_add_button(buffer, hits.new_tab, palette);
     }
 
     if first_visible.is_some_and(|index| index > 0) {

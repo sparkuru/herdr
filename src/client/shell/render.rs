@@ -9,6 +9,7 @@ mod tabs;
 
 pub(super) use super::agent_sidebar::{ordered_agent_pane_ids, render_agent_panel};
 pub(super) use super::aggregate_navigation::navigator_rows as client_navigator_rows;
+pub(crate) use overlays::panel as draw_menu_panel;
 pub(super) use overlays::{render_client_overlay, render_context_menu, render_global_menu};
 pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
 pub(super) use tabs::{render_tab_bar, tab_bar_status_width};
@@ -26,6 +27,35 @@ pub(in crate::client::shell) fn render_sidebar_background(
             cell.set_style(Style::default().fg(palette.surface_dim));
         }
     }
+}
+
+pub(super) fn render_add_button(buffer: &mut Buffer, rect: Rect, palette: &Palette) {
+    if !rect.is_empty() {
+        put_text(
+            buffer,
+            rect.x + rect.width / 2,
+            rect.y,
+            1,
+            "+",
+            Style::default().fg(palette.overlay1),
+        );
+    }
+}
+
+pub(super) fn control_at(hits: &ShellHitMap, point: (u16, u16)) -> Option<HoverControl> {
+    if super::contains(hits.new_workspace, point) {
+        return Some(HoverControl::NewWorkspace);
+    }
+    if super::contains(hits.new_tab, point) {
+        return Some(HoverControl::NewTab);
+    }
+    if hits.tabs.first()?.0.y != point.1 {
+        return None;
+    }
+    hits.tabs
+        .iter()
+        .position(|(rect, _)| super::contains(*rect, point))
+        .map(HoverControl::Tab)
 }
 
 pub(super) fn sidebar_hover_rect(hits: &ShellHitMap, point: (u16, u16)) -> Option<Rect> {

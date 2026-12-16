@@ -64,11 +64,21 @@ The local native panel follows the first pane in the tab's unzoomed layout. Pres
 
 Use a direct terminal with Kitty graphics and a measured cell size. On an unfamiliar terminal Herdr asks once about inline graphics without displaying a test image. A missing or negative reply leaves text browsing available. The query never grants shared-file access. SSH, tmux and screen remain excluded. Set `terminal.kitty_graphics = false` to disable graphics and the query. The read-only `status` command does not probe the terminal and may report unknown.
 
-In **Files**, highlight a file or folder and click **Paths** or press `a` on a server with `files.path.v1`. Choose `1` or `2` to copy the absolute or root-relative path to your local clipboard. Choose `3` or `4` to insert the corresponding path into the original Unix pane with POSIX shell quoting, without pressing Enter. Relative paths start at the browsed root, which can differ from the shell directory when pinned. **Path queued** confirms the terminal accepted input into its queue. If the result is unknown, check the pane before trying again. These actions create no remote files.
+Right-click a file or folder in **Files** for path actions. On SSH, choose **Download** on a file or **Upload here** on a folder. Use **…** beside the folder name for **Upload to root**, **Transfers** and **Actions** when available. Keyboard shortcuts remain available.
+
+In **Files**, highlight a file or folder and choose **…** → **Paths** or press `a` on a server with `files.path.v1`. Choose `1` or `2` to copy the absolute or root-relative path to your local clipboard. Choose `3` or `4` to insert the corresponding path into the original Unix pane with POSIX shell quoting, without pressing Enter. Relative paths start at the browsed root, which can differ from the shell directory when pinned. **Path queued** confirms the terminal accepted input into its queue. If the result is unknown, check the pane before trying again. These actions create no remote files.
 
 For complete files, press `d` on a remote file, `u` on a destination folder or `U` for the browsing root. Enter an absolute local destination filename for downloads or an absolute local source filename for uploads. Press Enter to confirm, Esc to dismiss the prompt or `x` to cancel a transfer. Only ordinary files are supported. Receiving requires Linux and a filesystem supporting anonymous temporary files. Existing names are never replaced. If completion is unknown, inspect the destination before retrying. Each direction requires separate server support. The preview limit does not apply to transfers.
 
-In remote **Files**, press `t` to open **Transfers**. It shows the active file, destination, progress, average speed and waiting count. Use ↑ and ↓ to review the last 64 results held in this client for the current target. Press `r` to retry a known failure, `c` to copy a completed file's path, or `i` to insert a remote path into its original pane. Unknown results cannot be replayed. Esc returns to Files. Changing the target clears this history.
+Click **Transfers** to expand the collapsed panel below the file tree. Drag the divider to resize it. Scroll through active, queued and finished tasks with the mouse wheel or arrow keys. Right-click a result to retry a known failure, copy a path or insert a remote path. Choose **Stage** to temporarily stage the next drop. Review the destination before choosing **Confirm all**.
+
+Click **Upload** to send a file to the workspace root, or right-click a folder and choose **Upload here**. Check **Destination**, paste the absolute local path, then click **Upload** or **Cancel**. The file tree and recent transfers stay visible when space permits. Dropping several files at once or adding a second file opens **Review** for the same destination.
+
+Click **Refresh** to update the tree without stopping transfers. Successful uploads refresh their destination after the batch. Consecutive identical failures share a row. Select **Details** to read the original error and **Back** to return. Click **Clear** to remove finished records from the list. Files, active transfers and queued tasks are unaffected.
+
+With **Transfers** focused, drop local files to review an upload to the workspace root. With the file tree focused, drops target the selected folder. Drop more files into **Review** to append them to the same destination, up to 16 files per batch. Check the destination before choosing **Confirm all**.
+
+In remote **Files**, press `t` to open **Transfers**. It shows the active file, destination, progress, current speed, estimated time remaining when space permits, and waiting count. Use ↑ and ↓ to review the last 64 results held in this client for the current target. Press `r` to retry a known failure, `c` to copy a completed file's path, or `i` to insert a remote path into its original pane. Unknown results cannot be replayed. Esc returns to Files. Changing the target clears this history.
 
 For a batch, select a remote folder and drop local paths into the focused Files panel. The terminal must send the paths as a bracketed paste. Use absolute paths, quoting or escaping spaces. Review each item with ↑ and ↓. Enter confirms the entire batch and Esc cancels before reading any file. Each batch accepts at most 16 files and 256 MiB. Files transfer one at a time. Press `x` to cancel the active and waiting transfers. Completed saves remain in place. To limit average speed, set `HERDR_TRANSFER_KIB_PER_SECOND` to an integer of at least 8 before launching Herdr.
 
@@ -94,6 +104,8 @@ command = "git grep -n -e"
 argument = true
 ```
 
+Choose a favorite from **… → Actions**. In the preview, choose **Insert** to leave the command at the prompt. To submit it, choose **Run...** and then **Execute**.
+
 Focus a pane with an empty shell prompt, open **Files** and press uppercase `A`. Type part of the name, select with ↑ or ↓ and press Enter. With `argument = true`, type a single-line argument and press Enter. Herdr appends it as one POSIX shell-quoted word. Omit `argument` for a fixed command.
 
 Review the pane and full command. A pinned Files root does not change the shell's working directory. Press Enter to insert without submitting, or press `r` and then uppercase `Y` to submit. Esc cancels. If the preview does not fit, enlarge the panel before continuing.
@@ -103,6 +115,8 @@ Review the pane and full command. A pinned Files root does not change the shell'
 Sidebar width, section split, collapsed groups, and agent sorting are saved locally for each remote target and session. Reattaching to the same target and session restores these preferences. Different SSH aliases or sessions have separate preferences.
 
 In this mode, the remote server owns the running panes and sends their terminal content and session state over SSH. Your local Herdr draws the UI, including its sidebar, menus, and theme. Because the client runs locally, Herdr can bridge local desktop features such as image clipboard paste into the remote session by copying the image to a remote temp file and pasting that path.
+
+With a valid receipt, right-click the original focused pane and choose **Copy image path** or **Insert image path**. If the terminal application handles right-clicks, use the shortcuts below.
 
 With `clipboard.image.receipt.v1`, Herdr reports separately whether the image was saved temporarily and whether the pane queued its path. For the latest staged image, return to the original pane and press Ctrl+Alt+Y to copy the path to your local clipboard or Ctrl+Alt+I to insert it again without uploading. Both require the temporary file to still exist. If there is no receipt, check the pane before retrying. Disconnecting removes the image. Use a folder upload to keep a file for a background job.
 

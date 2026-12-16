@@ -689,6 +689,9 @@ impl ClientShellState {
 
         match self.mode {
             ClientShellMode::Terminal => {
+                if self.dock_path_input && self.dock_is_focused() {
+                    return self.focused_terminal_target();
+                }
                 if let Some(binding) =
                     crate::input::resolve_direct_binding(&self.config.keybinds.keybinds, key)
                 {

@@ -378,6 +378,38 @@ fn context_menus_capture_stable_targets_and_route_actions() {
 }
 
 #[test]
+fn pane_context_menu_cannot_recover_a_replacement_image() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.staged_image = Some(StagedPaneImage {
+        pane_id: "pane_1".into(),
+        image: 7,
+        request: None,
+    });
+    state.open_pane_context_menu("pane_1".into(), 3, 4);
+    let Some(ClientShellOverlay::ContextMenu(menu)) = &state.overlay else {
+        panic!("expected pane menu");
+    };
+    let insert = menu
+        .items()
+        .iter()
+        .position(|item| {
+            item.action == ClientContextMenuAction::RecoverImage(7, ImageRecovery::Reinsert)
+        })
+        .expect("insert staged image path");
+    state.staged_image.as_mut().unwrap().image = 8;
+    state.activate_context_menu_item(insert, &mut ClientShellInput::default());
+    assert!(state.staged_image.as_ref().unwrap().request.is_none());
+
+    state.open_pane_context_menu("pane_1".into(), 3, 4);
+    state.activate_context_menu_item(insert, &mut ClientShellInput::default());
+    assert_eq!(
+        state.staged_image.as_ref().unwrap().request,
+        Some(ImageRecovery::Reinsert)
+    );
+}
+
+#[test]
 fn global_menu_opens_from_sidebar_and_routes_client_actions() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot()));

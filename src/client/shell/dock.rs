@@ -16,7 +16,16 @@ impl ClientShellState {
         self.snapshot.as_deref()
     }
 
-    pub(crate) fn set_remote_dock_frame(&mut self, frame: Option<FrameData>) {
+    pub(crate) fn set_remote_dock_frame(
+        &mut self,
+        frame: Option<FrameData>,
+        menu_open: bool,
+        divider_row: Option<u16>,
+        path_input: bool,
+    ) {
+        self.dock_menu_open = menu_open;
+        self.dock_transfer_divider = divider_row;
+        self.dock_path_input = path_input;
         self.remote_dock = frame;
     }
 
@@ -74,7 +83,8 @@ impl ClientShellState {
         }
         self.clear_file_preview();
         self.dock_instance_id = instance_id;
-        self.remote_dock = None;
+        self.set_remote_dock_frame(None, false, None, false);
+        self.native_dock_pointer = false;
         self.dock_frame = None;
         self.dock_notice = None;
         self.dock_context = None;
@@ -154,7 +164,8 @@ impl ClientShellState {
         }
         self.dock_context = None;
         self.dock_frame = None;
-        self.remote_dock = None;
+        self.set_remote_dock_frame(None, false, None, false);
+        self.native_dock_pointer = false;
     }
 
     /// Context is the server's full, ordered replacement for this instance.
@@ -469,6 +480,42 @@ impl ClientShellState {
         )
     }
 
+    // The native surface owns its popup. Report leaving only once, and consume
+    // the closing press before any underlying terminal or sidebar can act.
+    pub(super) fn native_dock_outside(
+        &mut self,
+        mouse: MouseEvent,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        if self.remote_dock.is_none()
+            || super::contains(self.hits.dock_surface, (mouse.column, mouse.row))
+        {
+            return false;
+        }
+        let close = (self.dock_menu_open || outcome.native_menu_press)
+            && matches!(mouse.kind, MouseEventKind::Down(_));
+        if close || (mouse.kind == MouseEventKind::Moved && self.native_dock_pointer) {
+            self.native_dock_pointer = false;
+            let Some(id) = self.dock_instance_id.as_deref() else {
+                return false;
+            };
+            self.push_dock_mouse_event(
+                id,
+                mouse,
+                ClientMousePosition::Cell {
+                    column: u16::MAX,
+                    row: u16::MAX,
+                },
+                None,
+                outcome,
+            );
+            if let MouseEventKind::Down(button) = mouse.kind {
+                self.preview_release = Some(button);
+            }
+        }
+        close
+    }
+
     pub(super) fn handle_dock_mouse(
         &mut self,
         mouse: MouseEvent,
@@ -504,17 +551,36 @@ impl ClientShellState {
         if matches!(mouse.kind, MouseEventKind::Down(_)) {
             self.set_dock_focused(true, outcome);
         }
-        // Native workspace events are consumed by the client. They have cell
-        // coordinates and no PTY mouse reporting or gesture protocol.
+        // Native clicks use cells. Only the transfer divider owns the entire
+        // gesture, including a drag or release beyond the original surface.
         if self.remote_dock.is_some() {
             if matches!(
                 mouse.kind,
-                MouseEventKind::Down(MouseButton::Left)
+                MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
+                    | MouseEventKind::Moved
                     | MouseEventKind::ScrollUp
                     | MouseEventKind::ScrollDown
             ) {
+                // A second press may arrive before the browser paints its popup.
+                outcome.native_menu_press |= mouse.kind == MouseEventKind::Down(MouseButton::Right);
+                self.native_dock_pointer = true;
                 let (position, _) = self.dock_mouse_position(rect, mouse, None);
                 self.push_dock_mouse_event(&instance_id, mouse, position, None, outcome);
+                if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                    && !self.dock_menu_open
+                    && !outcome.native_menu_press
+                    && self.dock_transfer_divider == Some(mouse.row - rect.y)
+                {
+                    self.dock_mouse_gesture = Some(ClientDockMouseGesture {
+                        instance_id,
+                        rect,
+                        button: MouseButton::Left,
+                        last_event: mouse,
+                        last_position: position,
+                        geometry: None,
+                        pixel_geometry: None,
+                    });
+                }
             }
             return true;
         }

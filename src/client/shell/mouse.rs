@@ -722,6 +722,21 @@ impl ClientShellState {
         }
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
+        let pointer = (self.config.mouse_capture
+            && self.overlay.is_none()
+            && self.chrome_drag.is_none()
+            && self.outer_focused != Some(false))
+        .then_some(point);
+        let hover = pointer.and_then(|p| self.activity_at(p));
+        let control = |p| render::control_at(&self.hits, p);
+        let target = pointer.and_then(control);
+        outcome.repaint |= self.control_pointer.map(|(button, _)| button) != target;
+        self.control_pointer = target.map(|button| (button, point));
+        outcome.repaint |= self.activity_hover != hover;
+        self.activity_hover = hover;
+        if self.overlay.is_none() && self.native_dock_outside(mouse, outcome) {
+            return;
+        }
         let can_hover = self.config.auto_space_colors
             && self.config.mouse_capture
             && super::space_colors::background_available(

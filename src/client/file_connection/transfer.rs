@@ -149,10 +149,17 @@ impl Worker {
             }
             TransferAction::Upload { directory, local } => {
                 let path = local_path(&local)?;
-                if !path.symlink_metadata()?.is_file() {
+                let source_error = |err: io::Error| {
+                    if err.kind() == io::ErrorKind::NotFound {
+                        io::Error::new(err.kind(), "Local source not found")
+                    } else {
+                        io::Error::new(err.kind(), format!("Local source · {err}"))
+                    }
+                };
+                if !path.symlink_metadata().map_err(source_error)?.is_file() {
                     return Err(io::Error::other("Choose a regular file without links"));
                 }
-                let mut source = crate::platform::open_preview_file(path)?;
+                let mut source = crate::platform::open_preview_file(path).map_err(source_error)?;
                 let metadata = source.metadata()?;
                 if !metadata.is_file() {
                     return Err(io::Error::other("Expected a regular file"));
@@ -222,7 +229,8 @@ pub(super) struct Active {
     saved: bool,
     retry: bool,
     staged_path: Option<String>,
-    start_time: Instant,
+    sample_time: Instant,
+    sample_offset: u64,
     events: Receiver<Event>,
     replies: Option<SyncSender<Receipt>>,
     pending: Option<u64>,
@@ -265,7 +273,8 @@ impl Active {
             saved: false,
             retry: true,
             staged_path: None,
-            start_time: now,
+            sample_time: now,
+            sample_offset: 0,
             events: rx,
             replies: Some(tx),
             pending: None,
@@ -383,7 +392,7 @@ impl Active {
                 }
                 Err(error) => {
                     self.finishing = false;
-                    return self.stop(endpoints, error, now);
+                    return self.stop(endpoints, format!("Remote · {error}"), now);
                 }
                 _ => return self.stop(endpoints, invalid().to_string(), now),
             }
@@ -428,19 +437,18 @@ impl Active {
         {
             return self.stop(endpoints, "Batch exceeds 256 MiB".into(), now);
         }
-        if now >= self.progress_at {
-            let verb = if self.upload { "↑" } else { "↓" };
-            let pct = u128::from(step.offset) * 100 / u128::from(step.size.max(1));
-            let speed = step.offset as f64
-                / 1024.0
-                / now
-                    .saturating_duration_since(self.start_time)
-                    .as_secs_f64()
-                    .max(0.001);
-            browser.set_transfer_status(Some(format!(
-                "{verb} {pct}% {speed:.0} KiB/s {}/{}",
-                step.offset, step.size
-            )));
+        // Sample acknowledged bytes. A download's opening request has no size yet.
+        // Always publish the final size, including for sub-150 ms transfers.
+        if !matches!(step.request, Transfer::Download { .. })
+            && (now >= self.progress_at || matches!(step.request, Transfer::Finish { .. }))
+        {
+            let elapsed = now
+                .saturating_duration_since(self.sample_time)
+                .as_secs_f64();
+            let speed = step.offset.saturating_sub(self.sample_offset) as f64 / elapsed.max(0.001);
+            browser.transfer_progress(step.offset, step.size, speed);
+            self.sample_time = now;
+            self.sample_offset = step.offset;
             self.progress_at = now + Duration::from_millis(150);
         }
         self.finishing = matches!(step.request, Transfer::Finish { .. });
@@ -528,6 +536,9 @@ impl FileConnection {
             active.poll(endpoints, now, &mut self.browser)
         };
         if let Some(message) = outcome {
+            if active.saved && active.upload && !active.stage && !changed {
+                self.browser.upload_saved();
+            }
             let staged = active
                 .staged_path
                 .filter(|_| active.saved)

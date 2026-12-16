@@ -1,11 +1,27 @@
 use super::*;
 use std::collections::BTreeMap;
+use unicode_width::UnicodeWidthStr;
+
+const SEARCH_ICON: &str = "⌕";
+const OPTIONS: [&str; 3] = ["Aa", "ab", ".*"];
 
 pub(super) struct SearchLayout {
-    pub field: u16,
+    input: Rect,
+    icon: bool,
     pub start: u16,
     pub end: u16,
-    options: u16,
+    title_width: u16,
+    option_width: u16,
+}
+
+impl SearchLayout {
+    pub(super) fn option_at(&self, x: u16, y: u16) -> Option<usize> {
+        if y != 0 || self.option_width == 0 {
+            return None;
+        }
+        let index = usize::from(x.checked_sub(self.title_width)? / self.option_width);
+        (index < OPTIONS.len()).then_some(index)
+    }
 }
 
 impl RemoteBrowser {
@@ -150,28 +166,44 @@ impl RemoteBrowser {
     }
 
     pub(super) fn search_layout(&self, w: u16, h: u16) -> SearchLayout {
-        let options = if w >= 18 && self.search_options && !self.limited {
-            w - 13
+        let option_width = if self.search_options && !self.limited {
+            match w {
+                18.. => 4,
+                9..=17 => 3,
+                6..=8 => 2,
+                _ => 0,
+            }
         } else {
-            w - 1
+            0
         };
+        // Keep room for a wide grapheme and a caret before adding decoration.
+        let inset = if w >= 7 { 2 } else { 1 };
+        let prefix = SEARCH_ICON.width() as u16 + 1;
+        let icon = w >= 2 * inset + prefix + 3;
+        let x = inset + if icon { prefix } else { 0 };
         SearchLayout {
-            field: if h >= 7 { 2 } else { 0 },
+            input: Rect::new(
+                x,
+                if h >= 7 { 2 } else { 1 },
+                w.saturating_sub(inset + x),
+                1,
+            ),
+            icon,
             start: if h >= 7 { 5 } else { 2 },
             end: h - u16::from(h >= 8),
-            options,
+            title_width: w - option_width * OPTIONS.len() as u16,
+            option_width,
         }
     }
 
     pub(super) fn search_click(&mut self, size: ClientSurfaceSize, x: u16, y: u16) {
         let layout = self.search_layout(size.cols, size.rows);
-        if y == layout.field && x > 0 && x < size.cols - 1 {
-            if x >= layout.options {
-                self.toggle_option(usize::from((x - layout.options) / 4));
-            } else {
-                self.search.place_cursor(layout.options - 1, x - 1);
-                self.dirty = true;
-            }
+        if let Some(index) = layout.option_at(x, y) {
+            self.toggle_option(index);
+        } else if y == layout.input.y && x > 0 && x < size.cols - 1 {
+            self.search
+                .place_cursor(layout.input.width, x.saturating_sub(layout.input.x));
+            self.dirty = true;
         } else if (layout.start..layout.end).contains(&y) {
             self.click_row(y - layout.start);
         }
@@ -184,74 +216,99 @@ impl RemoteBrowser {
         let accent = normal.fg(palette.accent).add_modifier(Modifier::BOLD);
         let muted = normal.fg(palette.overlay1);
         let selected = normal.bg(palette.accent).fg(palette.accent_foreground());
-        if layout.field == 2 {
-            let root = self.root_label();
-            line(buffer, 0, &format!("Search  {root}"), accent);
+        let warning = normal.fg(palette.yellow);
+        let summary = self.message.as_deref().unwrap_or(&self.search_summary);
+        let summary_style = if self.message.is_some() {
+            warning
+        } else {
+            muted
+        };
+        let title_width = usize::from(layout.title_width);
+        let limited = "Rust literal · no rg · fixed excludes";
+        // Compact surfaces have just two rows above results. Let feedback
+        // temporarily replace the title, never the editor or mode controls.
+        if h < 7 && !summary.is_empty() {
+            buffer.set_stringn(0, 0, summary, title_width, summary_style);
+        } else if self.limited && h < 8 {
+            line(buffer, 0, limited, warning);
+        } else if title_width > 0 {
+            let mut title = String::from("Search");
+            if title_width > "Search · ".width() {
+                let root = self.root_label();
+                if !root.is_empty() {
+                    title.push_str(" · ");
+                    title.push_str(&root);
+                }
+            }
+            buffer.set_stringn(
+                0,
+                0,
+                crate::ui::truncate_end(&title, title_width),
+                title_width,
+                accent,
+            );
+        }
+        if layout.option_width > 0 {
+            for (i, label) in OPTIONS.iter().enumerate() {
+                let x = layout.title_width + layout.option_width * i as u16;
+                let style = if self.options[i] {
+                    selected.add_modifier(Modifier::BOLD)
+                } else if self.hover == Some(toolbar::Button::SearchOption(i)) {
+                    normal.bg(palette.active_row_bg)
+                } else {
+                    normal
+                };
+                buffer.set_style(Rect::new(x, 0, layout.option_width, 1), style);
+                let offset = (layout.option_width - label.width() as u16).div_ceil(2);
+                let text_style = if i == 1 {
+                    style.add_modifier(Modifier::UNDERLINED)
+                } else {
+                    style
+                };
+                buffer.set_string(x + offset, 0, *label, text_style);
+            }
+        }
+
+        let input = layout.input;
+        if h >= 7 {
             let bar = "─".repeat(usize::from(w - 2));
             line(buffer, 1, &format!("╭{bar}╮"), muted);
             line(buffer, 3, &format!("╰{bar}╯"), muted);
+            line(buffer, layout.start - 1, summary, summary_style);
         }
-        let field = layout.field;
-        buffer.set_string(0, field, "│", muted);
-        buffer.set_string(w - 1, field, "│", muted);
-        let (visible, cursor) = self.search.viewport(layout.options - 1);
-        let style = if self.search.selected_all() {
-            selected
+        buffer.set_string(0, input.y, "│", muted);
+        buffer.set_string(w - 1, input.y, "│", muted);
+        if layout.icon {
+            buffer.set_string(2, input.y, SEARCH_ICON, muted);
+        }
+        let width = usize::from(input.width);
+        if self.search.is_empty() {
+            buffer.set_stringn(input.x, input.y, "Search...", width, muted);
+            if input.x > 1 {
+                buffer.set_string(input.x - 1, input.y, "▏", accent);
+            } else {
+                buffer[(input.x, input.y)].set_style(selected);
+            }
         } else {
-            normal
-        };
-        buffer.set_stringn(1, field, visible, usize::from(layout.options - 1), style);
-        if !self.search.selected_all() {
-            let x = cursor + 1;
-            if buffer[(x, field)].symbol() == " " {
-                buffer.set_string(x, field, "▏", accent);
+            let (visible, cursor) = self.search.viewport(input.width);
+            let style = if self.search.selected_all() {
+                selected
             } else {
-                buffer[(x, field)].set_style(selected);
-            }
-        }
-        if layout.options < w - 1 {
-            for (i, label) in [" Aa ", " ab ", " .* "].iter().enumerate() {
-                let mut style = if self.options[i] { selected } else { normal };
-                if i == 1 {
-                    style = style.add_modifier(Modifier::UNDERLINED);
-                }
-                buffer.set_string(layout.options + 4 * i as u16, field, *label, style);
-            }
-        }
-        let summary = self.message.as_deref().unwrap_or_else(|| {
-            if self.search.is_empty() {
-                "Type to search"
-            } else {
-                &self.search_summary
-            }
-        });
-        line(
-            buffer,
-            layout.start - 1,
-            summary,
-            if self.message.is_some() {
-                normal.fg(palette.yellow)
-            } else {
-                muted
-            },
-        );
-        if self.limited {
-            let y = if h >= 8 {
-                h - 1
-            } else if h >= 7 {
-                0
-            } else {
-                1
+                normal
             };
-            if h >= 7 || (self.message.is_none() && self.search.is_empty()) {
-                line(
-                    buffer,
-                    y,
-                    "Rust literal · no rg · fixed excludes",
-                    normal.fg(palette.yellow),
-                );
+            buffer.set_stringn(input.x, input.y, visible, width, style);
+            if !self.search.selected_all() {
+                let x = input.x + cursor;
+                if buffer[(x, input.y)].symbol() == " " {
+                    buffer.set_string(x, input.y, "▏", accent);
+                } else {
+                    buffer[(x, input.y)].set_style(selected);
+                }
             }
-        } else if h >= 8 {
+        }
+        if h >= 8 && self.limited {
+            line(buffer, h - 1, limited, warning);
+        } else if h >= 8 && !self.search.is_empty() {
             let text = match self.rows.get(self.selected) {
                 Some(Row::Match(path, n, _)) => format!("{}:{n}", clean(path)),
                 Some(Row::Group { path, .. }) => clean(path),

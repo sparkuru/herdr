@@ -156,7 +156,7 @@ impl FilePreview {
             .border_style(style.fg(palette.accent))
             .style(style)
             .title(format!(" {} ", self.title))
-            .title_bottom(" Esc close · PgUp/PgDn scroll ");
+            .title_bottom(" Click to close ");
         let inner = block.inner(bounds);
         block.render(bounds, &mut buffer);
         if !inner.is_empty() {

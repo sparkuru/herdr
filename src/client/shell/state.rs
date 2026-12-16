@@ -104,6 +104,13 @@ pub(super) enum ClientMobileTarget {
     Menu(usize),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HoverControl {
+    NewWorkspace,
+    NewTab,
+    Tab(usize),
+}
+
 #[derive(Default)]
 pub(super) struct ShellHitMap {
     pub(super) activity: Rect,
@@ -302,6 +309,7 @@ pub(crate) struct ClientShellInput {
     pub query_host_appearance: bool,
     pub query_host_theme: bool,
     pub requests: Vec<ClientMessage>,
+    pub(crate) native_menu_press: bool,
     /// Semantic input bound to the exact independent terminal instance.
     pub dock_events: Vec<(String, ClientPaneInputEvent)>,
     pub actions: Vec<ClientShellAction>,
@@ -550,6 +558,18 @@ pub(super) struct ClientWorktreeRemoveOverlay {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::client) enum ImageRecovery {
+    Copy,
+    Reinsert,
+}
+
+pub(in crate::client) struct StagedPaneImage {
+    pub(in crate::client) pane_id: String,
+    pub(in crate::client) image: u64,
+    pub(in crate::client) request: Option<ImageRecovery>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClientContextMenuAction {
     Rename,
     Close,
@@ -565,6 +585,7 @@ pub(super) enum ClientContextMenuAction {
     SplitDown,
     Zoom,
     ToggleRightClickPassthrough,
+    RecoverImage(u64, ImageRecovery),
     ClosePane,
 }
 
@@ -587,6 +608,7 @@ pub(super) enum ClientContextMenuTarget {
         workspace_id: String,
         source_pane_id: Option<String>,
         has_manual_label: bool,
+        staged_image: Option<u64>,
         right_click_passthrough: bool,
     },
 }
@@ -913,6 +935,7 @@ pub(crate) struct ClientShellState {
     pub(super) graphics: crate::kitty_graphics::surface::ClientState,
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) popup_terminal_id: Option<String>,
+    pub(in crate::client) staged_image: Option<StagedPaneImage>,
     pub(super) dock_available: bool,
     pub(super) file_preview: Option<file_preview::FilePreview>,
     pub(super) preview_worker: preview_worker::PreviewWorker,
@@ -928,6 +951,12 @@ pub(crate) struct ClientShellState {
     pub(super) dock_focus_when_ready: bool,
     pub(super) dock_instance_id: Option<String>,
     pub(super) dock_frame: Option<crate::protocol::terminal_host::Frame>,
+    pub(super) control_pointer: Option<(HoverControl, (u16, u16))>,
+    pub(super) activity_hover: Option<usize>,
+    pub(super) dock_menu_open: bool,
+    pub(super) dock_path_input: bool,
+    pub(super) dock_transfer_divider: Option<u16>,
+    pub(super) native_dock_pointer: bool,
     pub(super) remote_dock: Option<FrameData>,
     pub(super) dock_notice: Option<String>,
     pub(super) dock_mouse_gesture: Option<ClientDockMouseGesture>,
@@ -1113,6 +1142,7 @@ impl ClientShellState {
                 height_px: 1,
             },
             popup_terminal_id: None,
+            staged_image: None,
             dock_available: false,
             file_preview: None,
             preview_worker: Default::default(),
@@ -1134,6 +1164,12 @@ impl ClientShellState {
             dock_focus_when_ready: false,
             dock_instance_id: None,
             dock_frame: None,
+            control_pointer: None,
+            activity_hover: None,
+            dock_menu_open: false,
+            dock_path_input: false,
+            dock_transfer_divider: None,
+            native_dock_pointer: false,
             remote_dock: None,
             dock_notice: None,
             dock_mouse_gesture: None,
@@ -1372,6 +1408,7 @@ impl ClientShellState {
         self.pending_pane_surface = None;
         self.input_leases = ClientInputLeases::default();
         self.popup_terminal_id = None;
+        self.staged_image = None;
         self.chrome_drag = None;
         self.workspace_press = None;
         self.tab_press = None;
@@ -1407,6 +1444,8 @@ impl ClientShellState {
         self.previous_pane_id = None;
         self.pane_mouse_gesture = None;
         self.link_hover = None;
+        self.control_pointer = None;
+        self.activity_hover = None;
         self.sidebar_pointer = None;
         self.url_click_consumes_until_up = false;
         self.replaying_url_click = false;

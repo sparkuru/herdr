@@ -1,4 +1,5 @@
 //! Explicit user-owned favorites. A project never supplies commands.
+use super::transfer::Buttons;
 use super::*;
 use serde::Deserialize;
 use std::io::Read;
@@ -63,6 +64,67 @@ fn safe(s: &str) -> bool {
 }
 
 impl Actions {
+    fn buttons(&self) -> Buttons {
+        match self.step {
+            Step::Search => Buttons(&[("Cancel", Key::Esc)]),
+            Step::Argument => Buttons(&[("Preview", Key::Enter), ("Cancel", Key::Esc)]),
+            Step::Preview => Buttons(&[
+                ("Insert", Key::Enter),
+                ("Run...", Key::Char('r')),
+                ("Cancel", Key::Esc),
+            ]),
+            // A second click on Run must never execute the command.
+            Step::Confirm => Buttons(&[("Execute", Key::Char('Y')), ("Cancel", Key::Esc)]),
+        }
+    }
+
+    pub(super) fn footer_buttons(&self, size: ClientSurfaceSize, row: u16) -> Option<Buttons> {
+        if size.rows < 4 || size.cols < 22 || row != size.rows - 1 {
+            return None;
+        }
+        Some(
+            if matches!(self.step, Step::Preview | Step::Confirm) && !self.reviewed {
+                Buttons(&[("Cancel", Key::Esc)])
+            } else {
+                self.buttons()
+            },
+        )
+    }
+
+    fn mouse_key(
+        &mut self,
+        kind: ClientMouseKind,
+        pos: ClientMousePosition,
+        size: ClientSurfaceSize,
+    ) -> Option<Key> {
+        let (ClientMousePosition::Cell { column, row }
+        | ClientMousePosition::Pixels { column, row, .. }) = pos;
+        if size.rows < 4 || size.cols < 22 || row >= size.rows || column >= size.cols {
+            return None;
+        }
+        match kind {
+            ClientMouseKind::ScrollUp => Some(Key::Up),
+            ClientMouseKind::ScrollDown => Some(Key::Down),
+            ClientMouseKind::Down(ClientMouseButton::Left) if row == size.rows - 1 => self
+                .footer_buttons(size, row)?
+                .hit(column, size.cols)
+                .map(|(_, key)| key),
+            ClientMouseKind::Down(ClientMouseButton::Left)
+                if self.step == Step::Search && row >= 2 =>
+            {
+                let index =
+                    self.index.saturating_sub(usize::from(size.rows - 4)) + usize::from(row - 2);
+                if self.matches().nth(index).is_some() {
+                    self.index = index;
+                    Some(Key::Enter)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn load(root: &str, pane: &str) -> Result<Self, &'static str> {
         let identity = std::env::var(crate::remote::REMOTE_PREFERENCES_ENV_VAR)
             .map_err(|_| "Missing SSH identity")?;
@@ -168,6 +230,7 @@ impl Actions {
 impl RemoteBrowser {
     pub(in crate::client) fn command_support(&mut self, enabled: bool, pane: Option<&str>) {
         if !enabled || self.command_pane.as_deref() != pane {
+            self.dirty |= self.actions.open();
             self.actions.dismiss();
         }
         self.actions.enabled = enabled;
@@ -191,6 +254,8 @@ impl RemoteBrowser {
         };
         match Actions::load(&self.root, pane) {
             Ok(actions) => {
+                self.transfers.panel = false;
+                self.transfers.button_hover = None;
                 self.actions = actions;
                 self.dirty = true;
             }
@@ -207,6 +272,15 @@ impl RemoteBrowser {
                 kind: ClientKeyKind::Press,
                 ..
             } => code,
+            Event::Mouse { kind, position, .. } => {
+                if self.dirty {
+                    return;
+                }
+                let Some(code) = a.mouse_key(kind, position, size) else {
+                    return;
+                };
+                code
+            }
             Event::TextCommit(text) | Event::Paste(text) if safe(&text) => {
                 match a.step {
                     Step::Search if a.filter.len() + text.len() <= 256 => {
@@ -275,19 +349,29 @@ impl RemoteBrowser {
         }
     }
 
-    pub(super) fn draw_actions(&self, buffer: &mut Buffer, accent: Style, normal: Style) {
+    pub(super) fn draw_actions(&self, buffer: &mut Buffer, palette: &Palette, normal: Style) {
+        let accent = normal.fg(palette.accent).add_modifier(Modifier::BOLD);
         let a = &self.actions;
         let (w, h) = (buffer.area.width, buffer.area.height);
         if h < 4 || w < 22 {
             line(buffer, 0, "Resize for Actions", accent);
             return;
         }
-        line(buffer, 0, "Actions · Esc cancel", accent);
+        line(
+            buffer,
+            0,
+            if a.step == Step::Confirm {
+                "Run in pane?"
+            } else {
+                "Actions"
+            },
+            accent,
+        );
         match a.step {
             Step::Search => {
                 line(buffer, 1, &format!("Find: {}", a.filter), normal);
-                let top = a.index.saturating_sub(h as usize - 3);
-                for (row, (i, e)) in (2..h).zip(a.matches().enumerate().skip(top)) {
+                let top = a.index.saturating_sub(h as usize - 4);
+                for (row, (i, e)) in (2..h - 1).zip(a.matches().enumerate().skip(top)) {
                     line(
                         buffer,
                         row,
@@ -304,30 +388,66 @@ impl RemoteBrowser {
             Step::Preview | Step::Confirm => {
                 let rows = a.preview(w);
                 if !a.fits(w, h) {
+                    Buttons(&[("Cancel", Key::Esc)]).draw(
+                        buffer,
+                        h - 1,
+                        palette,
+                        self.transfers.button_hover,
+                    );
                     line(buffer, 1, "Resize for preview", accent);
                     return;
                 }
                 for (row, s) in (1..).zip(rows) {
                     line(buffer, row, &s, normal);
                 }
-                line(
-                    buffer,
-                    h - 1,
-                    if a.step == Step::Preview {
-                        "Enter insert · r run"
-                    } else {
-                        "Run in pane? Y / Esc"
-                    },
-                    accent,
-                );
             }
         }
+        a.buttons()
+            .draw(buffer, h - 1, palette, self.transfers.button_hover);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_workspace_command_mouse_requires_a_distinct_execution_confirmation() {
+        let mut b = RemoteBrowser {
+            size: Some(ClientSurfaceSize { cols: 26, rows: 8 }),
+            ..Default::default()
+        };
+        b.actions.entries.push(Favorite {
+            name: "demo".into(),
+            host: "lab".into(),
+            session: "default".into(),
+            root: "/src".into(),
+            command: "echo demo".into(),
+            argument: false,
+        });
+        let click = |column, row| Event::Mouse {
+            kind: ClientMouseKind::Down(ClientMouseButton::Left),
+            position: ClientMousePosition::Cell { column, row },
+            geometry: None,
+            modifiers: 0,
+            lines: 1,
+        };
+        b.action_input(click(0, 2));
+        b.dirty = false;
+        b.actions.frame_ready(26, 8);
+        b.button_hover(8, 7);
+        assert_eq!(b.transfers.button_hover, Some("Run..."));
+        assert!(!b.dirty);
+        b.action_input(click(8, 7));
+        b.action_input(click(0, 7));
+        assert!(b.take_command().is_none());
+        b.dirty = false;
+        b.actions.frame_ready(26, 8);
+        b.action_input(click(8, 7));
+        assert!(b.take_command().is_none());
+        b.action_input(click(0, 7));
+        assert_eq!(b.take_command(), Some(("echo demo".to_owned(), true)));
+    }
+
     #[test]
     fn remote_workspace_command_argument_is_one_quoted_word() {
         let e = Favorite {

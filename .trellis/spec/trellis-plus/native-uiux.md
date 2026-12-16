@@ -1,0 +1,82 @@
+# Herdr desktop controls and mouse interaction
+
+## Scope and references
+
+Apply this contract to new desktop client controls and to native Workspace on local and SSH connections. Use the top tab strip in `src/client/shell/tabs.rs`, the Spaces add button, and the menu in `src/client/shell/overlays.rs` as visual references. The [annotated baseline](../../tasks/12-15-native-uiux/reference.png) identifies the original mismatches. If this task moves, keep the reference valid or replace it with an equivalent stable illustration.
+
+## Visual states
+
+| Role | Appearance and behavior |
+| --- | --- |
+| Selected tab or open activity | Fill the padded hit area with `palette.accent`, use `accent_foreground()` and bold text. Omit decorative brackets. HERDR can remain open alongside WORKSPACE or SEARCH. |
+| Ordinary control | Use readable theme text on the host surface. Keep borders for panels and prominent standalone actions. |
+| Hover | Give transient feedback within the hit area. Preserve selection and restore it on exit. Do not activate on hover. |
+| Focus | Route typing only to the focused surface. Selection persists when the user returns to the terminal. Preserve text editing and navigation keys. |
+| Unavailable | Omit inapplicable actions or mute disabled controls. Explain missing capabilities in existing notices. Keep unrelated controls usable. |
+
+Measure in terminal cells. Derive hit rectangles and drawing from one layout. Keep padding clickable. Shorten labels at narrow widths and avoid overlapping actions. Never allow a truncated confirmation to conceal its destination or command. Keep painting free of I/O, snapshot construction and mutations of runtime state.
+
+## Input contracts
+
+- Keep direct click targets for tabs, search options, progress and frequently used navigation. Place object actions in context menus and root actions beside the folder name. Prefer verb labels. Retain existing bindings as secondary access without a persistent strip of key legends.
+- Route native dock mouse events through `ClientShellState::handle_dock_mouse` to `RemoteBrowser::input`. Use surface-relative cell coordinates. Native leave and outside presses use an out-of-bounds cell internally. Never forward this marker to a PTY. Respect application mouse reporting and right-click passthrough.
+- Use shell menu border, theme and selection conventions. Fit the menu within the surface. Support click, arrows, Enter, Esc and outside dismissal. Consume the dismissing press and release. Restore the invoking focus unless an action opens its own prompt.
+- Capture the actual target on right down, without invoking left-click activation. Revalidate identity and capability before dispatch. Keep menus, hover and focus client-local. Reuse the existing action and validation for both mouse and keyboard.
+
+## Acceptance matrix
+
+| Exercise | Required result |
+| --- | --- |
+| Select A, right-click B, choose Download | Only B enters the destination prompt. No preview, expansion or overwrite. |
+| Change root, endpoint, pane or receipt before choosing | Dismiss or report a stale target. Never apply to a replacement at the same row. |
+| Right-click a directory, root or empty space | Directory upload and root upload have distinct destinations. Empty space cannot reuse the previous file. |
+| Review a batch or history item | Distinguish temporary staging from upload. Expose cancel scope. Never replay a result with unknown completion. |
+| Insert a path or favorite command | Insert without submitting. Require a separate explicit decision to execute after full preview. |
+| Open the menu near an edge and dismiss over a pane | Keep visible rows hittable. Neither press nor release reaches the pane. |
+| Compare local and SSH, Git and plain directories, narrow and wide layouts | Match controls where supported. Preserve plugin selection, terminal focus and capability fallback. |
+
+Exercise `just test-one context_menu`, `just test-one activity_bar` and `just test-one remote_workspace_transfer` as applicable. Compare before and after frames, including a dark or transparent sidebar and a light theme. Record untested environments. When widening pane-scaled work, follow the render benchmark policy in AGENTS.md.
+
+## Desktop tabs, add controls and launcher
+
+- Match inactive shell tab hover to Files/Git with `active_row_bg`, theme text and bold weight across the padded hit area. A selected tab retains its accent. Hover must work with automatic Space colors disabled. Leaving restores the prior style without a focus change.
+- Use `render_add_button` for both desktop + controls. Reserve one row and center the glyph. Keep the Spaces footer clickable across its width and the tab action within the tab strip. Local and multi-endpoint lists must reclaim the two former border rows.
+- Center three ASCII periods horizontally on the activity launcher. U+2630 has inconsistent cell width and font fallback in the observed terminals. Keep the full launcher hit area, menu attention state and resize divider separate. Verify at the minimum activity width and after dragging the divider.
+
+## Files and Transfers
+
+- Keep empty-folder feedback next to the directory. Place empty-root feedback in the tree. Notices must leave the Transfers control usable.
+- Label menu actions consistently without numeric prefixes. Preserve keyboard access. Right-click an item for direct actions or use the root menu's Paths submenu with an explicit target. Reject stale selections.
+- Start with Transfers collapsed. Expand below Files, drag the horizontal divider, and keep both surfaces interactive. Fall back to a single view when space is insufficient. Capture only divider drags and translate pointer coordinates into the lower panel.
+- Share button geometry between rendering, hover and activation. Hover changes presentation only and must never authorize or invalidate a confirmation.
+- When Transfers is the only footer action, center the label on one row like the Spaces add control. Use overlay1 at rest and bold theme text on active_row_bg across the whole row on hover. Both edges must open the same panel. Use Tasks or List when space is tight. During a transfer, restrict Cancel to its visible label and keep progress text passive.
+
+## Native Search
+
+- Use SearchLayout for drawing, option_at for both hover and clicks, and the same input origin and width for TextEditor::viewport and place_cursor. Measure display columns. Reuse ⌕ and leave a cell inside each border when space permits.
+- Keep Aa, ab and .* in three equal right-aligned title cells. Truncate the scope before crowding the controls. Underline only the two letters of ab. Suppress unavailable modes.
+- Show Search... only in the empty field. Keep idle results blank and preserve capability warnings. At seven or more rows keep summary on row 4 and results from row 5 (zero-based). In compact mode keep results from row 2 and use the title's left segment for feedback.
+- Exercise remote_search_resized_headers_keep_mouse_targets_out_of_the_editor and remote_search_placeholder_and_unicode_cursor_follow_the_viewport after changing layout, including narrow widths and a wide character before the cursor.
+
+## Transfer paste targets
+
+Terminal paste events carry text without drop coordinates. Route a paste according to focus. A focused Files tree targets its selected directory. Focused Transfers offers a reviewed upload to Workspace root. In focused Review, append subsequent valid path drops in order to the original destination. Reject invalid or over-limit additions without replacing the pending list (16 files per batch). Require fresh confirmation before reading any local file. Show Review in the draggable divider, label the 256 MiB batch limit explicitly and use the same separated mouse action bar as Transfers. Omit pagination controls. Stage drop remains an explicit one-shot pane action.
+
+For an empty single-file upload prompt, remove terminal separator whitespace and handle quoted or space-escaped paths. Preserve literal apostrophes and backslashes in plain clipboard names, and leave typed input and download destinations literal. A multi-file drop or a second dropped file in Upload opens Review for the same destination. Never concatenate separate dropped paths or start the batch before confirmation. Distinguish local missing sources from remote failures. Exercise remote_workspace_transfer_panel_drop_reviews_root_and_keeps_original_selection.
+
+Show Clear only when transfer history exists. Clear removes finished records from this client, preserves active and queued transfers and never deletes local, remote or staged files.
+
+## Transfer task list and refresh
+
+- Use the same visible task rectangles for rendering and selection. Scroll through current, queued and completed work. Use the same scrolling interaction for batch review. A pending redraw must not turn an old footer click into a different operation.
+- Reserve a fixed active block for name, percentage, route, bar and sampled metrics. Shorten paths by grapheme and cell width. Keep the saved basename for renamed downloads. Unknown completion must remain distinct from retriable failure.
+- Coalesce successful ordinary uploads by destination on the existing client request lane. Wait for the batch and foreground operations. Preserve selection by path and expanded siblings when re-listing. Discard refresh state on root change. Staging and downloads never trigger this refresh.
+- Verify transfer_cells_keep_status_and_graphemes_across_widths, remote_workspace_transfer_list_scroll_and_pointer_select_same_retry_target and remote_workspace_transfer_refresh_preserves_selection_and_expansion.
+
+## Inline paths and mouse-first actions
+
+- Prefer visible English action names and context menus. Do not add shortcut hints to the transfer surface. New actions must be usable by mouse, including narrow wrapped rows. Share geometry for rendering, hover and activation. Keep the title on the draggable separator.
+- Keep the tree and history above the inline editor when space permits. Only the editor owns input while focused. Render the destination as read-only, scroll local paths by display column and keep validation beside the input. On cancellation restore the previous view. Do not read files in rendering or input code.
+- Click Refresh to re-list the root and expanded directories using the existing asynchronous request lane. Keep rows visible until all previously loaded pages of a directory arrive. Reject duplicate refreshes, preserve path anchors, and keep transfer state independent of refresh failures.
+- Fold consecutive matching failures by captured root, action and reason. Keep the full error scrollable in Details. Preserve selection when inspecting older entries. Never offer retry for ambiguous completion.
+- Exercise transfer_footer_mouse_opens_inline_input_and_refresh_without_losing_history, native_transfer_path_input_owns_prefix_until_dismissed and remote_workspace_transfer_manual_refresh_survives_errors_and_active_uploads.

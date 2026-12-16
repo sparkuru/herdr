@@ -53,6 +53,7 @@ impl ClientContextMenuOverlay {
             ClientContextMenuTarget::Pane {
                 source_pane_id,
                 has_manual_label,
+                staged_image,
                 right_click_passthrough,
                 ..
             } => {
@@ -62,6 +63,18 @@ impl ClientContextMenuOverlay {
                 }
                 if source_pane_id.is_some() {
                     items.push(item("Swap with focused pane", Action::SwapWithFocusedPane));
+                }
+                if let Some(image) = *staged_image {
+                    items.extend([
+                        item(
+                            "Copy image path",
+                            Action::RecoverImage(image, ImageRecovery::Copy),
+                        ),
+                        item(
+                            "Insert image path",
+                            Action::RecoverImage(image, ImageRecovery::Reinsert),
+                        ),
+                    ]);
                 }
                 items.extend([
                     item("Split right", Action::SplitRight),
@@ -153,8 +166,20 @@ impl ClientShellState {
             .focused_pane_id
             .clone()
             .filter(|focused| focused != &pane_id);
+        let staged_image = self
+            .staged_image
+            .as_ref()
+            .filter(|staged| {
+                staged.pane_id == pane_id
+                    && matches!(
+                        self.clipboard_image_target(),
+                        Some(crate::protocol::ClientClipboardImageTarget::Pane(id)) if id == pane_id
+                    )
+            })
+            .map(|staged| staged.image);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
+                staged_image,
                 pane_id,
                 workspace_id: pane.workspace_id.clone(),
                 source_pane_id,
@@ -447,6 +472,16 @@ impl ClientShellState {
                 }),
                 outcome,
             ),
+            ClientContextMenuAction::RecoverImage(image, request) => {
+                // An overlay can outlive the receipt it was opened for.
+                if let Some(staged) = self
+                    .staged_image
+                    .as_mut()
+                    .filter(|staged| staged.image == image && staged.pane_id == pane_id)
+                {
+                    staged.request = Some(request);
+                }
+            }
             ClientContextMenuAction::ClosePane => self.request_pane_close(pane_id, outcome),
             _ => {}
         }

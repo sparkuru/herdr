@@ -1,18 +1,24 @@
 use super::*;
+mod footer;
+mod format;
+mod list;
 use std::time::{Duration, Instant};
 
-const MAX_BATCH: usize = 16;
+pub(super) const MAX_BATCH: usize = 16;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_HISTORY: usize = 64;
 
 pub(super) struct Review {
-    directory: Option<String>,
-    paths: Vec<String>,
+    pub(super) directory: Option<String>,
+    pub(super) paths: Vec<String>,
 }
 
 pub(super) struct Entry {
+    root: String,
+    attempts: usize,
     action: TransferAction,
     result: String,
+    size: Option<u64>,
     retry: bool,
     saved: bool,
     staged: Option<(u64, String, Instant)>,
@@ -20,9 +26,14 @@ pub(super) struct Entry {
 
 // Parse terminal path lists, never evaluate shell text. Only explicit
 // confirmation can authorize reading any of these paths from the client.
-fn dropped_paths(text: &str) -> Option<Vec<String>> {
+pub(super) fn dropped_paths(text: &str) -> Option<Vec<String>> {
+    dropped_paths_checked(text).ok().flatten()
+}
+
+// Err distinguishes an oversized drop from plain clipboard text.
+pub(super) fn dropped_paths_checked(text: &str) -> Result<Option<Vec<String>>, ()> {
     if text.len() > 64 * 1024 {
-        return None;
+        return Err(());
     }
     let mut paths = Vec::new();
     let mut path = String::new();
@@ -46,23 +57,123 @@ fn dropped_paths(text: &str) -> Option<Vec<String>> {
             if path.is_empty() {
                 continue;
             }
-            if paths.len() == MAX_BATCH
-                || path.len() > 4096
+            if paths.len() == MAX_BATCH {
+                return Err(());
+            }
+            if path.len() > 4096
                 || path.chars().any(char::is_control)
                 || !std::path::Path::new(&path).is_absolute()
                 || std::path::Path::new(&path).file_name().is_none()
             {
-                return None;
+                return Ok(None);
             }
             paths.push(std::mem::take(&mut path));
         } else {
             path.push(c);
         }
     }
-    (!paths.is_empty() && quote.is_none() && !escaped && path.is_empty()).then_some(paths)
+    Ok((!paths.is_empty() && quote.is_none() && !escaped && path.is_empty()).then_some(paths))
 }
 
+const RETRY: &str = "Retry";
+const COPY: &str = "Copy path";
+const INSERT: &str = "Insert path";
+
 impl Transfers {
+    fn history_actions(&self, paths: bool) -> Vec<&'static str> {
+        let mut labels = Vec::new();
+        let Some(entry) = self.history.get(self.selected) else {
+            return labels;
+        };
+        if self.has_details() {
+            labels.push("Details");
+        }
+        if entry.retry {
+            labels.push(RETRY);
+        }
+        if entry.saved {
+            match &entry.action {
+                TransferAction::Upload { .. } if paths => labels.extend([COPY, INSERT]),
+                TransferAction::Stage { .. }
+                    if self.stage
+                        && entry
+                            .staged
+                            .as_ref()
+                            .is_some_and(|(_, _, at)| at.elapsed() < Duration::from_secs(3600)) =>
+                {
+                    labels.extend([COPY, INSERT])
+                }
+                TransferAction::Download { .. } => labels.push(COPY),
+                _ => {}
+            }
+        }
+        labels
+    }
+
+    fn menu_input(&mut self, event: Event) -> Option<Key> {
+        let popup = self.popup.as_mut()?;
+        let index = match event {
+            Event::Key {
+                kind: ClientKeyKind::Release,
+                ..
+            } => return None,
+            Event::Key { code: Key::Esc, .. } => None,
+            Event::Mouse {
+                kind: ClientMouseKind::Moved,
+                position,
+                ..
+            } => {
+                let (ClientMousePosition::Cell { column, row }
+                | ClientMousePosition::Pixels { column, row, .. }) = position;
+                if let Some(index) = popup.hit(column, row) {
+                    popup.highlighted = index;
+                }
+                return None;
+            }
+            Event::Key { code: Key::Up, .. } => {
+                popup.move_by(-1);
+                return None;
+            }
+            Event::Key {
+                code: Key::Down, ..
+            } => {
+                popup.move_by(1);
+                return None;
+            }
+            Event::Key {
+                code: Key::Enter,
+                kind: ClientKeyKind::Press,
+                ..
+            } => Some(popup.highlighted),
+            Event::Mouse {
+                kind: ClientMouseKind::Down(button),
+                position,
+                ..
+            } => {
+                let (ClientMousePosition::Cell { column, row }
+                | ClientMousePosition::Pixels { column, row, .. }) = position;
+                if button == ClientMouseButton::Left {
+                    popup.hit(column, row)
+                } else {
+                    None
+                }
+            }
+            _ => return None,
+        };
+        let label = index.and_then(|i| popup.labels.get(i).copied());
+        self.close_popup();
+        match label {
+            Some(RETRY) => Some(Key::Char('r')),
+            Some("Details") => {
+                self.toggle_details();
+                None
+            }
+            Some(COPY) => Some(Key::Char('c')),
+            Some(INSERT) => Some(Key::Char('i')),
+            _ => None,
+        }
+    }
+
     pub(in crate::client::remote_browser) fn panel_open(&self) -> bool {
         self.panel || self.review.is_some()
     }
@@ -78,6 +189,8 @@ impl Transfers {
         self.queue.clear();
         self.batch_limit = None;
         self.history.clear();
+        self.list_top = 0;
+        self.progress = None;
         self.staged.clear();
         self.staged_action = None;
         self.selected = 0;
@@ -120,7 +233,7 @@ impl RemoteBrowser {
     }
 
     pub(in crate::client::remote_browser) fn offer_folder_drop(&mut self, text: &str) {
-        if self.mode != Mode::Files || !self.transfers.upload || self.local || self.path_menu {
+        if self.mode != Mode::Files || !self.transfers.upload || self.local || self.menu.is_some() {
             return;
         }
         let Some(Row::File(item)) = self
@@ -146,7 +259,23 @@ impl RemoteBrowser {
             self.path_notice("Expected 1–16 absolute paths");
             return;
         };
+        if let Some(review) = &mut self.transfers.review {
+            // Paste has no pointer coordinates. Keep the destination captured
+            // by the initial drop, including one-shot pane staging.
+            if review.paths.len() + paths.len() > MAX_BATCH {
+                self.path_notice("Max 16 files");
+                return;
+            }
+            review.paths.extend(paths);
+            self.transfers.selected = review.paths.len() - 1;
+            self.transfers.footer_focus = None;
+            self.transfers.button_hover = None;
+            self.message = None;
+            self.dirty = true;
+            return;
+        }
         self.replace(None);
+        self.transfers.details_offset = None;
         self.transfers.review = Some(Review { directory, paths });
         self.transfers.selected = 0;
         self.dirty = true;
@@ -171,6 +300,16 @@ impl RemoteBrowser {
 
     pub(in crate::client) fn set_stage_support(&mut self, stage: bool) {
         if self.transfers.stage != stage {
+            self.transfers.close_popup();
+            if !stage
+                && self
+                    .transfers
+                    .review
+                    .as_ref()
+                    .is_some_and(|r| r.directory.is_none())
+            {
+                self.transfers.dismiss();
+            }
             self.transfers.stage = stage;
             self.transfers.armed = false;
             self.dirty = true;
@@ -178,7 +317,19 @@ impl RemoteBrowser {
     }
 
     pub(in crate::client) fn begin_transfer(&mut self, action: TransferAction) {
-        self.transfers.current = Some(action);
+        self.transfers.close_popup();
+        let t = &mut self.transfers;
+        t.footer_focus = None;
+        t.button_hover = None;
+        t.root_at_start.clone_from(&self.root);
+        // Popping a queued job already made room for it in the list.
+        // A user browsing older entries keeps the same selected record.
+        if t.batch_limit.is_none() && (t.selected > 0 || t.details_open()) {
+            t.selected += 1;
+            t.list_top += 1;
+        }
+        t.current = Some(action);
+        t.progress = None;
         self.message = None;
         self.set_transfer_status(Some("Preparing transfer".into()));
     }
@@ -200,22 +351,60 @@ impl RemoteBrowser {
         retry: bool,
         staged: Option<(u64, String)>,
     ) -> bool {
+        let size = self.transfers.progress.take().map(|p| p.total);
         self.set_transfer_status(None);
         let t = &mut self.transfers;
+        t.close_popup();
+        t.footer_focus = None;
+        t.button_hover = None;
         if let Some(action) = t.current.take() {
             let staged = staged.map(|(id, path)| {
                 t.staged.push(id);
                 (id, path, Instant::now())
             });
-            t.history.push_front(Entry {
-                action,
-                result: clean(&result),
-                retry,
-                saved,
-                staged,
-            });
-            t.history.truncate(MAX_HISTORY);
-            t.selected = 0;
+            let result = clean(&result);
+            let duplicate = !saved
+                && result != "Cancelled"
+                && !result.contains("unknown")
+                && t.history.front().is_some_and(|prev| {
+                    !prev.saved
+                        && prev.root == t.root_at_start
+                        && prev.action == action
+                        && prev.result == result
+                });
+            if duplicate {
+                if let Some(prev) = t.history.front_mut() {
+                    prev.attempts = prev.attempts.saturating_add(1);
+                    prev.retry = retry;
+                }
+            } else {
+                t.history.push_front(Entry {
+                    root: t.root_at_start.clone(),
+                    attempts: 1,
+                    action,
+                    result,
+                    size,
+                    retry,
+                    saved,
+                    staged,
+                });
+                t.history.truncate(MAX_HISTORY);
+            }
+            // The active row disappears before the remaining queue. Only
+            // distinct completions insert a new row above the older entries.
+            let remap = |index: usize| {
+                if duplicate || index <= t.queue.len() {
+                    index.saturating_sub(1)
+                } else {
+                    index
+                }
+            };
+            let last = (t.queue.len() + t.history.len()).saturating_sub(1);
+            if remap(t.selected) > last {
+                t.details_offset = None;
+            }
+            t.selected = remap(t.selected).min(last);
+            t.list_top = remap(t.list_top).min(t.selected);
         }
         let more = !t.queue.is_empty();
         if !more {
@@ -224,7 +413,12 @@ impl RemoteBrowser {
                 t.staged_action = Some((true, std::mem::take(&mut t.staged)));
             }
         }
-        self.path_notice(&result);
+        if !t.panel {
+            self.path_notice(&result);
+        } else {
+            self.message = None;
+            self.dirty = true;
+        }
         more
     }
 
@@ -233,55 +427,205 @@ impl RemoteBrowser {
     }
 
     pub(in crate::client::remote_browser) fn transfer_panel_input(&mut self, event: Event) {
-        let key = match event {
-            Event::Key {
-                kind: ClientKeyKind::Release | ClientKeyKind::Repeat,
-                ..
-            } => return,
-            Event::Key { code, .. } => code,
-            Event::TextCommit(text) if text.len() == 1 => Key::Char(text.as_bytes()[0] as char),
-            Event::Mouse {
-                kind: ClientMouseKind::ScrollUp,
-                ..
-            } => Key::Up,
-            Event::Mouse {
-                kind: ClientMouseKind::ScrollDown,
-                ..
-            } => Key::Down,
-            Event::Mouse {
-                kind: ClientMouseKind::Down(ClientMouseButton::Left),
-                position,
-                ..
-            } => {
-                let (ClientMousePosition::Cell { row, .. }
-                | ClientMousePosition::Pixels { row, .. }) = position;
-                if row == 0 {
-                    Key::Esc
-                } else if row == 1 {
-                    Key::Up
-                } else {
-                    Key::Down
+        let mut clicked = None;
+        let key = if self.transfers.popup_open() {
+            let before = self.transfers.popup.as_ref().map(|p| p.highlighted);
+            let key = self.transfers.menu_input(event);
+            self.dirty |= before != self.transfers.popup.as_ref().map(|p| p.highlighted);
+            let Some(key) = key else { return };
+            key
+        } else {
+            match event {
+                Event::Paste(text) if self.transfers.reviewing() => {
+                    self.propose_drop(&text, None);
+                    return;
                 }
+                Event::Paste(text)
+                    if self.transfers.panel
+                        && !self.transfers.details_open()
+                        && self.transfers.upload
+                        && !self.transfers.armed
+                        && self.transfers.staged_action.is_none()
+                        && self.mode == Mode::Files
+                        && !self.local
+                        && !self.root.is_empty() =>
+                {
+                    self.propose_drop(&text, Some(String::new()));
+                    return;
+                }
+                Event::Key {
+                    kind: ClientKeyKind::Press,
+                    code,
+                    ..
+                } => code,
+                Event::TextCommit(text) if text.len() == 1 => Key::Char(text.as_bytes()[0] as char),
+                Event::Mouse {
+                    kind: ClientMouseKind::ScrollUp,
+                    ..
+                } => Key::Up,
+                Event::Mouse {
+                    kind: ClientMouseKind::ScrollDown,
+                    ..
+                } => Key::Down,
+                Event::Mouse {
+                    kind: ClientMouseKind::Down(button),
+                    position,
+                    ..
+                } => {
+                    let (ClientMousePosition::Cell { column, row }
+                    | ClientMousePosition::Pixels { column, row, .. }) = position;
+                    let Some(size) = self.panel_size() else {
+                        return;
+                    };
+                    if size.rows < 6 || size.cols < 12 || column >= size.cols || row >= size.rows {
+                        return;
+                    }
+                    let t = &mut self.transfers;
+                    if let Some(review) = &t.review {
+                        if size.cols < 18 {
+                            return;
+                        }
+                        if button == ClientMouseButton::Left && !self.dirty {
+                            let selected = review
+                                .visible(t.selected, size.rows)
+                                .find(|(_, y)| row == *y)
+                                .map(|(index, _)| index);
+                            if let Some(index) = selected {
+                                t.selected = index;
+                                t.footer_focus = None;
+                                t.button_hover = None;
+                                self.dirty = true;
+                                return;
+                            }
+                        }
+                    }
+                    if t.review.is_none() && !t.details_open() && !self.dirty {
+                        let hit = t
+                            .visible_tasks(size, self.message.is_some(), self.paths)
+                            .find(|(_, rect)| (rect.y..rect.bottom()).contains(&row))
+                            .map(|(index, _)| index);
+                        if let Some(index) = hit {
+                            if matches!(button, ClientMouseButton::Left | ClientMouseButton::Right)
+                            {
+                                t.selected = index;
+                                t.footer_focus = None;
+                                self.message = None;
+                                t.button_hover = None;
+                                self.dirty = true;
+                            }
+                            if button == ClientMouseButton::Right
+                                && t.current.is_none()
+                                && t.queue.is_empty()
+                                && t.staged_action.is_none()
+                            {
+                                let labels = t.history_actions(self.paths);
+                                if !labels.is_empty() {
+                                    t.popup = Popup::new(column, row, labels, size);
+                                } else {
+                                    self.path_notice("No actions available");
+                                }
+                            }
+                            return;
+                        }
+                    }
+                    if button != ClientMouseButton::Left {
+                        return;
+                    }
+                    let Some((label, key)) = self.button_at(column, row) else {
+                        return;
+                    };
+                    clicked = Some(label);
+                    // A completion or selection change can remap a footer cell.
+                    if self.dirty && key != Key::Esc {
+                        return;
+                    }
+                    key
+                }
+                _ => return,
             }
-            _ => return,
         };
         // A paste and Enter in the same input batch must not skip review.
-        let presented = !self.dirty;
+        let presented = !self.dirty
+            && self
+                .panel_size()
+                .is_some_and(|s| s.rows >= 6 && s.cols >= 18);
         self.dirty = true;
+        let panel_size = self.panel_size();
         let t = &mut self.transfers;
-        let count = t.review.as_ref().map_or(t.history.len(), |r| r.paths.len());
+        let key = if let Some(size) = panel_size {
+            let footer = t.footer_layout(size, self.paths);
+            let activation =
+                clicked.or_else(|| (key == Key::Enter).then_some(t.footer_focus).flatten());
+            if clicked.is_some() {
+                t.footer_focus = None;
+            }
+            match activation {
+                Some("Clear") if !t.reviewing() && !t.details_open() => {
+                    t.history.clear();
+                    t.selected = t.selected.min(t.task_count().saturating_sub(1));
+                    t.list_top = t.list_top.min(t.selected);
+                    t.footer_focus = None;
+                    t.button_hover = None;
+                    return;
+                }
+                Some("Refresh") => return self.request_refresh(),
+                Some("Details") => {
+                    self.message = None;
+                    t.footer_focus = None;
+                    return t.toggle_details();
+                }
+                _ => {}
+            }
+            let Some(key) = footer.navigate(t, key) else {
+                return;
+            };
+            if t.details_open() {
+                match key {
+                    Key::Esc | Key::Char('t') => t.toggle_details(),
+                    Key::Down | Key::Char('j') => {
+                        t.scroll_details(true, footer.content(size.cols, false))
+                    }
+                    Key::Up | Key::Char('k') => {
+                        t.scroll_details(false, footer.content(size.cols, false))
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            key
+        } else {
+            key
+        };
+        let count = t
+            .review
+            .as_ref()
+            .map_or_else(|| t.task_count(), |r| r.paths.len());
         match key {
             Key::Esc | Key::Char('t') => {
                 t.dismiss();
                 self.message = None;
             }
-            Key::Up | Key::Char('k') => t.selected = t.selected.saturating_sub(1),
-            Key::Down | Key::Char('j') => {
-                t.selected = (t.selected + 1).min(count.saturating_sub(1))
+            Key::Up | Key::Down | Key::Char('j' | 'k') => {
+                t.selected = if matches!(key, Key::Up | Key::Char('k')) {
+                    t.selected.saturating_sub(1)
+                } else {
+                    (t.selected + 1).min(count.saturating_sub(1))
+                };
+                if let Some(size) = panel_size.filter(|_| t.review.is_none()) {
+                    let top = t
+                        .visible_tasks(size, self.message.is_some(), self.paths)
+                        .next()
+                        .map_or(0, |(index, _)| index);
+                    t.list_top = top;
+                    t.button_hover = None;
+                }
             }
             Key::Enter if t.review.is_some() => {
-                if presented && self.size.is_some_and(|s| s.rows >= 6 && s.cols >= 18) {
+                if presented {
                     if let Some(review) = t.review.take() {
+                        t.footer_focus = None;
+                        t.button_hover = None;
+                        self.message = None;
                         t.approve(review);
                         t.selected = 0;
                     }
@@ -290,11 +634,12 @@ impl RemoteBrowser {
             _ if t.review.is_some() => {}
             Key::Char('x') => self.transfer_shortcut('x'),
             _ if t.current.is_some() || !t.queue.is_empty() || t.staged_action.is_some() => {}
+            Key::Char('U') if t.upload => self.transfer_shortcut('U'),
             Key::Char('s') if t.stage => {
                 t.armed = true;
                 t.panel = false;
                 self.leave = true;
-                self.path_notice("Drop files into Pane · t to disarm");
+                self.path_notice("Drop files into the pane");
             }
             Key::Char('r' | 'c' | 'i') => {
                 let Some(entry) = t.history.get_mut(t.selected) else {
@@ -368,101 +713,25 @@ impl RemoteBrowser {
         let h = buffer.area.height;
         let width = buffer.area.width;
         let accent = normal.fg(palette.accent).add_modifier(Modifier::BOLD);
-        if h < 6 || buffer.area.width < 18 {
+        if !t.editing() && (h < 6 || width < 12 || (t.reviewing() && width < 18)) {
             line(buffer, 0, "Resize workspace", accent);
             return;
         }
-        if let Some(review) = &t.review {
-            line(
-                buffer,
-                0,
-                &format!("Confirm {}/{} · ↑↓", t.selected + 1, review.paths.len()),
-                accent,
-            );
-            line(
-                buffer,
-                1,
-                &path_label(&review.paths[t.selected], width),
-                normal,
-            );
-            let target = review.directory.as_ref().map_or_else(
-                || "Pane · stage 1h + insert".into(),
-                |dir| format!("{}/{}", self.root, dir),
-            );
-            line(buffer, 2, &path_label(&target, width), normal);
-            line(buffer, 3, "256 MiB total", normal);
-            line(buffer, h - 1, "Enter all · Esc back", accent);
-            return;
-        }
-        line(
-            buffer,
-            0,
-            &format!("Transfers · {} waiting", t.queue.len()),
-            accent,
-        );
-        let mut y = 1;
-        if let Some(current) = &t.current {
-            line(
-                buffer,
-                y,
-                t.status.as_deref().unwrap_or("Transferring"),
-                accent,
-            );
-            let (source, destination) = labels(current);
-            line(
-                buffer,
-                y + 1,
-                &format!("↑ {}", path_label(source, width - 2)),
-                normal,
-            );
-            line(
-                buffer,
-                y + 2,
-                &format!("→ {}", path_label(destination, width - 2)),
-                normal,
-            );
-            y += 3;
-        }
-        if let Some(entry) = t.history.get(t.selected) {
-            let (source, destination) = labels(&entry.action);
-            let target = entry
-                .staged
-                .as_ref()
-                .map_or(destination, |(_, path, _)| path.as_str());
-            for (row, text) in (y..h - 2).zip([
-                format!("{}/{} · ↑↓", t.selected + 1, t.history.len()),
-                path_label(source, width),
-                format!("→ {}", path_label(target, width - 2)),
-                entry.result.clone(),
-            ]) {
-                line(buffer, row, &text, normal);
-            }
-        } else if y == 1 {
-            line(buffer, 1, "No history", normal);
-        }
-        let hint = if t.current.is_some() {
-            "x Cancel batch"
-        } else if t.stage {
-            "s Pane drop · Esc back"
-        } else {
-            "Esc back"
-        };
-        line(
-            buffer,
-            h - 2,
-            self.message.as_deref().unwrap_or(hint),
-            normal.fg(palette.yellow),
-        );
-        line(
-            buffer,
-            h - 1,
-            if t.current.is_some() {
-                "x Cancel · Esc back"
-            } else {
-                "r Retry c Copy i Insert"
-            },
-            accent,
-        );
+
+        self.draw_list(buffer, palette, normal);
+    }
+}
+
+impl Review {
+    fn visible(&self, selected: usize, height: u16) -> impl Iterator<Item = (usize, u16)> {
+        let rows = usize::from(height.saturating_sub(5));
+        let top = selected
+            .saturating_sub(rows / 2)
+            .min(self.paths.len().saturating_sub(rows));
+        (top..self.paths.len())
+            .take(rows)
+            .enumerate()
+            .map(|(row, index)| (index, row as u16 + 3))
     }
 }
 
@@ -477,25 +746,78 @@ fn path_label(text: &str, width: u16) -> String {
     }
 }
 
-fn labels(action: &TransferAction) -> (&str, &str) {
-    match action {
-        TransferAction::Download { remote, local } => (remote, local),
-        TransferAction::Upload { directory, local } => (
-            local,
-            if directory.is_empty() {
-                "Workspace root"
-            } else {
-                directory
-            },
-        ),
-        TransferAction::Stage { local } => (local, "Pane staging"),
-        TransferAction::Cancel => ("", ""),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_workspace_transfer_list_scroll_and_pointer_select_same_retry_target() {
+        let mut b = RemoteBrowser {
+            size: Some(ClientSurfaceSize { cols: 32, rows: 24 }),
+            files: true,
+            ..Default::default()
+        };
+        b.set_transfer_support(false, true);
+        b.text("t");
+        for i in 0..6 {
+            b.begin_transfer(TransferAction::Upload {
+                directory: String::new(),
+                local: format!("/file{i}"),
+            });
+            b.end_transfer("failed".into(), false, true, None);
+        }
+        let mouse = |kind, row| Event::Mouse {
+            kind,
+            position: ClientMousePosition::Cell { column: 1, row },
+            geometry: None,
+            modifiers: 0,
+            lines: 1,
+        };
+        for _ in 0..4 {
+            b.transfer_panel_input(mouse(ClientMouseKind::ScrollDown, 2));
+        }
+        assert_eq!(b.transfers.selected, 4);
+        b.transfer_panel_input(mouse(ClientMouseKind::Down(ClientMouseButton::Left), 7));
+        assert!(b.take_transfer_action().is_none());
+        assert!(b.transfers.list_top > 0);
+        b.dirty = false;
+        b.transfer_panel_input(mouse(ClientMouseKind::Down(ClientMouseButton::Right), 3));
+        assert!(b.transfers.popup_open());
+        b.transfers.close_popup();
+        b.transfer_panel_input(Event::TextCommit("r".into()));
+        assert_eq!(
+            b.take_transfer_action(),
+            Some(TransferAction::Upload {
+                directory: String::new(),
+                local: "/file1".into()
+            })
+        );
+    }
+
+    #[test]
+    fn remote_workspace_transfer_history_menu_closes_when_target_changes() {
+        let mut b = RemoteBrowser {
+            size: Some(ClientSurfaceSize { cols: 30, rows: 12 }),
+            ..Default::default()
+        };
+        let click = |button, column, row| Event::Mouse {
+            kind: ClientMouseKind::Down(button),
+            position: ClientMousePosition::Cell { column, row },
+            geometry: None,
+            modifiers: 0,
+            lines: 1,
+        };
+        b.begin_transfer(TransferAction::Stage { local: "/a".into() });
+        b.end_transfer("failed".into(), false, true, None);
+        b.dirty = false;
+        b.transfer_panel_input(click(ClientMouseButton::Right, 2, 2));
+        assert!(b.transfers.popup_open());
+        b.begin_transfer(TransferAction::Stage { local: "/b".into() });
+        b.end_transfer("failed".into(), false, true, None);
+        assert!(!b.transfers.popup_open());
+        b.transfer_panel_input(click(ClientMouseButton::Left, 3, 3));
+        assert!(b.take_transfer_action().is_none());
+    }
 
     #[test]
     fn remote_workspace_transfer_drops_are_bounded_and_preserve_order() {
@@ -514,6 +836,76 @@ mod tests {
         ] {
             assert!(dropped_paths(bad).is_none(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn remote_workspace_transfer_panel_drop_reviews_root_and_keeps_original_selection() {
+        let mut b = RemoteBrowser {
+            size: Some(ClientSurfaceSize { cols: 30, rows: 12 }),
+            files: true,
+            root: "/work".into(),
+            ..Default::default()
+        };
+        b.set_transfer_support(false, true);
+        b.text("t");
+        let paste = |path: &str| (INSTANCE.into(), Event::Paste(path.into()));
+        b.input(vec![paste("/tmp/a "), paste("/tmp/b ")]);
+        let review = b.transfers.review.as_ref().expect("pending root upload");
+        assert_eq!(review.directory.as_deref(), Some(""));
+        assert_eq!(review.paths, ["/tmp/a", "/tmp/b"]);
+        assert_eq!(b.transfers.selected, 1);
+        b.input(vec![paste(&"/tmp/c ".repeat(15))]);
+        assert_eq!(b.transfers.review.as_ref().unwrap().paths.len(), 2);
+        assert!(b.take_transfer_action().is_none());
+    }
+
+    #[test]
+    fn remote_workspace_transfer_review_scroll_click_and_confirm_folder() {
+        let mut b = RemoteBrowser {
+            size: Some(ClientSurfaceSize { cols: 30, rows: 12 }),
+            files: true,
+            root: "/work".into(),
+            ..Default::default()
+        };
+        b.set_transfer_support(false, true);
+        b.propose_drop("/tmp/a /tmp/b", Some("folder".into()));
+        b.input(vec![(
+            INSTANCE.into(),
+            Event::Paste("/tmp/c /tmp/d".into()),
+        )]);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 30, 12));
+        b.draw(&mut buf, &Palette::catppuccin(), Style::default());
+        let y = b.divider().unwrap();
+        assert_eq!(buf[(0, y)].symbol(), "─");
+        assert_eq!(buf[(0, 10)].symbol(), "─");
+        assert_eq!(buf[(5, y + 3)].symbol(), "c");
+        let mouse = |b: &mut RemoteBrowser, row, kind| {
+            b.dirty = false;
+            b.input(vec![(
+                INSTANCE.into(),
+                Event::Mouse {
+                    kind,
+                    position: ClientMousePosition::Cell { column: 0, row },
+                    geometry: None,
+                    modifiers: 0,
+                    lines: 1,
+                },
+            )]);
+        };
+        let left = ClientMouseKind::Down(ClientMouseButton::Left);
+        mouse(&mut b, y + 3, left);
+        assert_eq!(b.transfers.selected, 2);
+        mouse(&mut b, y + 3, ClientMouseKind::ScrollUp);
+        assert_eq!(b.transfers.selected, 1);
+        mouse(&mut b, 11, left);
+        assert_eq!(
+            b.take_transfer_action(),
+            Some(TransferAction::Upload {
+                local: "/tmp/a".into(),
+                directory: "folder".into()
+            })
+        );
+        assert_eq!(b.transfers.queue.len(), 3);
     }
 
     #[test]
@@ -539,6 +931,18 @@ mod tests {
         };
         b.transfer_panel_input(enter.clone());
         assert!(b.take_transfer_action().is_none());
+        b.dirty = false;
+        b.button_hover(0, b.panel_size().expect("panel").rows - 1);
+        assert_eq!(b.transfers.button_hover, Some("Confirm all"));
+        assert!(b.hover_dirty && !b.dirty);
+        b.input(vec![
+            (INSTANCE.into(), Event::Paste("/tmp/中文".into())),
+            (INSTANCE.into(), enter.clone()),
+        ]);
+        assert!(b.take_transfer_action().is_none());
+        let review = b.transfers.review.as_ref().unwrap();
+        assert_eq!(review.directory, None);
+        assert_eq!(review.paths, ["/tmp/foo", "/tmp/中文"]);
         b.dirty = false;
         b.transfer_panel_input(enter);
         assert_eq!(

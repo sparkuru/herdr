@@ -325,17 +325,13 @@ pub(super) fn render_expanded(
             );
         }
     }
-    let footer_rows = super::sidebar::workspace_footer_rows(
-        workspace_area,
-        config.mouse_capture && menu_in_activity,
-    );
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
         workspace_area.width,
         workspace_area
             .height
-            .saturating_sub(WORKSPACE_HEADER_ROWS + footer_rows),
+            .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
     );
     hits.workspace_body = body;
     let row_heights = rows
@@ -590,7 +586,7 @@ pub(super) fn render_expanded(
     }
 
     if config.mouse_capture && menu_in_activity {
-        super::sidebar::render_new_workspace_button(buffer, workspace_area, hits);
+        super::sidebar::render_new_workspace_button(buffer, workspace_area, hits, palette);
     } else if config.mouse_capture {
         let footer_y = workspace_area.bottom().saturating_sub(1);
         let label = format!(" new · {}", active_endpoint_label(state));
