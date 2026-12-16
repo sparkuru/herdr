@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 14
+- **Total Sessions**: 15
 - **Last Active**: 2026-12-16
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~474 | Active |
+| `journal-1.md` | ~495 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 15 | 2026-12-16 | Remote minimal footprint assessment | - | `master` |
 | 14 | 2026-12-16 | Native Workspace UI and SSH transfer review | `d81f48db`, `c3187fd3` | `master` |
 | 13 | 2026-12-16 | Isolated Herdr server lab | `8f2e14a1` | `master` |
 | 12 | 2026-12-15 | Native Workspace cleanup and release naming | `6f045e80`, `986e1f66` | `master` |

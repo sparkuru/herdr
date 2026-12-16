@@ -472,3 +472,24 @@ Archived native-uiux and recorded the previously completed release history task.
 ### Status
 
 [OK] **Completed**
+
+
+## Session 15: Remote minimal footprint assessment
+<!-- trellis-session: v=2 fp=287f1a8060689f3f -->
+
+**Date**: 2026-12-16
+**Task**: Remote minimal footprint assessment
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Verified the three assessment criteria and archived the SSHX migration and remote installation recommendations. Checked the archive links and task contexts. No implementation or deployment changes.
+
+### Git Commits
+
+(No commits - planning session)
+
+### Status
+
+[OK] **Completed**
