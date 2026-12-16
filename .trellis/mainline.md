@@ -28,7 +28,7 @@
 
 - mode: guided
 - serial authorization: none
-- active task: `.trellis/tasks/12-15-server-test-lab/` (4 of 6 children archived).
+- active task: none for the server test lab. All six children archived.
 - next pulse: none. The bounded Workspace and Remote Workflow implementation finished on 2026-12-15. User desktop review remains optional. Keep the existing services running.
 
 ## Ordered work
@@ -43,7 +43,7 @@
 | 6 | `.trellis/tasks/archive/2026-12/12-09-docked-plugin-workspace/` | completed | All three stages archived. Parent acceptance recorded in `5a7fdc6c` and confirmed by the user. |
 | 7 | `.trellis/tasks/archive/2026-12/12-15-workspace-native/` | completed | Four children. Kitty protocol and Konsole direct tests on lab-aio. The existing CoW benchmark limitation remains. |
 | 8 | `.trellis/tasks/archive/2026-12/12-15-remote-workflow/` | completed | Ten children. Native remote actions, transfers, workgroups, ports and plugin declarations. SSH-only deferred. |
-| 9 | `.trellis/tasks/12-15-server-test-lab/` | in progress | Linux isolation, baseline, variants and reports archived. Implementation 8f2e14a1. Windows and macOS guest validation awaits isolated devices. |
+| 9 | `.trellis/tasks/archive/2026-12/12-15-server-test-lab/` | completed | Linux matrix, Windows KVM and Apple Silicon hardware. See de85bbeb for Windows transfer and cold connection limitations. Intel macOS untested. |
 | 10 | `.trellis/tasks/archive/2026-12/12-15-native-uiux/` | completed | Native controls and SSH transfer UX in d81f48db. Linux checks and desktop follow-up limits recorded in verification.md. |
 | 11 | `.trellis/tasks/archive/2026-12/12-15-remote-minimal-footprint/` | completed | Static SSHX migration and remote installation assessment. Implementation tracked separately. |
 

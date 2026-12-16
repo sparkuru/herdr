@@ -2,7 +2,7 @@
 
 在 lab-aio 按需创建完整、未安装、精简和旧版 Server 设备。
 
-[Herdr Server 跨平台隔离测试实验室](../../../12-15-server-test-lab/prd.md) · 子任务 2
+[Herdr Server 跨平台隔离测试实验室](../12-15-server-test-lab/prd.md) · 子任务 2
 
 前置依赖为 [定义设备清单、隔离边界和生命周期](../12-15-lab-devices/prd.md)。遵守父任务隔离规则。
 

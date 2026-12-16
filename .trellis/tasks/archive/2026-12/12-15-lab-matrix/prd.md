@@ -2,7 +2,7 @@
 
 编排被测设备，生成可复查的版本、能力、兼容性和残留报告。
 
-[Herdr Server 跨平台隔离测试实验室](../../../12-15-server-test-lab/prd.md) · 子任务 6
+[Herdr Server 跨平台隔离测试实验室](../12-15-server-test-lab/prd.md) · 子任务 6
 
 前置依赖为 [定义设备清单、隔离边界和生命周期](../12-15-lab-devices/prd.md)、[建立 Linux amd64 Docker 基线](../12-15-lab-linux/prd.md)。遵守父任务隔离规则。
 

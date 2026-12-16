@@ -2,7 +2,7 @@
 
 扩展 QEMU ARM64、Alpine、只读目录和受限资源场景。
 
-[Herdr Server 跨平台隔离测试实验室](../../../12-15-server-test-lab/prd.md) · 子任务 3
+[Herdr Server 跨平台隔离测试实验室](../12-15-server-test-lab/prd.md) · 子任务 3
 
 前置依赖为 [建立 Linux amd64 Docker 基线](../12-15-lab-linux/prd.md)。遵守父任务隔离规则。
 

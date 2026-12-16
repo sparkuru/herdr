@@ -2,7 +2,7 @@
 
 定义设备身份、专属 SSH 入口、样例、创建、重置和回收规则。
 
-[Herdr Server 跨平台隔离测试实验室](../../../12-15-server-test-lab/prd.md) · 子任务 1
+[Herdr Server 跨平台隔离测试实验室](../12-15-server-test-lab/prd.md) · 子任务 1
 
 前置依赖为 无。遵守父任务隔离规则。
 
