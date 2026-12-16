@@ -160,3 +160,42 @@ python3 scripts/server-lab/windows_probe.py "$RUN"
 ```
 
 结果保存在 RUN/windows-x86_64/probe-*。查看 transfers.json 区分原生下载失败、未提供原生上传和 SFTP 双向哈希对照。探针完成不表示所有原生能力均通过。SFTP 会上传随机命名的 roundtrip 文件。结束后关机，从原始三份状态重新启动，核对文件清单、摘要和服务状态。报告不含 SSH 私钥，整个 RUN 含私钥，不能发布。
+
+## macOS 虚拟机
+
+在已确认 Sonoma 许可的 Apple Silicon Mac 上串行运行。使用权限为 700 的独立目录，禁用目录共享。为每轮实验分配单独的 TART_HOME，禁用自动清理，保留足够空间容纳写时复制后的差异。镜像、转发配置和密钥不入库。
+
+### ARM64
+
+在 lab-aio 上运行 `python3 scripts/server-lab/guest_identity.py "$RUN" macos-aarch64 init`，只将输出的公钥写入 Mac 实验目录的 tester.pub。将经核验的 0040 ARM64 文件放在该目录的 herdr.arm64。以下命令从 Mac 实验目录执行，使用已验证的 Tart 2.43.0 和独立的 macos_guest.sh 副本。
+
+```sh
+export TART_HOME="$PWD/state" TART_NO_AUTO_PRUNE=1 TART_NO_TELEMETRY=1
+t="$PWD/tart.app/Contents/MacOS/tart"
+"$t" clone ghcr.io/cirruslabs/macos-sonoma-base@sha256:e2ebdfc4d354b336fe00d729c11a8136a019b8046f41cc183a2fe51b85d18f49 herdr-verified
+"$t" set herdr-verified --cpu 2 --memory 4096
+"$t" run herdr-verified --no-graphics --no-audio --no-clipboard --no-usb-accessories
+```
+
+Sonoma 宿主使用默认 NAT，不启用桥接。Tart 2.43.0 的 `--net-host` 需要 macOS 26。另开同目录终端，沿用上述环境变量和 t。仅在首次开机时配置来宾，等待 Guest Agent 就绪。
+
+```sh
+"$t" exec -i herdr-verified sudo -n /bin/bash -c "$(cat macos_guest.sh)" lab herdr-mac01 <tester.pub
+"$t" exec -i herdr-verified sudo -n -u tester /bin/bash -c 'set -eC; cd /Users/tester; cat >herdr; chmod 755 herdr; shasum -a 256 herdr repo/README.md; ./herdr --version' <herdr.arm64
+"$t" exec herdr-verified sudo -n cat /etc/ssh/herdr_lab_ed25519.pub >host.pub
+"$t" exec herdr-verified sudo -n /sbin/shutdown -h now
+"$t" list
+```
+
+确认 stopped 后执行 `"$t" clone herdr-verified herdr-work`。沿用 run 参数启动 herdr-work，使用 `"$t" ip herdr-work` 查询地址。将上一步从来宾控制台取得的 host.pub 在 lab-aio 保存为 `$RUN/macos-aarch64/host.pub`。通过 Mac 将 lab-aio 的 127.0.0.1:49273 转发到来宾的 22 端口。不要在局域网监听。对工作副本执行以下检查。
+
+```sh
+python3 scripts/server-lab/guest_identity.py "$RUN" macos-aarch64 check herdr-mac01 49273 "$RUN/macos-aarch64/host.pub"
+python3 scripts/server-lab/macos_probe.py "$RUN"
+```
+
+检查 probe-*/result.json 的两次连接、服务器启动标识、shell PID、TTY、文件预览、字面搜索和停止状态。只在工作副本写入标记，关机后从基线重新克隆。再核对标记消失、主机公钥、二进制和样例摘要。结束时关机并关闭本轮转发。
+
+### Intel 恢复系统
+
+`bash scripts/server-lab/intel_recovery.sh "$PRIVATE_RUN"` 只复现无网络的恢复系统。要求 Mac 上已有命令行开发工具，私有目录为 ~/herdr-macvm.*，只读挂载的 UTM.app 位于 utmvol 下，intel 下有已核验的 com.apple.recovery.boot/BaseSystem.dmg 以及启用详细日志的 OpenCore 副本 verbose.qcow2。每次生成独立 boot.* 目录，通过其中的 monitor.sock 检查画面和发送按键。恢复系统的运行结果与安装到磁盘的桌面系统、Rosetta 及实体 Intel Mac 分开记录。

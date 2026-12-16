@@ -36,6 +36,8 @@ From the checkout, use `python3 scripts/server-lab/matrix.py "$RUN"` for a fresh
 
 ### 3. Contracts
 
+For a disposable Apple Silicon VM, run `macos_guest.sh herdr-mac01` through the guest agent with the tester public key on stdin. Pin the new guest host key through that console before forwarding loopback port 49273. Run `python3 scripts/server-lab/macos_probe.py "$RUN"` from lab-aio against a clone of a powered-off baseline. Keep the guest private key inside its VM and the tester private key on lab-aio.
+
 `device.json` identifies the owner, full Docker ID, generated alias, image, platform, host and guest CPU, artifact and sample hashes. Check the label, mounts, loopback address, pinned key and guest identity before interaction. Each disposable client receives only the generated device identity. The native client checks status before first attach, after attach and on reconnect. Preserve generation-one endpoint compatibility.
 
 `matrix/report.json` schema 1 contains host comparisons and results by profile. Each valid attempt records the client and installed program hashes, running version, endpoint negotiation and file capabilities. Share only allowlisted summaries. Keep raw logs, access material, binaries and disk images under the private run directory.
@@ -53,5 +55,7 @@ A full device must reproduce samples and negotiated state on a fresh second inst
 Exercise real SSH and terminal input. Verify the README round trip by digest, permission and quota errors by unchanged inventories, and recovery by an interrupted client plus a surviving sibling. Compare host configuration, installation, state, sample files and process identities. Reject malformed evidence and keep verified attempts when a subsequent attempt fails.
 
 ### 7. Interpretation
+
+For macOS, record Rosetta, Intel recovery, a fully installed Intel guest and Intel hardware separately. Confirm the pane's Context root before file requests. Compare the boot ID, shell PID and terminal across connections. After restoring from the baseline, verify the test marker is absent and the host key, executable and sample hashes match. A host comparison spanning unrelated installation changes remains inconclusive. Record any narrower repeat with its exact scope.
 
 Using a matching version string alone can conflate distinct fork builds. Compare hashes and record the source revision. Keep QEMU user-mode results separate from native execution. A verified PE or Mach-O archive and a successful KVM storage reset leave guest OS acceptance pending until live system evidence exists.

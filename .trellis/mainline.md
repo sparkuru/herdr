@@ -28,7 +28,7 @@
 
 - mode: guided
 - serial authorization: none
-- active task: none for the server test lab. All six children archived.
+- active task: `.trellis/tasks/12-16-lab-macos-vms/` follows the six archived server lab children. ARM64 restore verified. Intel desktop installation pending.
 - next pulse: none. The bounded Workspace and Remote Workflow implementation finished on 2026-12-15. User desktop review remains optional. Keep the existing services running.
 
 ## Ordered work
