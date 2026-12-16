@@ -29,7 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
-| 16 | 2026-12-16 | macOS 实验室还原与 Intel 交接 | `bf4b26c8` | `master` |
+| 16 | 2026-12-16 | macOS ARM64 实验室还原 | `bf4b26c8` | `master` |
 | 15 | 2026-12-16 | Remote minimal footprint assessment | - | `master` |
 | 14 | 2026-12-16 | Native Workspace UI and SSH transfer review | `d81f48db`, `c3187fd3` | `master` |
 | 13 | 2026-12-16 | Isolated Herdr server lab | `8f2e14a1` | `master` |

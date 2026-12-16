@@ -66,7 +66,7 @@ python3 scripts/server-lab/matrix.py "$RUN" --report-only
 
 - `matrix/report.json` 的 schema 为 1。按 results[].profile 查找设备，读取 status、reason、cleanup、archives、attempts 和 reproduce。每次有效尝试记录平台、样例、客户端及服务版本和程序哈希、端点代际、兼容性与能力。server_sha256 来自目标安装文件。
 - passed 表示场景满足预期，failed 表示检查失败，not_run 表示没有运行，unknown 表示证据不足。单项能力 available 表示已声明可用，unsupported 表示明确不支持，unknown 表示未报告。旧服务可在文件能力未知时通过终端兼容检查。
-- `matrix/report.md` 提供摘要。原始日志、SSH 配置和设备目录仅供本次运行排查。只分享经过筛选的两份报告。Windows x86_64 和 macOS 两种架构目前仅保留未运行条目，没有 VM 驱动。
+- `matrix/report.md` 提供摘要。原始日志、SSH 配置和设备目录仅供本次运行排查。只分享经过筛选的两份报告。Windows x86_64 和 macOS ARM64目前仅保留未运行条目，没有 VM 驱动。
 - 生命周期场景可用 devices.py create 获取清单，verify 核对身份后用设备 config 和 alias 连接。完成后在 finally 中 destroy。不要将身份校验失败的目标交给安装脚本。仅对已结束的探测执行回收。设备容器已删除而归档中断时可重试 destroy。报告中 cleanup 表示运行结束时的检查结果。
 
 独立验证中断回收时运行以下命令。它在 RUN 下新建设备和对照设备，终止自己的探测进程，核对客户端容器、设备密钥和对照设备身份。原始输出应保存在运行目录。
@@ -79,7 +79,7 @@ python3 scripts/server-lab/recovery.py "$RUN"
 
 matrix.py 在设备创建前和结束后比较 lab-aio 的日常 Herdr 安装、配置、状态、样例目录，以及当前用户 herdr 和 herdr-dev 的进程号和启动时间。范围见 host_state.py。普通文件比较内容、权限与属主，符号链接只比较链接目标字符串。工作区内的配置和状态目录另行遍历。报告只保留分组结果，未保存文件内容、进程号或命令行。两次采样之间的瞬时变化无法检出。并行使用日常会话也可能带来差异，遇到 changed 先排查，禁止自动覆盖日常数据。缺少宿主对照的旧报告仍可读取，重新生成时宿主结果为 unknown，命令退出非零。
 
-使用已归档的 0040 安装包时，将 Windows x86_64 ZIP、两种架构的 macOS tar.gz 和对应 .sha256 放进 RUN 下的 dist。离线核对 BUILD.txt、PE 与 Mach-O 架构、ConPTY 清单和载荷摘要。
+使用已归档的 0040 安装包时，将 Windows x86_64 ZIP、macOS ARM64 tar.gz 和对应 .sha256 放进 RUN 下的 dist。离线核对 BUILD.txt、PE 与 Mach-O 架构、ConPTY 清单和载荷摘要。
 
 ```sh
 python3 scripts/server-lab/vm_artifacts.py "$RUN/dist" > "$RUN/artifacts.json"
@@ -90,7 +90,7 @@ python3 scripts/server-lab/vm_artifacts.py "$RUN/dist" > "$RUN/artifacts.json"
 ### 可还原设备接入条件
 
 - Windows 需要独立 x86_64 系统盘、安装来源、虚拟机 UUID、干净快照名、专属普通账号及 SSH 主机公钥指纹。核对设备无日常目录共享，限定实验网络。只恢复清单指定的实验实例。不得直接启动原始系统盘或恢复用户日常虚拟机。
-- macOS 需要 Apple 硬件上的独立虚拟机，记录宿主 CPU、来宾 CPU、系统版本、快照和专属 SSH 身份。分别记录 Apple Silicon 与 Intel。翻译运行不能作为原生结果。低风险独立账号检查不覆盖替换和卸载。
+- macOS ARM64 使用独立虚拟机，记录宿主 CPU、来宾 CPU、系统版本、快照和专属 SSH 身份。低风险独立账号检查不覆盖替换和卸载。
 - 接入后先核对目标身份、初始样例与安装清单，用原生 status 记录启动前状态，再连接。Windows 核对 PowerShell、ConPTY 调整大小、中文和带空格的路径。macOS 核对 PTY、文件与搜索。两端执行上传下载摘要比对、断线重连和快照恢复后的样例及安装比对。真实运行证据齐全后再更新对应平台状态。
 
 ### lab-aio 的 Windows 磁盘隔离检查
@@ -115,7 +115,7 @@ python3 scripts/server-lab/check_report.py "$RUN"
 
 仅在已核对虚拟机 UUID、系统来源、隔离磁盘、干净快照与共享目录的情况下执行。预检使用独立私有 RUN，避免将长期存在的接入密钥混入矩阵运行目录。每个设备使用一个本地普通账号 tester。主机短名须为 herdr- 加 4 到 9 位小写字母或数字。将该设备的 SSH 端口单独转发到 lab-aio 的回环地址，预检不读取日常 SSH 配置。
 
-以下示例以 Windows 和已转发的 22222 端口为例。可将平台替换为 macos-aarch64 或 macos-x86_64。在 lab-aio 上创建实验密钥，输出只有公钥。
+以下示例以 Windows 和已转发的 22222 端口为例。可将平台替换为 macos-aarch64。在 lab-aio 上创建实验密钥，输出只有公钥。
 
 ```sh
 python3 scripts/server-lab/guest_identity.py "$RUN" windows-x86_64 init
@@ -127,7 +127,7 @@ python3 scripts/server-lab/guest_identity.py "$RUN" windows-x86_64 init
 python3 scripts/server-lab/guest_identity.py "$RUN" windows-x86_64 check herdr-win01 22222 "$RUN/windows-x86_64/host.pub"
 ```
 
-首次检查固定主机公钥，后续不允许替换。Windows 检查本机普通账号、64 位进程与操作系统架构。macOS 检查普通账号和 ARM64 或 Intel 架构证据，拒绝识别出的翻译进程。输出中的 identity 只代表 SSH 端点及来宾身份，无法证明宿主硬件、共享设置或快照状态。该命令不安装或启动 Herdr，也不将矩阵结果改为通过。测试结束后恢复快照或撤销实验账号公钥，关闭转发，清理对应 RUN 下的专属 key，禁止发布该目录。
+首次检查固定主机公钥，后续不允许替换。Windows 检查本机普通账号、64 位进程与操作系统架构。macOS ARM64 检查普通账号、系统架构和硬件能力。输出中的 identity 只代表 SSH 端点及来宾身份，无法证明宿主硬件、共享设置或快照状态。该命令不安装或启动 Herdr，也不将矩阵结果改为通过。测试结束后恢复快照或撤销实验账号公钥，关闭转发，清理对应 RUN 下的专属 key，禁止发布该目录。
 
 ### Windows 离线工具盘
 
@@ -161,11 +161,9 @@ python3 scripts/server-lab/windows_probe.py "$RUN"
 
 结果保存在 RUN/windows-x86_64/probe-*。查看 transfers.json 区分原生下载失败、未提供原生上传和 SFTP 双向哈希对照。探针完成不表示所有原生能力均通过。SFTP 会上传随机命名的 roundtrip 文件。结束后关机，从原始三份状态重新启动，核对文件清单、摘要和服务状态。报告不含 SSH 私钥，整个 RUN 含私钥，不能发布。
 
-## macOS 虚拟机
+## macOS ARM64 虚拟机
 
 在已确认 Sonoma 许可的 Apple Silicon Mac 上串行运行。使用权限为 700 的独立目录，禁用目录共享。为每轮实验分配单独的 TART_HOME，禁用自动清理，保留足够空间容纳写时复制后的差异。镜像、转发配置和密钥不入库。
-
-### ARM64
 
 在 lab-aio 上运行 `python3 scripts/server-lab/guest_identity.py "$RUN" macos-aarch64 init`，只将输出的公钥写入 Mac 实验目录的 tester.pub。将经核验的 0040 ARM64 文件放在该目录的 herdr.arm64。以下命令从 Mac 实验目录执行，使用已验证的 Tart 2.43.0 和独立的 macos_guest.sh 副本。
 
@@ -195,7 +193,3 @@ python3 scripts/server-lab/macos_probe.py "$RUN"
 ```
 
 检查 probe-*/result.json 的两次连接、服务器启动标识、shell PID、TTY、文件预览、字面搜索和停止状态。只在工作副本写入标记，关机后从基线重新克隆。再核对标记消失、主机公钥、二进制和样例摘要。结束时关机并关闭本轮转发。
-
-### Intel 恢复系统
-
-`bash scripts/server-lab/intel_recovery.sh "$PRIVATE_RUN"` 只复现无网络的恢复系统。要求 Mac 上已有命令行开发工具，私有目录为 ~/herdr-macvm.*，只读挂载的 UTM.app 位于 utmvol 下，intel 下有已核验的 com.apple.recovery.boot/BaseSystem.dmg 以及启用详细日志的 OpenCore 副本 verbose.qcow2。每次生成独立 boot.* 目录，通过其中的 monitor.sock 检查画面和发送按键。恢复系统的运行结果与安装到磁盘的桌面系统、Rosetta 及实体 Intel Mac 分开记录。

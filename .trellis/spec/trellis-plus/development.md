@@ -56,6 +56,6 @@ Exercise real SSH and terminal input. Verify the README round trip by digest, pe
 
 ### 7. Interpretation
 
-For macOS, record Rosetta, Intel recovery, a fully installed Intel guest and Intel hardware separately. Confirm the pane's Context root before file requests. Compare the boot ID, shell PID and terminal across connections. After restoring from the baseline, verify the test marker is absent and the host key, executable and sample hashes match. A host comparison spanning unrelated installation changes remains inconclusive. Record any narrower repeat with its exact scope.
+For macOS ARM64, confirm the pane's Context root before file requests. Compare the boot ID, shell PID and terminal across connections. After restoring from the baseline, verify the test marker is absent and the host key, executable and sample hashes match. A host comparison spanning unrelated installation changes remains inconclusive. Record any narrower repeat with its exact scope.
 
 Using a matching version string alone can conflate distinct fork builds. Compare hashes and record the source revision. Keep QEMU user-mode results separate from native execution. A verified PE or Mach-O archive and a successful KVM storage reset leave guest OS acceptance pending until live system evidence exists.

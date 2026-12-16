@@ -20,17 +20,9 @@ test "$(id -u)" -gt 0
 groups=$(id -Gn)
 test -n "$groups"
 case " $groups " in *" admin "*) exit 1;; esac
-arch=$(uname -m)
-case "$arch" in
-    arm64) test "$(sysctl -n hw.optional.arm64)" = 1; arch=aarch64;;
-    x86_64)
-        brand=$(sysctl -n machdep.cpu.brand_string)
-        case "$brand" in *Intel*) ;; *) exit 1;; esac
-        translated=$(sysctl -in sysctl.proc_translated)
-        test "$translated" != 1;;
-    *) exit 1;;
-esac
-printf 'macos %s %s %s\\n' "$arch" "$(hostname -s)" "$(sw_vers -productVersion)"
+test "$(uname -m)" = arm64
+test "$(sysctl -n hw.optional.arm64)" = 1
+printf 'macos aarch64 %s %s\\n' "$(hostname -s)" "$(sw_vers -productVersion)"
 """
     script = r"""
 $ErrorActionPreference = 'Stop'

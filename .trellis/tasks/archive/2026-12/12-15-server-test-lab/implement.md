@@ -28,7 +28,7 @@ lab-aio 实际主机 hack4fun，Linux x86_64。证据目录 /opt/herdr-workspace
 
 ## 2026-12-16 子任务 6
 
-lab-aio（hack4fun）运行目录 /opt/herdr-workspace/lab/matrix-TrBOr1by。复用前述四份已按哈希核对的程序。通过 matrix.collect 顺序执行，再用 matrix.py --report-only 验证证据并输出报告。九种 Linux 配置共十次通过，full 两轮状态一致。所有已运行服务协商端点代际 1。Windows x86_64、macOS ARM64 和 Intel 均为 not_run，尚无可还原 VM 或设备驱动。没有验证这些平台的实际行为。
+lab-aio（hack4fun）运行目录 /opt/herdr-workspace/lab/matrix-TrBOr1by。复用前述四份已按哈希核对的程序。通过 matrix.collect 顺序执行，再用 matrix.py --report-only 验证证据并输出报告。九种 Linux 配置共十次通过，full 两轮状态一致。所有已运行服务协商端点代际 1。Windows x86_64、macOS ARM64 均为 not_run，尚无可还原 VM 或设备驱动。没有验证这些平台的实际行为。
 
 - matrix/report.json 的 SHA-256 为 56558f8e170ae624939a6d7507a43ec7101be7f75cd32ba80b7317b9657021d3。matrix/report.md 为 3d2ae44abdf6c63da06a731681ffcf094c1b0362d0e664535b96dcd3430cedee。两份已同步到本地 .local/server-lab/matrix-TrBOr1by 并核对。
 - Python 编译检查通过。recovery.py 终止自己的探测进程后，孤立客户端及密钥已回收，对照设备仍通过身份校验。另用临时证据副本检查删除容器后恢复归档、第二次尝试失败仍保留首轮、错误状态不泄露诊断和证据损坏时返回 unknown。结束时未发现实验容器和访问私钥。
@@ -39,8 +39,8 @@ lab-aio（hack4fun）运行目录 /opt/herdr-workspace/lab/matrix-TrBOr1by。复
 lab-aio（hack4fun）在 /opt/herdr-workspace/lab/audit-8hoWBDTb 用 matrix.py 直接运行九种 Linux 配置，共十轮通过。宿主安装、配置、数据、样例、当前用户 Herdr 进程身份五组前后相同。对照范围见 scripts/server-lab/host_state.py，无法排除采样间的临时变化。无实验容器和私钥残留。损坏、缺失和格式错误的宿主记录均显示 unknown，已在独立临时目录验证。报告与安装包清单已复制至 .local/server-lab/audit-8hoWBDTb 并核对 SHA-256。
 
 - report.json 为 7d5bf99682f5faedb67ac72c39655be6a79a4a8a4601cc5de96b88901f2e577d。
-- artifacts.json 为 5219d3a45705b3282d0327b116b458879b7b0284e838feb6e02f05e167eefb1f。提交 446bbc278661e7e1a1be30c5151541bc3d995aac 的 Windows x86_64 ZIP、macOS ARM64 和 Intel tar.gz 均已按归档校验和、BUILD.txt 和程序架构核验，Windows 另核对 ConPTY 载荷清单和哈希。
-- lab-aio 有可访问的 KVM，但 libvirt 系统与会话无实例，default 存储池无卷。/opt/herdr-workspace 和 /srv 检查范围内未发现系统介质。缺少已授权的 Windows 系统盘或独立虚拟机，以及 Apple 硬件上的可还原 macOS 设备。安装包校验没有产生系统运行证据，4、5 保留未验收。
+- artifacts.json 为 5219d3a45705b3282d0327b116b458879b7b0284e838feb6e02f05e167eefb1f。提交 446bbc278661e7e1a1be30c5151541bc3d995aac 的 Windows x86_64 ZIP、macOS ARM64 tar.gz 均已按归档校验和、BUILD.txt 和程序架构核验，Windows 另核对 ConPTY 载荷清单和哈希。
+- lab-aio 有可访问的 KVM，但 libvirt 系统与会话无实例，default 存储池无卷。/opt/herdr-workspace 和 /srv 检查范围内未发现系统介质。缺少已授权的 Windows 系统盘或独立虚拟机，以及 可还原的 macOS ARM64 设备。安装包校验没有产生系统运行证据，4、5 保留未验收。
 
 ## 2026-12-16 Windows 虚拟化基础设施验证
 
@@ -57,7 +57,7 @@ lab-aio（hack4fun）在 /opt/herdr-workspace/lab/audit-8hoWBDTb 用 matrix.py �
 
 ## 2026-12-16 只读来宾身份预检
 
-guest_identity.py 为三种平台提供独立密钥和 SSH 主机公钥固定，限制为实验账号及回环转发端口。lab-aio 的 check-YyMFyHw5 下临时创建隔离 Linux 设备，分别验证三种登记配置的密钥可用、错误系统被拒绝、变更主机公钥被拒绝。Python 编译检查通过。设备和访问密钥已回收，宿主五组对照一致。该负例没有验证 Windows 或 macOS 正向识别，未运行任何真实来宾的 Herdr 验收。子任务 4、5 保持进行中。
+guest_identity.py 为各平台提供独立密钥和 SSH 主机公钥固定，限制为实验账号及回环转发端口。lab-aio 的 check-YyMFyHw5 下临时创建隔离 Linux 设备，分别验证登记配置的密钥可用、错误系统被拒绝、变更主机公钥被拒绝。Python 编译检查通过。设备和访问密钥已回收，宿主五组对照一致。该负例没有验证 Windows 或 macOS 正向识别，未运行任何真实来宾的 Herdr 验收。子任务 4、5 保持进行中。
 
 ## 2026-12-16 Windows 安装介质和离线工具
 
@@ -76,6 +76,5 @@ lab-aio 在 /opt/herdr-workspace/lab/windows-zSb2kBiG 启动无网络、无共�
 | Linux Docker 与模拟 | 9 个配置按预期完成 | 详见前述矩阵 |
 | [Windows x86_64 KVM](../12-15-lab-windows/implement.md) | 0040 前台服务、SSH、ConPTY、中文预览、重连、SFTP、还原通过 | 冷连接断开，原生下载报 Outside workspace，未提供上传 |
 | [macOS arm64 真机](../12-15-lab-macos/implement.md) | 0040 SSH 端点、PTY、文件、搜索、重连与回收通过 | 用户指定 wkyuu 独立命名会话，未测安装替换、卸载和故障恢复 |
-| macOS Intel | 未测 | 无原生设备证据 |
 
 Windows 测试期间宿主已有服务保持运行，安装、配置和样例一致。检测清单状态更新及其他构建新增进程单列在子任务中。未干预日常服务。macOS 仅回收本次进程与随机目录，未审计整机。

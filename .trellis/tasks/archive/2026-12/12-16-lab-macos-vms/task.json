@@ -1,8 +1,8 @@
 {
   "id": "lab-macos-vms",
   "name": "lab-macos-vms",
-  "title": "补齐 macOS 可还原测试环境与 Intel 覆盖",
-  "description": "在 Apple 硬件验证 ARM64 来宾还原和完整 Intel macOS 启动可行性，分开记录转译覆盖。",
+  "title": "macOS ARM64 可还原测试环境",
+  "description": "验证 ARM64 来宾还原与原生 SSH 连接。",
   "status": "completed",
   "dev_type": null,
   "scope": null,

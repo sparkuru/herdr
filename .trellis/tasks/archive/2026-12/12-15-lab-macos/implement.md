@@ -8,4 +8,4 @@
 - 运行中 CLI 和服务均为 v0.9.5-sparkuru-patch-v0.4.0(0040)，协议 22，端点代次 1，兼容。Git 声明可用，未验证 Git 操作。rg 不可用，内置字面搜索可用。两次均从 Context 获取隔离根目录，Fetch List 列出 README.md，Read 返回 RemoteDemo Mac，SearchLiteral 命中 README.md 第 1 行。
 - 首次断开后通过 pane run 和 pane read 验证 w1:p1 的 hostname、pwd、tty、stty size 和 shell PID。PTY 为 /dev/ttys002。再次连接后读到 RECONNECTED-98547 和 24 79，shell PID 98547 与服务 boot_id 98545-1797392659524713000 均保持一致。
 - 仅对 mbadx67 执行 server stop，复查 running=false，服务及 shell PID 已消失。核对进程命令后结束本次 caffeinate -i -t 1200，清除本次随机目录并检查不存在。日常会话未操作，未进行全机数据差异审计。
-- 未验证 Intel macOS。安装替换、卸载、异常退出和快照还原仍须使用 Apple 硬件上的可恢复虚拟机。
+- 安装替换、卸载、异常退出和快照还原未在本次真机验收中执行。

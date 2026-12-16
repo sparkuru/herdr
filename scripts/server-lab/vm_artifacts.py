@@ -13,7 +13,6 @@ COMMIT = "446bbc278661e7e1a1be30c5151541bc3d995aac"
 TARGETS = {
     "windows-x86_64": "x86_64-pc-windows-msvc",
     "macos-aarch64": "aarch64-apple-darwin",
-    "macos-x86_64": "x86_64-apple-darwin",
 }
 CONPTY = {
     "conpty/conpty.dll": 0x8664,
@@ -61,7 +60,7 @@ def windows(path):
         return read("BUILD.txt"), binary
 
 
-def macos(path, target):
+def macos(path):
     with tarfile.open(path, "r:gz") as package:
         def read(name):
             entry, = (info for info in package.getmembers() if info.name == name)
@@ -69,9 +68,8 @@ def macos(path, target):
             return package.extractfile(entry).read()
 
         binary = read("herdr")
-        expected_cpu = 0x0100000C if target.startswith("aarch64") else 0x01000007
         check(len(binary) >= 32 and struct.unpack_from("<II4xI", binary)
-              == (0xFEEDFACF, expected_cpu, 2), "Unexpected Mach-O header")
+              == (0xFEEDFACF, 0x0100000C, 2), "Unexpected Mach-O header")
         return read("BUILD.txt"), binary
 
 
@@ -81,7 +79,7 @@ def verify(directory, profile, target):
     checksum = path.with_name(path.name + ".sha256").read_text().split()
     archive_hash = sha(path.read_bytes())
     check(checksum == [archive_hash, path.name], "Archive checksum mismatch")
-    build, binary = windows(path) if suffix == ".zip" else macos(path, target)
+    build, binary = windows(path) if suffix == ".zip" else macos(path)
     lines = build.decode().splitlines()
     for field, value in (("Commit", COMMIT), ("Target", target),
                          ("Version", "v0.9.5-sparkuru-patch-v0.4.0(0040)")):

@@ -11,7 +11,7 @@ from devices import BASELINE, LABEL, PROFILES, call, require, validate_run
 from host_state import compare, snapshot
 from report import evidence, markdown
 
-PENDING = ("windows-x86_64", "macos-aarch64", "macos-x86_64")
+PENDING = ("windows-x86_64", "macos-aarch64")
 
 
 def available(run, profile):
