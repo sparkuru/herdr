@@ -23,3 +23,35 @@ The full Unix `just check` additionally requires the Windows MSVC cross-toolchai
 ## Submit-ready review
 
 Before commit, completion or archive, compare the actual diff, task acceptance and check results. Classify human review as required when a material check cannot run, a genuine subjective UI or product decision remains, or the affected path needs unavailable hardware, private services or other human-only evidence. Ask for the specific scenario and expected feedback, including checks already run and their results. When residual risk is low, human review may be optional; when a mechanical or documentation change is adequately checked, state why it is not needed. Reuse existing authorization and do not replace automatable validation with a generic smoke-test request.
+
+## Isolated Server lab
+
+### 1. Scope and trigger
+
+Use the lab for SSH bootstrap, compatibility, file transfer, recovery and lifecycle acceptance on lab-aio. See [the operating guide](../../../scripts/server-lab/README.md) for image and binary preparation. Keep the developer's default session and personal SSH settings outside the test devices.
+
+### 2. Commands
+
+From the checkout, use `python3 scripts/server-lab/matrix.py "$RUN"` for a fresh private run under `/opt/herdr-workspace/lab`. Use `--report-only` to validate existing evidence. Use `devices.py create|verify|destroy RUN PROFILE` for individual devices and `recovery.py RUN` to exercise interruption cleanup.
+
+### 3. Contracts
+
+`device.json` identifies the owner, full Docker ID, generated alias, image, platform, host and guest CPU, artifact and sample hashes. Check the label, mounts, loopback address, pinned key and guest identity before interaction. Each disposable client receives only the generated device identity. The native client checks status before first attach, after attach and on reconnect. Preserve generation-one endpoint compatibility.
+
+`matrix/report.json` schema 1 contains host comparisons and results by profile. Each valid attempt records the client and installed program hashes, running version, endpoint negotiation and file capabilities. Share only allowlisted summaries. Keep raw logs, access material, binaries and disk images under the private run directory.
+
+### 4. Validation and errors
+
+A missing optional device yields `not_run`. Missing or inconsistent evidence yields `unknown`. A failed check or residual resource yields `failed`. Stop scheduling on residual resources. A reported false capability yields `unsupported`, an absent capability stays `unknown`. A changed or unknown host comparison prevents success.
+
+### 5. Cases
+
+A full device must reproduce samples and negotiated state on a fresh second instance. An empty device first reports a missing executable. An old compatible endpoint can retain terminal access without file capabilities. A wrong alias, label, host key, architecture or unexpected mount must prevent use.
+
+### 6. Required assertions
+
+Exercise real SSH and terminal input. Verify the README round trip by digest, permission and quota errors by unchanged inventories, and recovery by an interrupted client plus a surviving sibling. Compare host configuration, installation, state, sample files and process identities. Reject malformed evidence and keep verified attempts when a subsequent attempt fails.
+
+### 7. Interpretation
+
+Using a matching version string alone can conflate distinct fork builds. Compare hashes and record the source revision. Keep QEMU user-mode results separate from native execution. A verified PE or Mach-O archive and a successful KVM storage reset leave guest OS acceptance pending until live system evidence exists.

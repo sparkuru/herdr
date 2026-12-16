@@ -1,0 +1,112 @@
+# Linux amd64 Server 实验室
+
+在 lab-aio 的独立源码目录执行。需要 Docker、Python 3、OpenSSH 和已经完成 setup 的 hako。被测设备是 Linux x86_64 容器，不能证明虚拟机或其他平台的行为。客户端使用独立容器和宿主网络访问回环端口。设备与客户端均不挂载宿主目录，客户端只接收本次生成的设备密钥。不要把个人 SSH 文件放进实验目录。
+
+```sh
+umask 077
+mkdir -p /opt/herdr-workspace/lab
+RUN=$(mktemp -d /opt/herdr-workspace/lab/run-XXXXXXXX)
+docker build -t herdr-lab:linux - < scripts/server-lab/Dockerfile
+./hako cargo build --release --locked
+cp target/release/herdr "$RUN/herdr"
+```
+
+旧版取自本仓库引入远端 Files 前的 `e4d85317ae305b160e4962fa08b3a19f717fbf86`。在该提交的独立源码目录同样执行 hako 构建，将产物复制到 `$RUN/old-herdr`。两版可能显示相同版本号，保留各自的提交、工作区差异和 SHA-256。仅跑 full 时不需要旧版。
+
+```sh
+python3 scripts/server-lab/baseline.py "$RUN"
+```
+
+用 `--profile full` 单独执行完整设备的两轮重建对照。其他选择为 empty、no-git、no-rg、old。每轮从新设备启动，使用真实 SSH 与原生 CLI。tmux 只用于在隔离客户端驱动 130×40 终端。测试结束后删除容器和设备访问私钥，保留带容器 ID 前缀的目录、device.json、状态 JSON 与终端记录。失败时先查看对应 probe 目录。不要发布整个运行目录。
+
+需要逐步排查时，在新的 RUN 中依次执行下列命令。probe 需要初始设备，已经连接过的设备须先 destroy 再 create。创建过程中断时，若已生成清单也可用 destroy 回收。不要并发操作同一 RUN 下的同一配置。
+
+```sh
+python3 scripts/server-lab/devices.py create "$RUN" full
+python3 scripts/server-lab/devices.py verify "$RUN" full
+python3 scripts/server-lab/probe.py "$RUN" full
+python3 scripts/server-lab/devices.py destroy "$RUN" full
+```
+
+仅允许对已登记设备执行操作。身份校验失败时保留现场，核对容器完整 ID、名称、标签、回环端口和主机公钥。不要把日常服务作为替代目标。
+
+## Linux 变体
+
+沿用上面的 RUN 和 amd64 客户端。默认 baseline 仍只运行原来的五种配置。只读和限额设备用同一份 amd64 程序。前者将 tester 的 repo 权限设为 0555，后者仅给 repo 分配 1 MiB tmpfs。两者都尝试上传 2 MiB 文件，检查错误提示、隐藏文件清单、样例哈希和重连。
+
+```sh
+python3 scripts/server-lab/baseline.py "$RUN" --profile readonly
+python3 scripts/server-lab/baseline.py "$RUN" --profile quota
+```
+
+Alpine 使用已校验的 Linux musl 可执行文件。将 x86_64、aarch64 两份程序分别放在 RUN 下的 herdr-x86_64、herdr-aarch64，保留各自 BUILD.txt、归档校验和与提交信息。运行 ARM64 前确认宿主已经启用 qemu-aarch64。缺少模拟后端时记录为未验证，跳过 ARM64 镜像构建和运行。不要修改宿主 binfmt 配置。
+
+```sh
+docker build --platform linux/amd64 -t herdr-lab:amd64 - < scripts/server-lab/Dockerfile.alpine
+python3 scripts/server-lab/baseline.py "$RUN" --profile alpine
+docker build --platform linux/arm64 --build-arg BASE=arm64v8/alpine:3.23 -t herdr-lab:arm64 - < scripts/server-lab/Dockerfile.alpine
+python3 scripts/server-lab/baseline.py "$RUN" --profile arm64
+```
+
+device.json 记录宿主 CPU、镜像平台、程序 ELF 架构和运行方式。客户端始终使用 herdr-lab:linux。ARM64 结果仅代表 QEMU 用户态模拟下的功能兼容性。
+
+## 自动验收与生命周期接口
+
+在新的私有 RUN 下准备前述 herdr、old-herdr、可选的两份 musl 程序和对应镜像。运行期间不要并发修改同一设备。矩阵依次跑五种基线和可用的变体，遇到未回收资源则停止。完整设备重建两次，比较样例、版本、哈希和协商结果。
+
+```sh
+python3 scripts/server-lab/matrix.py "$RUN"
+```
+
+只重新核对本次归档并生成报告时执行下列命令，不连接设备。缺失或损坏的证据记为 unknown。基线缺失、失败或未知会返回非零退出码。可选设备未运行不导致 Linux 基线失败。
+
+```sh
+python3 scripts/server-lab/matrix.py "$RUN" --report-only
+```
+
+- `matrix/report.json` 的 schema 为 1。按 results[].profile 查找设备，读取 status、reason、cleanup、archives、attempts 和 reproduce。每次有效尝试记录平台、样例、客户端及服务版本和程序哈希、端点代际、兼容性与能力。server_sha256 来自目标安装文件。
+- passed 表示场景满足预期，failed 表示检查失败，not_run 表示没有运行，unknown 表示证据不足。单项能力 available 表示已声明可用，unsupported 表示明确不支持，unknown 表示未报告。旧服务可在文件能力未知时通过终端兼容检查。
+- `matrix/report.md` 提供摘要。原始日志、SSH 配置和设备目录仅供本次运行排查。只分享经过筛选的两份报告。Windows x86_64 和 macOS 两种架构目前仅保留未运行条目，没有 VM 驱动。
+- 生命周期场景可用 devices.py create 获取清单，verify 核对身份后用设备 config 和 alias 连接。完成后在 finally 中 destroy。不要将身份校验失败的目标交给安装脚本。仅对已结束的探测执行回收。设备容器已删除而归档中断时可重试 destroy。报告中 cleanup 表示运行结束时的检查结果。
+
+独立验证中断回收时运行以下命令。它在 RUN 下新建设备和对照设备，终止自己的探测进程，核对客户端容器、设备密钥和对照设备身份。原始输出应保存在运行目录。
+
+```sh
+python3 scripts/server-lab/recovery.py "$RUN"
+```
+
+## 宿主对照和虚拟机准备
+
+matrix.py 在设备创建前和结束后比较 lab-aio 的日常 Herdr 安装、配置、状态、样例目录，以及当前用户 herdr 和 herdr-dev 的进程号和启动时间。范围见 host_state.py。普通文件比较内容、权限与属主，符号链接只比较链接目标字符串。工作区内的配置和状态目录另行遍历。报告只保留分组结果，未保存文件内容、进程号或命令行。两次采样之间的瞬时变化无法检出。并行使用日常会话也可能带来差异，遇到 changed 先排查，禁止自动覆盖日常数据。缺少宿主对照的旧报告仍可读取，重新生成时宿主结果为 unknown，命令退出非零。
+
+使用已归档的 0040 安装包时，将 Windows x86_64 ZIP、两种架构的 macOS tar.gz 和对应 .sha256 放进 RUN 下的 dist。离线核对 BUILD.txt、PE 与 Mach-O 架构、ConPTY 清单和载荷摘要。
+
+```sh
+python3 scripts/server-lab/vm_artifacts.py "$RUN/dist" > "$RUN/artifacts.json"
+```
+
+该检查只读取安装包。系统版本、SSH、终端和快照恢复需要在实际设备上验证，未接入的设备保持 not_run。
+
+### 可还原设备接入条件
+
+- Windows 需要独立 x86_64 系统盘、安装来源、虚拟机 UUID、干净快照名、专属普通账号及 SSH 主机公钥指纹。核对设备无日常目录共享，限定实验网络。只恢复清单指定的实验实例。不得直接启动原始系统盘或恢复用户日常虚拟机。
+- macOS 需要 Apple 硬件上的独立虚拟机，记录宿主 CPU、来宾 CPU、系统版本、快照和专属 SSH 身份。分别记录 Apple Silicon 与 Intel。翻译运行不能作为原生结果。低风险独立账号检查不覆盖替换和卸载。
+- 接入后先核对目标身份、初始样例与安装清单，用原生 status 记录启动前状态，再连接。Windows 核对 PowerShell、ConPTY 调整大小、中文和带空格的路径。macOS 核对 PTY、文件与搜索。两端执行上传下载摘要比对、断线重连和快照恢复后的样例及安装比对。真实运行证据齐全后再更新对应平台状态。
+
+### lab-aio 的 Windows 磁盘隔离检查
+
+在安装 Windows 前可以独立检查 QEMU、KVM 和 UEFI 变量恢复。以下命令使用 RUN 内新建的 32 MiB 测试盘，不连接网络，不挂载宿主目录，不需要安装介质。
+
+```sh
+python3 scripts/server-lab/kvm_check.py "$RUN" > "$RUN/kvm.json"
+```
+
+脚本通过 QMP 核对临时虚拟机 UUID、KVM、运行状态和可写磁盘。QEMU 退出后，通过 qemu-io 修改差分盘中的测试块并修改独立的 UEFI 变量副本。重建后核对初始内容，检查基盘和原始变量文件的 SHA-256 及宿主状态。此处 windows 保持 not_run。
+
+以后接入实际设备时，vm_disk.overlay(run, base, variables) 仅接受专属私有 RUN 内的独立 qcow2 和配套变量文件。拒绝符号链接、多重硬链接、已有后端链和外置数据。只将返回的磁盘和变量副本交给该次虚拟机，在退出上下文前先关闭虚拟机并等待进程结束。实际设备还需单独隔离 TPM 等持久状态，完成来宾系统和样例恢复检查。
+
+在完成 full 两轮并生成矩阵记录后，可用以下命令验证报告的失败处理。脚本只修改临时副本，检查摘要损坏、第二轮失败、宿主记录损坏和敏感诊断过滤。输出中的失败示例属于副本，最后一行应为 `Report checks passed`。
+
+```sh
+python3 scripts/server-lab/check_report.py "$RUN"
+```

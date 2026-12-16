@@ -1,0 +1,5 @@
+ARG BASE=alpine:3.23
+FROM ${BASE}
+RUN apk add --no-cache openssh-server bash git ripgrep coreutils \
+    && adduser -D -s /bin/bash tester && passwd -d tester \
+    && mkdir -p /run/sshd
