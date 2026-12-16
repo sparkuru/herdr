@@ -493,3 +493,26 @@ Verified the three assessment criteria and archived the SSHX migration and remot
 ### Status
 
 [OK] **Completed**
+
+
+## Session 16: macOS 实验室还原与 Intel 交接
+<!-- trellis-session: v=2 fp=a7555796dfdfc8cf -->
+
+**Date**: 2026-12-16
+**Task**: macOS 实验室还原与 Intel 交接
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+ARM64 克隆还原和原生 SSH 验收通过。记录 Rosetta 及 Intel 恢复系统结果，按用户要求停止完整 Intel 安装并清理 mba。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `bf4b26c8` | test: verify isolated macOS guests on Apple silicon |
+
+### Status
+
+[OK] **Completed**

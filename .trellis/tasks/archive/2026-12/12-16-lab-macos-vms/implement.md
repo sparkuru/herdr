@@ -21,3 +21,11 @@ Sonoma 14.8.7 23J520，VirtualMac2,1，2 核，4096 MiB，arm64。为 herdr-mac0
 正常关机并克隆 herdr-work。lab-aio 经两段仅监听 127.0.0.1 的 SSH 转发验证身份和运行探针。命名服务启动前后均为 not_running。两次独立连接的 boot 为 632-1797407475355718000，shell PID 649，PTY /dev/ttys000，端点代次 1。List、Read、SearchLiteral 都通过，README.md 第 1 行命中 RemoteDemo。Git 能力已声明，search 为 false，literal_search 为 true。确认 tester 写入 repo/discard 后关机，删除本轮工作克隆。
 
 从关机基线重新克隆 herdr-restored。确认 discard 不存在、两个摘要和主机公钥一致，重新通过固定公钥的 SSH 身份检查。关机、回收副本和回环转发。最初宿主留样跨越了日常安装文件变更时间 14:48:17 和日常进程启动时间 14:49:32，均早于来宾首次启动，无法用这组数据证明宿主全程不变。以新留样独立克隆 herdr-audit 并重复开机、核对和关机。安装、配置、状态、数据、SSH 配置摘要及 Herdr PID 列表前后逐字节一致。已回收审计副本，仅保留关机基线。
+
+## 交接
+
+2026-12-16 按用户要求停止 Intel 尝试。完整桌面未启动，详情见 [Intel 安装记录](research/intel.md)。工作提交 bf4b26c8。lab-aio 上完成 Bash 语法、ShellCheck、内嵌 C 语法、Python 探针和真实 SSH 验收。未改产品代码，未跑 Rust 全量套件。
+
+mba 保留 ~/herdr-macvm.3eudQstz 下的 tart.app、state/vms/herdr-verified 和 intel/sonoma.raw、intel/vars5.fd、恢复介质及日志。原盘为安装准备阶段的 64 GiB 稀疏盘，不能作为可启动基线。ARM64 基线实际约 27 GiB，Intel 目录约 15 GiB。启动 ARM64 工作副本的步骤见 [实验室指南](../../../../../scripts/server-lab/README.md#macos-虚拟机)，使用已有基线时跳过镜像拉取和首次配置。
+
+lab-aio 的 /opt/herdr-workspace/lab/macvm-DZBRx50o 保留 Apple 安装包和 ARM64 探针报告，含设备私钥，不要发布。停止 QEMU 和本轮保活进程，卸载 UTM 只读卷，移除临时镜像、重复安装包、下载分块和缓存。确认 Tart 仅列出 stopped 的 herdr-verified，Intel 转发端口未监听。mba 空闲从 48 GiB 增至 70 GiB。

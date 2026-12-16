@@ -32,3 +32,7 @@
 ## 完整系统安装
 
 在 lab-aio 和 mba 核对 Apple InstallAssistant.pkg 的 13654790295 字节及 SHA-256 ecc36bf172105f8c3325ceeb4e5ab8cc297260be806eac10b21b784ff40d8173。pkgutil 确认 Apple Software 签名。只在新建 HFS+ 镜像解出安装应用并附上 SharedSupport.dmg，以只读 USB 磁盘提供给来宾。第二次启动使用受限 vmxnet3 网络，QEMU 仅转发 127.0.0.1:49274 到来宾 SSH。控制台确认空白 QEMU HARDDISK 为 68719476736 字节，格式化为 GPT/APFS Herdr。在来宾的 Installer.app/Contents 下执行 `Resources/startosinstall --volume /Volumes/Herdr --agreetolicense --nointeraction`。串口显示 Verifying SharedSupport.dmg。
+
+系统包解压成功，安装器显示 Preparing 100% 和 Restarting。来宾进入 suspended，唤醒后 AHCI 超时循环。暂停后保留 sonoma.raw 和 vars5.fd。从副本启动时 OpenCore 只列出 EFI。检查磁盘发现安装目录中存在 boot.efi，缺少 com.apple.Boot.plist，Preboot 卷中未发现 boot.efi。单独指定安装器路径仍无安装引导项。以上仅是观察结果，根因未定。
+
+禁用来宾 S3/S4 的新盘尝试在恢复环境引导期间按用户要求停止。清理本轮实验副本，保留最初的准备盘。完整 Intel macOS 桌面、普通账号和 SSH 未验收。lab-aio 未运行 macOS。
