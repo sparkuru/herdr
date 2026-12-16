@@ -110,3 +110,21 @@ python3 scripts/server-lab/kvm_check.py "$RUN" > "$RUN/kvm.json"
 ```sh
 python3 scripts/server-lab/check_report.py "$RUN"
 ```
+
+### 来宾 SSH 身份预检
+
+仅在已核对虚拟机 UUID、系统来源、隔离磁盘、干净快照与共享目录的情况下执行。预检使用独立私有 RUN，避免将长期存在的接入密钥混入矩阵运行目录。每个设备使用一个本地普通账号 tester。主机短名须为 herdr- 加 4 到 9 位小写字母或数字。将该设备的 SSH 端口单独转发到 lab-aio 的回环地址，预检不读取日常 SSH 配置。
+
+以下示例以 Windows 和已转发的 22222 端口为例。可将平台替换为 macos-aarch64 或 macos-x86_64。在 lab-aio 上创建实验密钥，输出只有公钥。
+
+```sh
+python3 scripts/server-lab/guest_identity.py "$RUN" windows-x86_64 init
+```
+
+通过虚拟机控制台把该公钥添加到实验账号。在控制台取得来宾的 Ed25519 SSH 主机公钥，保存在 lab-aio 的 `$RUN/windows-x86_64/host.pub`。不要从未验证的网络连接获取信任依据。用实际主机名和转发端口替换示例值。
+
+```sh
+python3 scripts/server-lab/guest_identity.py "$RUN" windows-x86_64 check herdr-win01 22222 "$RUN/windows-x86_64/host.pub"
+```
+
+首次检查固定主机公钥，后续不允许替换。Windows 检查本机普通账号、64 位进程与操作系统架构。macOS 检查普通账号和 ARM64 或 Intel 架构证据，拒绝识别出的翻译进程。输出中的 identity 只代表 SSH 端点及来宾身份，无法证明宿主硬件、共享设置或快照状态。该命令不安装或启动 Herdr，也不将矩阵结果改为通过。测试结束后恢复快照或撤销实验账号公钥，关闭转发，清理对应 RUN 下的专属 key，禁止发布该目录。

@@ -54,3 +54,7 @@ lab-aio（hack4fun）在 /opt/herdr-workspace/lab/audit-8hoWBDTb 用 matrix.py �
 - matrix.py 实跑 9 种 Linux 配置共 10 轮，全部通过。五组宿主前后对照一致。check_report.py 对 audit-8hoWBDTb 副本的损坏证据与敏感诊断负例通过。无残留实验容器或访问私钥，已清理本轮构建缓存。
 - 本地 .local/server-lab/check-YyMFyHw5/ 与远端 matrix/ 的 report.json SHA-256 均为 b92e9679e116fc596c66fe9c1682be1188d2cbb1d6d1442d58e506652d6d4734。report.md 为 86e82a7431f69be8b87c737fa387683319afa2751fbc3c94192d6fa0bbd7353f。
 - 按实际验收结果归档 1、2、3、6。Windows 和 macOS 未接入，继续保留 4、5 及父任务。对应系统的运行检查仍为 not_run。
+
+## 2026-12-16 只读来宾身份预检
+
+guest_identity.py 为三种平台提供独立密钥和 SSH 主机公钥固定，限制为实验账号及回环转发端口。lab-aio 的 check-YyMFyHw5 下临时创建隔离 Linux 设备，分别验证三种登记配置的密钥可用、错误系统被拒绝、变更主机公钥被拒绝。Python 编译检查通过。设备和访问密钥已回收，宿主五组对照一致。该负例没有验证 Windows 或 macOS 正向识别，未运行任何真实来宾的 Herdr 验收。子任务 4、5 保持进行中。
