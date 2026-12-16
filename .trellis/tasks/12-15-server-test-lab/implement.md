@@ -58,3 +58,11 @@ lab-aio（hack4fun）在 /opt/herdr-workspace/lab/audit-8hoWBDTb 用 matrix.py �
 ## 2026-12-16 只读来宾身份预检
 
 guest_identity.py 为三种平台提供独立密钥和 SSH 主机公钥固定，限制为实验账号及回环转发端口。lab-aio 的 check-YyMFyHw5 下临时创建隔离 Linux 设备，分别验证三种登记配置的密钥可用、错误系统被拒绝、变更主机公钥被拒绝。Python 编译检查通过。设备和访问密钥已回收，宿主五组对照一致。该负例没有验证 Windows 或 macOS 正向识别，未运行任何真实来宾的 Herdr 验收。子任务 4、5 保持进行中。
+
+## 2026-12-16 Windows 安装介质和离线工具
+
+用户提供 archive/tiny11_202611/tiny11.iso，6387245056 字节。两端 SHA-256 均为 dc4931454eb0aa19bea1bf39550af7d9c6e3f7f04ddbc643bcf16d99fa122a1c，与随附元数据相同。第三方 Tiny11 的 install.wim 标识 Windows 11 Pro x64 en-US 10.0.26300.9457。存在 Windows PowerShell，未发现 sshd.exe。
+
+lab-aio 在 /opt/herdr-workspace/lab/windows-zSb2kBiG 启动无网络、无共享目录的 KVM，UUID 7003ed81-24f8-4bd3-b6ab-8bc893d34c5f。4 vCPU、6 GiB、80 GiB 新 qcow2、独立 OVMF 变量与 TPM。通过只读 ISO 到达 Windows 许可页，未接受条款，未安装系统。已退出并回收运行资源，宿主五项对照相同。许可截图和镜像内英文条款保存在本地 .local/server-lab/windows-zSb2kBiG/。
+
+同一远端目录的 tools.iso SHA-256 为 e788c7f2a41d68de3bb60d6135c898768c43698aa7e0543e635816975df9cd55。已核对 OpenSSH、MinGit、rg 发布摘要、0040 Windows ZIP、ConPTY 和本轮公钥，六个文件全部回读匹配。损坏压缩包、错误公钥、错配密钥对与重复发布均被拒绝。保留实验密钥供后续使用，临时测试密钥已清理。尚无来宾端实际运行证据。

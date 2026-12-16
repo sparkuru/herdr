@@ -128,3 +128,17 @@ python3 scripts/server-lab/guest_identity.py "$RUN" windows-x86_64 check herdr-w
 ```
 
 首次检查固定主机公钥，后续不允许替换。Windows 检查本机普通账号、64 位进程与操作系统架构。macOS 检查普通账号和 ARM64 或 Intel 架构证据，拒绝识别出的翻译进程。输出中的 identity 只代表 SSH 端点及来宾身份，无法证明宿主硬件、共享设置或快照状态。该命令不安装或启动 Herdr，也不将矩阵结果改为通过。测试结束后恢复快照或撤销实验账号公钥，关闭转发，清理对应 RUN 下的专属 key，禁止发布该目录。
+
+### Windows 离线工具盘
+
+当来宾安装映像没有 sshd.exe 时，可在 lab-aio 制作只读工具盘。先执行上面的 windows-x86_64 init。准备已核验的 0040 Herdr Windows ZIP 及其校验文件到 RUN/dist，并将以下原始压缩包放入 RUN/media。
+
+- [OpenSSH-Win64.zip，10.4.0.0p1-Preview](https://github.com/PowerShell/Win32-OpenSSH/releases/tag/10.4.0.0p1-Preview)
+- [MinGit-2.56.1.2-64-bit.zip](https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.2)
+- [ripgrep-16.0.0-x86_64-pc-windows-msvc.zip](https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0)
+
+```sh
+python3 scripts/server-lab/windows_media.py "$RUN" "$RUN/dist"
+```
+
+需要 genisoimage、isoinfo 和 ssh-keygen。制作前检查本轮密钥配对、工具摘要及 Herdr 构建与 ConPTY 载荷。仅写入四个 ZIP、tester.pub 和 SHA256SUMS，逐文件回读成功才发布 RUN/tools.iso。已存在的 ISO 不会被替换。仅作为独立实验来宾的只读光盘挂载，本步骤不安装软件或接受任何系统许可。更换密钥后应在新 RUN 重新制作工具盘。
