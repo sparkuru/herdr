@@ -1,0 +1,33 @@
+{
+  "id": "server-test-lab",
+  "name": "server-test-lab",
+  "title": "Herdr Server 跨平台隔离测试实验室",
+  "description": "通过真实 SSH 在可重建的被测设备中验证服务能力，保护日常会话。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P2",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-15",
+  "completedAt": null,
+  "branch": "master",
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-15-lab-devices",
+    "12-15-lab-linux",
+    "12-15-lab-linux-variants",
+    "12-15-lab-windows",
+    "12-15-lab-macos",
+    "12-15-lab-matrix"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

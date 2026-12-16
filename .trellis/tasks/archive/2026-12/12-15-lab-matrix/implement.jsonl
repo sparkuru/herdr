@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "测试环境、协议兼容和构建来源约束 index"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "测试环境、协议兼容和构建来源约束 development-principles"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "测试环境、协议兼容和构建来源约束 development"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "测试环境、协议兼容和构建来源约束 architecture"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "测试环境、协议兼容和构建来源约束 fork-release"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "Scope commits and archive only verified tasks"}
