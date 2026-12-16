@@ -142,3 +142,21 @@ python3 scripts/server-lab/windows_media.py "$RUN" "$RUN/dist"
 ```
 
 需要 genisoimage、isoinfo 和 ssh-keygen。制作前检查本轮密钥配对、工具摘要及 Herdr 构建与 ConPTY 载荷。仅写入四个 ZIP、tester.pub 和 SHA256SUMS，逐文件回读成功才发布 RUN/tools.iso。已存在的 ISO 不会被替换。仅作为独立实验来宾的只读光盘挂载，本步骤不安装软件或接受任何系统许可。更换密钥后应在新 RUN 重新制作工具盘。
+
+### Windows 原生连接验收
+
+在 lab-aio 上使用 herdr-lab:linux 客户端和一次性 KVM 差分盘。此探针针对 Windows 0040。仅对已经核验的 herdr-win01 运行，端口固定为 127.0.0.1 的 49272。先按上文固定主机公钥，并确认 tester 的正常 PATH 可找到带 ConPTY 的 herdr.exe。将本轮 Linux 客户端放入 RUN/herdr。来宾的 tester 主目录下需有 repo 目录，内含 UTF-8 无 BOM 的 `中文 空格.txt`，内容为 `path sample`，末尾没有换行。关机保存系统盘、OVMF 变量与 TPM 状态后再启动差分盘。
+
+先检查来宾的只读状态。0040 在 Windows 上未声明 detached_server_daemon，冷启动可能断开。在单独终端用已固定公钥的 SSH 连接保持前台服务，探针会拒绝重启已有服务。已从控制台核对公钥并通过 guest_identity.py check 后执行以下命令。
+
+```sh
+ssh -F /dev/null -T -p 49272 -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o HostKeyAlias=herdr-win01-windows-x86_64 -o UserKnownHostsFile="$RUN/windows-x86_64/known_hosts" -i "$RUN/windows-x86_64/key" tester@127.0.0.1 "herdr server"
+```
+
+在另一终端运行探针。
+
+```sh
+python3 scripts/server-lab/windows_probe.py "$RUN"
+```
+
+结果保存在 RUN/windows-x86_64/probe-*。查看 transfers.json 区分原生下载失败、未提供原生上传和 SFTP 双向哈希对照。探针完成不表示所有原生能力均通过。SFTP 会上传随机命名的 roundtrip 文件。结束后关机，从原始三份状态重新启动，核对文件清单、摘要和服务状态。报告不含 SSH 私钥，整个 RUN 含私钥，不能发布。

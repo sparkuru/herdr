@@ -66,3 +66,16 @@ guest_identity.py 为三种平台提供独立密钥和 SSH 主机公钥固定，
 lab-aio 在 /opt/herdr-workspace/lab/windows-zSb2kBiG 启动无网络、无共享目录的 KVM，UUID 7003ed81-24f8-4bd3-b6ab-8bc893d34c5f。4 vCPU、6 GiB、80 GiB 新 qcow2、独立 OVMF 变量与 TPM。通过只读 ISO 到达 Windows 许可页，未接受条款，未安装系统。已退出并回收运行资源，宿主五项对照相同。许可截图和镜像内英文条款保存在本地 .local/server-lab/windows-zSb2kBiG/。
 
 同一远端目录的 tools.iso SHA-256 为 e788c7f2a41d68de3bb60d6135c898768c43698aa7e0543e635816975df9cd55。已核对 OpenSSH、MinGit、rg 发布摘要、0040 Windows ZIP、ConPTY 和本轮公钥，六个文件全部回读匹配。损坏压缩包、错误公钥、错配密钥对与重复发布均被拒绝。保留实验密钥供后续使用，临时测试密钥已清理。尚无来宾端实际运行证据。
+
+## 2026-12-16 跨平台补充报告
+
+保留既有 Linux 矩阵的运行时快照。下表为其后独立采集的证据。验收对象是测试设施，产品失败项不计为功能通过。
+
+| 设备 | 结果 | 限制 |
+| --- | --- | --- |
+| Linux Docker 与模拟 | 9 个配置按预期完成 | 详见前述矩阵 |
+| [Windows x86_64 KVM](../12-15-lab-windows/implement.md) | 0040 前台服务、SSH、ConPTY、中文预览、重连、SFTP、还原通过 | 冷连接断开，原生下载报 Outside workspace，未提供上传 |
+| [macOS arm64 真机](../12-15-lab-macos/implement.md) | 0040 SSH 端点、PTY、文件、搜索、重连与回收通过 | 用户指定 wkyuu 独立命名会话，未测安装替换、卸载和故障恢复 |
+| macOS Intel | 未测 | 无原生设备证据 |
+
+Windows 测试期间宿主已有服务保持运行，安装、配置和样例一致。检测清单状态更新及其他构建新增进程单列在子任务中。未干预日常服务。macOS 仅回收本次进程与随机目录，未审计整机。

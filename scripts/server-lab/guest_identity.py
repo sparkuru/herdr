@@ -74,7 +74,7 @@ def check_guest(run, profile, hostname, port, public_key):
         "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
         "-o", f"HostKeyAlias={alias}", "-o", f"UserKnownHostsFile={pin}",
         "-o", "ConnectTimeout=5", "tester@127.0.0.1", command(profile),
-    ], capture_output=True, text=True, timeout=20)
+    ], capture_output=True, text=True, timeout=60 if profile.startswith("windows-") else 20)
     require(result.returncode == 0, "SSH or guest platform/account check failed")
     facts = result.stdout.split()
     require(len(facts) == 4 and "-".join(facts[:2]) == profile
