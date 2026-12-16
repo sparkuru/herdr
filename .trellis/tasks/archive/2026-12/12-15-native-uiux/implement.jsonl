@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "Herdr 原生 TUI 开发与验收依据 (index)"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "Herdr 原生 TUI 开发与验收依据 (development-principles)"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "Herdr 原生 TUI 开发与验收依据 (development)"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Herdr 原生 TUI 开发与验收依据 (architecture)"}
+{"file": ".trellis/tasks/archive/2026-12/12-15-native-uiux/research/interactions.md", "reason": "近期新增操作、原生入口及兼容边界"}
+{"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "Native desktop visual and interaction contract"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "Approved commit and archive review"}

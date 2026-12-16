@@ -448,3 +448,27 @@ Implemented disposable SSH devices and audited Linux capability reports on lab-a
 ### Next Steps
 
 - Windows and macOS guest validation requires registered, restorable devices. Keep both tasks and their parent open.
+
+
+## Session 14: Native Workspace UI and SSH transfer review
+<!-- trellis-session: v=2 fp=59702ac6d845a771 -->
+
+**Date**: 2026-12-16
+**Task**: Native Workspace UI and SSH transfer review
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Archived native-uiux and recorded the previously completed release history task. Linux checks passed with 4362 tests and 7 docs checks. Windows SDK unavailable. Live desktop follow-ups remain documented.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d81f48db` | feat: unify native workspace controls and ssh transfers |
+| `c3187fd3` | chore: record verified fork release history |
+
+### Status
+
+[OK] **Completed**

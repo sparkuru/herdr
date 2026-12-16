@@ -2,7 +2,7 @@
 
 ## Scope and references
 
-Apply this contract to new desktop client controls and to native Workspace on local and SSH connections. Use the top tab strip in `src/client/shell/tabs.rs`, the Spaces add button, and the menu in `src/client/shell/overlays.rs` as visual references. The [annotated baseline](../../tasks/12-15-native-uiux/reference.png) identifies the original mismatches. If this task moves, keep the reference valid or replace it with an equivalent stable illustration.
+Apply this contract to new desktop client controls and to native Workspace on local and SSH connections. Use the top tab strip in `src/client/shell/tabs.rs`, the Spaces add button, and the menu in `src/client/shell/overlays.rs` as visual references. The [annotated baseline](../../tasks/archive/2026-12/12-15-native-uiux/reference.png) identifies the original mismatches. If this task moves, keep the reference valid or replace it with an equivalent stable illustration.
 
 ## Visual states
 

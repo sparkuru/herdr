@@ -44,6 +44,7 @@
 | 7 | `.trellis/tasks/archive/2026-12/12-15-workspace-native/` | completed | Four children. Kitty protocol and Konsole direct tests on lab-aio. The existing CoW benchmark limitation remains. |
 | 8 | `.trellis/tasks/archive/2026-12/12-15-remote-workflow/` | completed | Ten children. Native remote actions, transfers, workgroups, ports and plugin declarations. SSH-only deferred. |
 | 9 | `.trellis/tasks/12-15-server-test-lab/` | in progress | Linux isolation, baseline, variants and reports archived. Implementation 8f2e14a1. Windows and macOS guest validation awaits isolated devices. |
+| 10 | `.trellis/tasks/archive/2026-12/12-15-native-uiux/` | completed | Native controls and SSH transfer UX in d81f48db. Linux checks and desktop follow-up limits recorded in verification.md. |
 
 ## Evidence and decisions
 
