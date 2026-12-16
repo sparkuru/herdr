@@ -417,3 +417,34 @@ Removed Python Files and Search panels, isolated native pins and unified version
 ### Status
 
 [OK] **Completed**
+
+
+## Session 13: Isolated Herdr server lab
+<!-- trellis-session: v=2 fp=593bd635dde05501 -->
+
+**Date**: 2026-12-16
+**Task**: Isolated Herdr server lab
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Implemented disposable SSH devices and audited Linux capability reports on lab-aio. Archived four verified tasks.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `8f2e14a1` | test: add isolated herdr server lab and capability reports |
+
+### Testing
+
+- [OK] Nine Linux profiles passed across ten runs, including QEMU ARM64. Verified host state, interruption cleanup, report validation and KVM storage reset. Linux lint, 37 targeted Rust tests, maintenance, integration and docs checks passed.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Windows and macOS guest validation requires registered, restorable devices. Keep both tasks and their parent open.
