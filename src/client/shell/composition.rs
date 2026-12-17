@@ -198,7 +198,7 @@ impl ClientShellState {
             &mut buffer,
             &self.hits.agent_effects,
             &self.config,
-            self.outer_focused != Some(false) && self.overlay.is_none(),
+            self.overlay.is_none(),
         );
         if !self.config.mouse_capture {
             self.hits = ShellHitMap {
@@ -420,7 +420,7 @@ impl ClientShellState {
             &mut buffer,
             &self.hits.agent_effects,
             &self.config,
-            self.outer_focused != Some(false) && self.overlay.is_none(),
+            self.overlay.is_none(),
         );
         self.hits.panes = surface
             .panes

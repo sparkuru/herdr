@@ -712,6 +712,16 @@ fn agent_motion_preserves_text_and_respects_reduced_motion() {
         }
     }
     assert_eq!(patched.cells, state.compose(100, 40).unwrap().cells);
+    state.outer_focused = Some(false);
+    let background = state.compose(100, 40).unwrap();
+    assert_eq!(patched.cells, background.cells);
+    let patch = (1..=4).find_map(|tick| {
+        state.tick_agent_motion(
+            now + std::time::Duration::from_millis(100 * tick),
+            Some(&background),
+        )
+    });
+    assert!(patch.is_some(), "the next wave should appear without focus");
     state.config.reduced_motion = true;
     let frame = state.compose(100, 40).unwrap();
     assert!(state

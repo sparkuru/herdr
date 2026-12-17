@@ -227,12 +227,12 @@ impl Motion {
         buffer: &mut Buffer,
         effects: &[Effect],
         config: &ClientShellConfig,
-        focused: bool,
+        effects_enabled: bool,
     ) {
         self.active = false;
         self.bases.clear();
         self.scratch.clear();
-        let animate = focused && !config.reduced_motion;
+        let animate = effects_enabled && !config.reduced_motion;
         for effect in effects {
             let previous = self
                 .visible
@@ -294,7 +294,6 @@ impl ClientShellState {
         let motion = &mut self.agent_motion;
         if !motion.active
             || self.hits.agent_effects.is_empty()
-            || self.outer_focused == Some(false)
             || self.overlay.is_some()
             || self.config.reduced_motion
             || motion
