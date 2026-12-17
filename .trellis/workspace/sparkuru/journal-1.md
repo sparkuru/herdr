@@ -516,3 +516,30 @@ ARM64 克隆还原和原生 SSH 验收通过。已清理工作副本并保留关
 ### Status
 
 [OK] **Completed**
+
+
+## Session 17: TUI polish and native Workspace
+<!-- trellis-session: v=2 fp=65dd760532c6228f -->
+
+**Date**: 2026-12-17
+**Task**: TUI polish and native Workspace
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Unified sidebar and Workspace colors, contextual Git, search controls and Agent motion.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `95206628` | feat: polish tui navigation and agent status feedback |
+
+### Testing
+
+- [OK] lab-aio just check passed, 4369 Rust tests passed and 18 skipped.
+
+### Status
+
+[OK] **Completed**

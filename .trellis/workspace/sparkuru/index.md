@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 16
-- **Last Active**: 2026-12-16
+- **Total Sessions**: 17
+- **Last Active**: 2026-12-17
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~518 | Active |
+| `journal-1.md` | ~545 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 17 | 2026-12-17 | TUI polish and native Workspace | `95206628` | `master` |
 | 16 | 2026-12-16 | macOS ARM64 实验室还原 | `bf4b26c8` | `master` |
 | 15 | 2026-12-16 | Remote minimal footprint assessment | - | `master` |
 | 14 | 2026-12-16 | Native Workspace UI and SSH transfer review | `d81f48db`, `c3187fd3` | `master` |
