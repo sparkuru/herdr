@@ -8,6 +8,7 @@ pub(super) enum Button {
     Refresh,
     Menu,
     SearchOption(usize),
+    ClearSearch,
 }
 
 /// Geometry in zero-based terminal cells, shared by drawing and mouse input.
@@ -38,6 +39,13 @@ fn toolbar(width: u16, pinned: bool) -> [(Button, u16, &'static str); 4] {
 }
 
 impl RemoteBrowser {
+    fn visible_toolbar(&self, width: u16) -> impl Iterator<Item = (Button, u16, &'static str)> {
+        let has_git = self.tools.is_some_and(|(git, _)| git);
+        toolbar(width, self.pinned)
+            .into_iter()
+            .filter(move |(button, _, _)| *button != Button::Git || has_git)
+    }
+
     pub(super) fn root_label(&self) -> String {
         let root = self.root.trim_end_matches(['/', '\\']);
         clean(
@@ -53,12 +61,9 @@ impl RemoteBrowser {
         let hover = if x >= size.cols {
             None
         } else if self.mode == Mode::Search {
-            self.search_layout(size.cols, size.rows)
-                .option_at(x, y)
-                .map(Button::SearchOption)
+            self.search_layout(size.cols, size.rows).option_at(x, y)
         } else if y == 0 {
-            toolbar(size.cols, self.pinned)
-                .into_iter()
+            self.visible_toolbar(size.cols)
                 .find_map(|(button, start, label)| {
                     (start..start + label.chars().count() as u16)
                         .contains(&x)
@@ -74,13 +79,13 @@ impl RemoteBrowser {
     }
 
     pub(super) fn toolbar_click(&mut self, width: u16, x: u16) {
-        for (button, start, label) in toolbar(width, self.pinned) {
+        for (button, start, label) in self.visible_toolbar(width) {
             if !(start..start + label.chars().count() as u16).contains(&x) {
                 continue;
             }
             match button {
                 Button::Files if self.mode == Mode::Git => self.select_mode(Mode::Files),
-                Button::Git if self.mode == Mode::Files && self.tools.is_some_and(|t| t.0) => {
+                Button::Git if self.mode == Mode::Files => {
                     self.select_mode(Mode::Git);
                 }
                 Button::Pin => self.toggle_pin(),
@@ -96,11 +101,10 @@ impl RemoteBrowser {
 
     pub(super) fn draw_toolbar(&self, buffer: &mut Buffer, palette: &Palette, normal: Style) {
         let accent = normal.fg(palette.accent).add_modifier(Modifier::BOLD);
-        let muted = normal.fg(palette.overlay1);
         let hover = normal
             .bg(palette.active_row_bg)
             .add_modifier(Modifier::BOLD);
-        for (button, x, label) in toolbar(buffer.area.width, self.pinned) {
+        for (button, x, label) in self.visible_toolbar(buffer.area.width) {
             if matches!(button, Button::Pin | Button::Refresh) {
                 buffer.set_string(
                     x,
@@ -120,8 +124,6 @@ impl RemoteBrowser {
                     .bg(palette.accent)
                     .fg(palette.accent_foreground())
                     .add_modifier(Modifier::BOLD)
-            } else if button == Button::Git && !self.tools.is_some_and(|t| t.0) {
-                muted
             } else if self.hover == Some(button) {
                 hover
             } else {
@@ -171,6 +173,44 @@ impl RemoteBrowser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_workspace_toolbar_tracks_work_tree_across_context_changes() {
+        for width in [4, 12, 32] {
+            let mut b = RemoteBrowser {
+                files: true,
+                size: Some(ClientSurfaceSize {
+                    cols: width,
+                    rows: 12,
+                }),
+                ..Default::default()
+            };
+            let (_, x, label) = toolbar(width, false)[1];
+            let probe = |git| Ok(Data::Tools { git, search: true });
+            let visible = |b: &RemoteBrowser| {
+                let mut buf = Buffer::empty(Rect::new(0, 0, width, 12));
+                b.draw_toolbar(&mut buf, &Palette::catppuccin(), Style::default());
+                (x..x + label.len() as u16).any(|col| buf[(col, 0)].symbol() == "G")
+            };
+            assert!(!visible(&b));
+            b.receive(Query::Tools, probe(true));
+            assert!(visible(&b));
+            b.toolbar_click(width, x);
+            assert!(b.mode == Mode::Git);
+            b.resume_root(false, "/plain".into(), true);
+            assert!(!visible(&b));
+            b.receive(Query::Tools, probe(false));
+            b.toolbar_hover(x, 0);
+            assert_eq!(b.hover, None);
+            b.toolbar_click(width, x);
+            assert!(b.mode == Mode::Files && !visible(&b));
+            b.pending = None;
+            b.request_refresh();
+            assert_eq!(b.next_query(), Some(Query::Tools));
+            b.receive(Query::Tools, probe(true));
+            assert!(visible(&b));
+        }
+    }
 
     #[test]
     fn remote_workspace_toolbar_hit_areas_match_visible_controls() {

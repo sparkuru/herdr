@@ -12,6 +12,8 @@ use crossterm::event::KeyModifiers;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 mod actions;
 mod menu;
@@ -94,6 +96,7 @@ pub(super) struct RemoteBrowser {
     revision: u64,
     size: Option<ClientSurfaceSize>,
     palette: Option<Palette>,
+    host_background: Option<crate::terminal_theme::RgbColor>,
     summary_revision: Option<u64>,
     files: bool,
     read: bool,
@@ -107,6 +110,8 @@ pub(super) struct RemoteBrowser {
     options: [bool; 3],
     match_line: Option<usize>,
     search_summary: String,
+    highlight: Option<regex::Regex>,
+    number_width: usize,
     rows: Vec<Row>,
     selected: usize,
     top: usize,
@@ -158,6 +163,10 @@ impl RemoteBrowser {
             self.uploads = Default::default();
             self.transfers.invalidate();
             self.fetch_git = false;
+            // Preserve search availability while probing the new working directory.
+            if let Some((git, _)) = self.tools.as_mut() {
+                *git = false;
+            }
             if self.mode != Mode::Search {
                 self.mode = Mode::Files;
             }
@@ -334,6 +343,7 @@ impl RemoteBrowser {
         self.rows.clear();
         self.empty_folder = None;
         self.search_summary.clear();
+        self.highlight = None;
         self.replace(match self.mode {
             Mode::Files => Some(Query::List {
                 path: String::new(),
@@ -384,6 +394,12 @@ impl RemoteBrowser {
             let changed = self.limited != limited;
             self.limited = limited;
             self.tools = Some((git, rg));
+            if !git {
+                self.git_marks.clear();
+                if self.hover == Some(toolbar::Button::Git) {
+                    self.hover = None;
+                }
+            }
             self.fetch_git = git && self.mode == Mode::Files;
             self.check_tools = false;
             self.dirty = true;
@@ -396,6 +412,13 @@ impl RemoteBrowser {
             return;
         }
         if !self.visible() {
+            return;
+        }
+        if matches!(
+            query,
+            Query::Search { .. } | Query::SearchOptions { .. } | Query::SearchLiteral { .. }
+        ) && (self.mode != Mode::Search || query != self.search_query())
+        {
             return;
         }
         if self.uploads.active.is_some() && matches!(query, Query::List { .. }) {
@@ -450,9 +473,10 @@ impl RemoteBrowser {
                     }
                 }
             }
-            (query, Ok(Data::Search { matches, truncated }))
-                if self.mode == Mode::Search && query == self.search_query() =>
-            {
+            (
+                Query::Search { .. } | Query::SearchOptions { .. } | Query::SearchLiteral { .. },
+                Ok(Data::Search { matches, truncated }),
+            ) => {
                 self.group_matches(matches, truncated);
             }
             _ => self.error("Unexpected workspace response".into()),
@@ -854,6 +878,11 @@ impl RemoteBrowser {
             self.dirty = true;
         }
         if let Some((has_git, has_search)) = self.tools.as_mut() {
+            if *has_git && !git {
+                self.git_marks.clear();
+                self.hover = None;
+                self.dirty = true;
+            }
             *has_git &= git;
             *has_search &= search;
         }
@@ -931,19 +960,22 @@ impl RemoteBrowser {
             shell.show_remote_text(title, text, line);
             outcome.repaint = true;
         }
-        let palette = shell.remote_dock_palette();
+        let (source, host_background) = shell.remote_dock_theme();
         let summary = (!files).then(|| shell.remote_dock_snapshot()).flatten();
         let revision = summary.map(|s| s.revision);
         if !self.dirty
             && !self.hover_dirty
             && !shell.needs_remote_dock_frame()
-            && self.palette.as_ref() == Some(palette)
+            && self.palette.as_ref() == Some(source)
+            && self.host_background == host_background
             && self.summary_revision == revision
         {
             return;
         }
         self.summary_revision = revision;
-        self.palette = Some(palette.clone());
+        self.palette = Some(source.clone());
+        self.host_background = host_background;
+        let palette = &shell.remote_dock_palette();
         self.dirty = false;
         self.hover_dirty = false;
         let area = Rect::new(0, 0, dim.cols, dim.rows);
@@ -999,7 +1031,20 @@ impl RemoteBrowser {
         });
         for (y, i) in body.zip(self.top..self.rows.len()) {
             let row = &self.rows[i];
-            let (label, style) = match row {
+            let style = if i == self.selected {
+                let style = normal
+                    .bg(palette.active_row_bg)
+                    .add_modifier(Modifier::BOLD);
+                buffer.set_style(Rect::new(0, y, area.width, 1), style);
+                style
+            } else {
+                normal
+            };
+            let indent = (2 * row.depth()).min(usize::from(area.width / 2)) as u16;
+            let width = usize::from(area.width - indent);
+            let dim = style.fg(palette.overlay1);
+            let emphasis = style.fg(palette.accent).add_modifier(Modifier::BOLD);
+            match row {
                 Row::File(item) => {
                     let icon = if !item.dir {
                         " "
@@ -1008,53 +1053,82 @@ impl RemoteBrowser {
                     } else {
                         "▸"
                     };
-                    let name = item.path.rsplit('/').next().unwrap_or_default();
-                    (
-                        if item.dir && self.empty_folder.as_ref() == Some(&item.path) {
-                            format!(" {icon} {name} · empty")
-                        } else {
-                            format!(" {icon} {name}")
-                        },
+                    let mark = self.git_marks.get(&item.path);
+                    let available = width.saturating_sub(if mark.is_some() { 3 } else { 0 });
+                    let name = clean(item.path.rsplit('/').next().unwrap_or_default());
+                    let name = path_tail(&name, available.saturating_sub(3));
+                    let empty = if item.dir && self.empty_folder.as_ref() == Some(&item.path) {
+                        " · empty"
+                    } else {
+                        ""
+                    };
+                    buffer.set_stringn(
+                        indent,
+                        y,
+                        format!(" {icon} {name}{empty}"),
+                        available,
                         if item.dir {
-                            normal.fg(palette.blue)
+                            style.fg(palette.blue)
                         } else {
-                            normal
+                            style
                         },
-                    )
+                    );
+                    if let Some(xy) = mark {
+                        buffer.set_stringn(
+                            area.width - 2,
+                            y,
+                            clean(xy),
+                            2,
+                            style.fg(palette.yellow),
+                        );
+                    }
                 }
-                Row::More { .. } => ("   Load more…".into(), muted),
+                Row::More { .. } => {
+                    buffer.set_stringn(indent, y, "   Load more…", width, dim);
+                }
                 Row::Change(path, status) => {
-                    (format!(" {status} {path}"), normal.fg(palette.yellow))
+                    let prefix = format!(" {} ", clean(status));
+                    let x = prefix.width();
+                    buffer.set_stringn(0, y, prefix, width, style.fg(palette.yellow));
+                    if x < width {
+                        let path = path_tail(&clean(path), width - x);
+                        let (dir, name) = path.split_at(path.rfind('/').map_or(0, |i| i + 1));
+                        let (x, _) = buffer.set_stringn(x as u16, y, dir, width - x, dim);
+                        buffer.set_string(x, y, name, style);
+                    }
                 }
-                Row::Section(label) => (label.clone(), accent),
+                Row::Section(label) => line(buffer, y, &clean(label), emphasis),
                 Row::Group {
                     path,
                     count,
                     collapsed,
                 } => {
                     let icon = if collapsed.is_empty() { "▾" } else { "▸" };
-                    (format!("{icon} {path} ({count})"), accent)
+                    let count = count.to_string();
+                    let x = width.saturating_sub(count.len());
+                    let path = path_tail(&clean(path), x.saturating_sub(3));
+                    buffer.set_stringn(0, y, format!("{icon} {path}"), x, emphasis);
+                    buffer.set_string(x as u16, y, count, emphasis);
                 }
-                Row::Match(_, n, content) => (format!(" {n}  {content}"), normal),
-            };
-            let indent = (2 * row.depth()).min(usize::from(area.width / 2)) as u16;
-            let style = if i == self.selected {
-                let style = style.bg(palette.active_row_bg).add_modifier(Modifier::BOLD);
-                buffer.set_style(Rect::new(0, y, area.width, 1), style);
-                style
-            } else {
-                style
-            };
-            buffer.set_stringn(
-                indent,
-                y,
-                clean(&label),
-                usize::from(area.width - indent),
-                style,
-            );
-            if let Row::File(item) = row {
-                if let Some(xy) = self.git_marks.get(&item.path) {
-                    buffer.set_stringn(area.width - 2, y, clean(xy), 2, style.fg(palette.yellow));
+                Row::Match(_, n, content) => {
+                    let prefix = format!(" {n:>width$}  ", width = self.number_width);
+                    let (x, _) = buffer.set_stringn(0, y, prefix, width, dim);
+                    let text = clean(content);
+                    buffer.set_string(x, y, &text, style);
+                    if let Some(pattern) = &self.highlight {
+                        let mut col = x;
+                        let mut last = 0;
+                        for hit in pattern.find_iter(&text) {
+                            col = col.saturating_add(text[last..hit.start()].width() as u16);
+                            if col >= area.width {
+                                break;
+                            }
+                            let len = (hit.as_str().width() as u16).min(area.width - col);
+                            buffer.set_style(Rect::new(col, y, len, 1), emphasis);
+                            col += len;
+                            last = hit.end();
+                        }
+                    }
                 }
             }
         }
@@ -1105,6 +1179,26 @@ impl RemoteBrowser {
             menu.popup.draw(buffer, palette);
         }
     }
+}
+
+/// Keep the filename and extension intact as long as the cell budget permits.
+pub(crate) fn path_tail(path: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if path.width() <= width {
+        return path.to_owned();
+    }
+    let mut budget = width - 1;
+    let mut start = path.len();
+    for (index, cluster) in path.grapheme_indices(true).rev() {
+        let Some(left) = budget.checked_sub(cluster.width()) else {
+            break;
+        };
+        budget = left;
+        start = index;
+    }
+    format!("…{}", &path[start..])
 }
 
 fn clean(value: &str) -> String {
@@ -1366,11 +1460,12 @@ mod tests {
                 if cols < 6 {
                     continue;
                 }
+                let y = if rows >= 7 { 4 } else { 0 };
                 let mut previous = None;
                 for (i, label) in ["Aa", "ab", ".*"].iter().enumerate() {
                     let x = (0..cols - 1)
                         .find(|&x| {
-                            format!("{}{}", buf[(x, 0)].symbol(), buf[(x + 1, 0)].symbol())
+                            format!("{}{}", buf[(x, y)].symbol(), buf[(x + 1, y)].symbol())
                                 == *label
                         })
                         .expect("visible option");
@@ -1378,11 +1473,11 @@ mod tests {
                         assert!(x >= prev + 2);
                     }
                     previous = Some(x);
-                    b.toolbar_hover(x, 0);
+                    b.toolbar_hover(x, y);
                     assert_eq!(b.hover, Some(toolbar::Button::SearchOption(i)));
-                    b.click(x + 1, 0);
+                    b.click(x + 1, y);
                     assert_eq!(b.options, std::array::from_fn(|n| n == i));
-                    b.click(x, 0);
+                    b.click(x, y);
                     let field = if rows >= 7 { 2 } else { 1 };
                     b.toolbar_hover(x, field);
                     assert!(b.hover.is_none());
@@ -1391,7 +1486,7 @@ mod tests {
                 }
                 assert_eq!(
                     (0..cols)
-                        .filter(|&x| buf[(x, 0)].modifier.contains(Modifier::UNDERLINED))
+                        .filter(|&x| buf[(x, y)].modifier.contains(Modifier::UNDERLINED))
                         .count(),
                     2
                 );
@@ -1409,9 +1504,9 @@ mod tests {
         let palette = Palette::catppuccin();
         let row = |buf: &Buffer, y: u16| (0..30).map(|x| buf[(x, y)].symbol()).collect::<String>();
         b.draw(&mut buf, &palette, Style::default());
-        assert!(row(&buf, 0).starts_with("Search · tmp"));
+        assert!(row(&buf, 0).starts_with("/tmp"));
         assert!(row(&buf, 2).contains("Search..."));
-        assert!((4..12).all(|y| row(&buf, y).trim().is_empty()));
+        assert!((5..12).all(|y| row(&buf, y).trim().is_empty()));
         b.text("中文abc");
         b.click(6, 2);
         b.text("X");
@@ -1426,9 +1521,34 @@ mod tests {
         buf.reset();
         b.draw(&mut buf, &palette, Style::default());
         assert!(!row(&buf, 2).contains("Search..."));
-        assert!(row(&buf, 4).starts_with('1'));
+        assert!(row(&buf, 5).starts_with('1'));
         assert_eq!(buf[(7, 2)].symbol(), "文");
         assert_eq!(buf[(7, 2)].bg, palette.accent);
+    }
+
+    #[test]
+    fn remote_search_clear_preserves_modes_and_rejects_previous_results() {
+        let mut b = browser();
+        b.mode = Mode::Search;
+        b.set_search_support(true, false);
+        b.click(19, 4);
+        b.text("needle");
+        let old = b.search_query();
+        b.toolbar_hover(1, 4);
+        assert_eq!(b.hover, Some(toolbar::Button::ClearSearch));
+        b.click(1, 4);
+        b.receive(
+            old,
+            Ok(Data::Search {
+                matches: vec![("foo.rs".into(), 3, "needle".into())],
+                truncated: false,
+            }),
+        );
+        assert!(b.search.is_empty() && b.rows.is_empty() && b.message.is_none());
+        assert_eq!(b.options, [true, false, false]);
+        // Clearing cancels the search but keeps the outstanding capability probe.
+        assert_eq!(b.next_query(), Some(Query::Tools));
+        assert!(b.next_query().is_none());
     }
 
     #[test]
@@ -1494,11 +1614,11 @@ mod tests {
             ],
             false,
         );
-        b.click(1, 5);
-        assert_eq!(b.rows.len(), 3);
-        b.click(1, 5);
-        assert_eq!(b.rows.len(), 5);
         b.click(1, 6);
+        assert_eq!(b.rows.len(), 3);
+        b.click(1, 6);
+        assert_eq!(b.rows.len(), 5);
+        b.click(1, 7);
         let read = b.next_query().unwrap();
         assert_eq!(read, Query::Read { path: "a".into() });
         b.receive(

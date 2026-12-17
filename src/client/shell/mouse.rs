@@ -737,12 +737,13 @@ impl ClientShellState {
         if self.overlay.is_none() && self.native_dock_outside(mouse, outcome) {
             return;
         }
-        let can_hover = self.config.auto_space_colors
+        let can_hover = (super::contains(self.hits.agent_body, point)
+            || (self.config.auto_space_colors
+                && super::space_colors::background_available(
+                    &self.config.palette,
+                    self.config.space_color_host,
+                )))
             && self.config.mouse_capture
-            && super::space_colors::background_available(
-                &self.config.palette,
-                self.config.space_color_host,
-            )
             && self.overlay.is_none()
             && self.chrome_drag.is_none()
             && self.outer_focused != Some(false);

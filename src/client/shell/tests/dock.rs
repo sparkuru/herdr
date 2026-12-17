@@ -763,6 +763,14 @@ fn activity_labels_adapt_without_losing_menu_or_workspace_controls() {
     assert!(new.width > 5);
     assert_eq!(new.height, 1);
     let menu = state.hits.global_launcher;
+    let before = state.compose(106, 47).unwrap().to_ratatui_buffer().unwrap();
+    state.handle_raw_events(vec![click(MouseEventKind::Moved, menu.x, menu.y)]);
+    let after = state.compose(106, 47).unwrap().to_ratatui_buffer().unwrap();
+    assert_eq!(after[(menu.x, menu.y)], before[(menu.x, menu.y)]);
+    assert_eq!(
+        after[(menu.x + menu.width / 2, menu.y + menu.height / 2)].bg,
+        state.config.palette.active_row_bg
+    );
     state.handle_raw_events(vec![click(
         MouseEventKind::Down(MouseButton::Left),
         1,

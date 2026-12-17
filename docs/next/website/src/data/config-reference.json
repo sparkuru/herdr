@@ -1061,6 +1061,12 @@
           ]
         },
         {
+          "key": "ui.reduced_motion",
+          "type": "boolean",
+          "default": "false",
+          "description": "Keep agent activity indicators static while preserving status shapes."
+        },
+        {
           "key": "ui.sidebar.auto_space_colors",
           "type": "boolean",
           "default": "true",

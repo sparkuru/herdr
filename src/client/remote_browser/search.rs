@@ -12,15 +12,24 @@ pub(super) struct SearchLayout {
     pub end: u16,
     title_width: u16,
     option_width: u16,
+    options_x: u16,
+    controls_y: u16,
+    clear: &'static str,
 }
 
 impl SearchLayout {
-    pub(super) fn option_at(&self, x: u16, y: u16) -> Option<usize> {
-        if y != 0 || self.option_width == 0 {
+    pub(super) fn option_at(&self, x: u16, y: u16) -> Option<toolbar::Button> {
+        if y != self.controls_y {
             return None;
         }
-        let index = usize::from(x.checked_sub(self.title_width)? / self.option_width);
-        (index < OPTIONS.len()).then_some(index)
+        if x < self.clear.width() as u16 {
+            return Some(toolbar::Button::ClearSearch);
+        }
+        if self.option_width == 0 {
+            return None;
+        }
+        let index = usize::from(x.checked_sub(self.options_x)? / self.option_width);
+        (index < OPTIONS.len()).then_some(toolbar::Button::SearchOption(index))
     }
 }
 
@@ -44,8 +53,29 @@ impl RemoteBrowser {
 
     pub(super) fn group_matches(&mut self, matches: Vec<(String, usize, String)>, truncated: bool) {
         let count = matches.len();
+        self.number_width = 1;
+        let [case, word, regex] = if self.search_options && !self.limited {
+            self.options
+        } else {
+            [false; 3]
+        };
+        let mut pattern = if regex {
+            self.search.to_string()
+        } else {
+            regex::escape(self.search.as_str())
+        };
+        if word {
+            pattern = format!(r"\b(?:{pattern})\b");
+        }
+        // Highlight only. The endpoint's result list stays authoritative.
+        self.highlight = regex::RegexBuilder::new(&pattern)
+            .case_insensitive(!case)
+            .size_limit(1 << 20)
+            .build()
+            .ok();
         let mut groups = BTreeMap::<String, Vec<Row>>::new();
         for (path, line, content) in matches {
+            self.number_width = self.number_width.max(line.to_string().len());
             groups
                 .entry(path.clone())
                 .or_default()
@@ -181,6 +211,11 @@ impl RemoteBrowser {
         let prefix = SEARCH_ICON.width() as u16 + 1;
         let icon = w >= 2 * inset + prefix + 3;
         let x = inset + if icon { prefix } else { 0 };
+        let options_x = w - option_width * OPTIONS.len() as u16;
+        let clear = match (h, options_x) {
+            (7.., 5..) => "Clear",
+            _ => "",
+        };
         SearchLayout {
             input: Rect::new(
                 x,
@@ -189,17 +224,27 @@ impl RemoteBrowser {
                 1,
             ),
             icon,
-            start: if h >= 7 { 5 } else { 2 },
+            start: if h >= 7 { 6 } else { 2 },
             end: h - u16::from(h >= 8),
-            title_width: w - option_width * OPTIONS.len() as u16,
+            title_width: if h >= 7 { w } else { options_x },
+            controls_y: if h >= 7 { 4 } else { 0 },
+            clear,
+            options_x,
             option_width,
         }
     }
 
     pub(super) fn search_click(&mut self, size: ClientSurfaceSize, x: u16, y: u16) {
         let layout = self.search_layout(size.cols, size.rows);
-        if let Some(index) = layout.option_at(x, y) {
-            self.toggle_option(index);
+        if let Some(button) = layout.option_at(x, y) {
+            match button {
+                toolbar::Button::SearchOption(i) => self.toggle_option(i),
+                toolbar::Button::ClearSearch if !self.search.is_empty() => {
+                    self.search.clear();
+                    self.reload();
+                }
+                _ => {}
+            }
         } else if y == layout.input.y && x > 0 && x < size.cols - 1 {
             self.search
                 .place_cursor(layout.input.width, x.saturating_sub(layout.input.x));
@@ -232,25 +277,23 @@ impl RemoteBrowser {
         } else if self.limited && h < 8 {
             line(buffer, 0, limited, warning);
         } else if title_width > 0 {
-            let mut title = String::from("Search");
-            if title_width > "Search · ".width() {
-                let root = self.root_label();
-                if !root.is_empty() {
-                    title.push_str(" · ");
-                    title.push_str(&root);
-                }
-            }
-            buffer.set_stringn(
-                0,
-                0,
-                crate::ui::truncate_end(&title, title_width),
-                title_width,
-                accent,
-            );
+            let title = path_tail(&clean(&self.root), title_width);
+            buffer.set_stringn(0, 0, title, title_width, accent);
+        }
+        let y = layout.controls_y;
+        if !layout.clear.is_empty() {
+            let style = if self.search.is_empty() {
+                muted
+            } else if self.hover == Some(toolbar::Button::ClearSearch) {
+                normal.bg(palette.active_row_bg)
+            } else {
+                normal
+            };
+            buffer.set_string(0, y, layout.clear, style);
         }
         if layout.option_width > 0 {
             for (i, label) in OPTIONS.iter().enumerate() {
-                let x = layout.title_width + layout.option_width * i as u16;
+                let x = layout.options_x + layout.option_width * i as u16;
                 let style = if self.options[i] {
                     selected.add_modifier(Modifier::BOLD)
                 } else if self.hover == Some(toolbar::Button::SearchOption(i)) {
@@ -258,14 +301,14 @@ impl RemoteBrowser {
                 } else {
                     normal
                 };
-                buffer.set_style(Rect::new(x, 0, layout.option_width, 1), style);
+                buffer.set_style(Rect::new(x, y, layout.option_width, 1), style);
                 let offset = (layout.option_width - label.width() as u16).div_ceil(2);
                 let text_style = if i == 1 {
                     style.add_modifier(Modifier::UNDERLINED)
                 } else {
                     style
                 };
-                buffer.set_string(x + offset, 0, *label, text_style);
+                buffer.set_string(x + offset, y, *label, text_style);
             }
         }
 

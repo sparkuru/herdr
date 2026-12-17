@@ -357,7 +357,9 @@ Agent status uses compact colored dots by default. To distinguish blocked, worki
 status_indicators = "symbols"
 ```
 
-The symbols are static, so this option does not enable spinner animation.
+In two-line Agent rows, a slow wave moves across the second line while work is in progress. A pending question pulses across both lines and fades after a reply. On completion, a soft sweep replaces the wave with a check mark. Viewing the result clears the watermark and immediately restores the idle icon. Set `reduced_motion = true` under `[ui]` to keep the indicators static.
+
+In the expanded Agents list, the default icons include `?` for a blocked agent and `✓` for completion. Hover over the centered agents heading to see the current order. Click it to switch between grouping by space and sorting by priority.
 
 ### Sidebar background colors
 

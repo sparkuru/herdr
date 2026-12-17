@@ -104,9 +104,17 @@ pub(super) fn render_activity(
         if rect.is_empty() {
             continue;
         }
-        if index == 3 {
+        let rect = if index == 3 {
             hits.global_launcher = rect;
-        }
+            Rect::new(
+                rect.x + rect.width.saturating_sub(3) / 2,
+                rect.y + rect.height / 2,
+                rect.width.min(3),
+                1,
+            )
+        } else {
+            rect
+        };
         let style = if active[index] {
             let style = Style::default()
                 .bg(palette.accent)
@@ -129,14 +137,7 @@ pub(super) fn render_activity(
         let x = rect.x + rect.width / 2;
         if index == 3 {
             // U+2630 occupies one or two cells depending on the terminal.
-            render::put_text(
-                buffer,
-                rect.x + rect.width.saturating_sub(3) / 2,
-                rect.y + rect.height / 2,
-                rect.width.min(3),
-                label,
-                style,
-            );
+            render::put_text(buffer, rect.x, rect.y, rect.width, label, style);
         } else if label.is_ascii() {
             let top = rect.y + (rect.height - label.len() as u16) / 2;
             for (offset, letter) in label.chars().enumerate() {

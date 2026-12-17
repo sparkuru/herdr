@@ -43,6 +43,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) spaces: SpacesSidebarConfig,
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
+    pub(super) reduced_motion: bool,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
     pub(super) sound_enabled: bool,
     pub(super) toast_delivery: crate::config::ToastDelivery,
@@ -106,6 +107,8 @@ pub(super) enum ClientMobileTarget {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HoverControl {
+    AgentSort,
+    Divider(Rect),
     NewWorkspace,
     NewTab,
     Tab(usize),
@@ -113,6 +116,7 @@ pub(super) enum HoverControl {
 
 #[derive(Default)]
 pub(super) struct ShellHitMap {
+    pub(super) agent_effects: Vec<super::agent_motion::Effect>,
     pub(super) activity: Rect,
     pub(super) machines: Vec<MachineHit>,
     pub(super) workspaces: Vec<WorkspaceHit>,
@@ -992,6 +996,7 @@ pub(crate) struct ClientShellState {
     pub(super) last_composed_size: Option<(u16, u16)>,
     pub(super) last_composed_at: Option<std::time::Instant>,
     pub(super) selection_repaint_deadline: Option<std::time::Instant>,
+    pub(super) agent_motion: super::agent_motion::Motion,
     pub(super) hits: ShellHitMap,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
     pub(super) active_endpoint_id: ClientEndpointId,
@@ -1205,6 +1210,7 @@ impl ClientShellState {
             last_composed_size: None,
             last_composed_at: None,
             selection_repaint_deadline: None,
+            agent_motion: Default::default(),
             hits: ShellHitMap::default(),
             endpoints: vec![local_endpoint()],
             active_endpoint_id: ClientEndpointId::Local,

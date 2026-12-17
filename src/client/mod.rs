@@ -2585,7 +2585,7 @@ async fn run_client_loop(
                             write_stream.accepts(&expired.endpoint_id, expired.generation)
                         })
                         .collect::<Vec<_>>();
-                    let (effects, outcome, frame) = {
+                    let (effects, outcome, mut frame, agent_patch) = {
                         let shell = state.shell.as_mut().expect("checked shell mode");
                         let mut outcome = shell.tick_selection_autoscroll(now);
                         for expired in expired_endpoints {
@@ -2610,8 +2610,28 @@ async fn run_client_loop(
                             .repaint
                             .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
                             .flatten();
-                        (effects, outcome, frame)
+                        let agent_patch =
+                            if outcome.repaint || outcome.resize || state.presentation_frozen {
+                                None
+                            } else {
+                                shell.tick_agent_motion(now, state.blit_encoder.retained_frame())
+                            };
+                        (effects, outcome, frame, agent_patch)
                     };
+                    if let Some(patch) = agent_patch {
+                        match state.present_surface_patch(patch) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                frame = state.shell.as_mut().and_then(|shell| {
+                                    shell.compose(state.reported_size.0, state.reported_size.1)
+                                });
+                            }
+                            Err(error) => {
+                                warn!(%error, "failed to present agent indicators");
+                                state.request_repaint();
+                            }
+                        }
+                    }
                     handle_shell_notification_effects(
                         effects,
                         &state.sound_config,

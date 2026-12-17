@@ -87,6 +87,60 @@ fn background_base(palette: &Palette, host: ColorHost) -> Option<RgbColor> {
     host.background
 }
 
+// A transparent sidebar can sit on a terminal of the opposite appearance
+// to the chosen panel theme. Adjust only the native browser's local copy.
+pub(super) fn workspace_palette(source: &Palette, host: ColorHost) -> Palette {
+    let mut palette = source.clone();
+    palette.accent_fg = Some(source.accent_foreground());
+    palette.panel_bg = source.sidebar_bg;
+    let Some(bg) = background_base(source, host) else {
+        return palette;
+    };
+    let Some(text) = rgb(source.text) else {
+        return palette;
+    };
+    let white = RgbColor {
+        r: 255,
+        g: 255,
+        b: 255,
+    };
+    let black = RgbColor::default();
+    let contrast = |base: RgbColor| {
+        if white.contrast_ratio(base) > black.contrast_ratio(base) {
+            white
+        } else {
+            black
+        }
+    };
+    let target = contrast(bg);
+    if text.contrast_ratio(bg) < 4.5 {
+        palette.active_row_bg = color(mix_rgb(bg, target, 14));
+    }
+    let active = rgb(palette.active_row_bg).unwrap_or(bg);
+    let readable = |ink: Color, floor: f64| {
+        let Some(original) = rgb(ink) else {
+            return ink;
+        };
+        for weight in [0, 25, 45, 65, 85, 100] {
+            let candidate = mix_rgb(original, target, weight);
+            if candidate.contrast_ratio(bg) >= floor && candidate.contrast_ratio(active) >= floor {
+                return color(candidate);
+            }
+        }
+        color(target)
+    };
+    palette.text = readable(source.text, 4.5);
+    palette.blue = readable(source.blue, 3.0);
+    palette.yellow = readable(source.yellow, 3.0);
+    palette.overlay0 = readable(source.overlay0, 3.0);
+    palette.overlay1 = readable(source.overlay1, 3.0);
+    palette.accent = readable(source.accent, 3.0);
+    if palette.accent != source.accent {
+        palette.accent_fg = rgb(palette.accent).map(|accent| color(contrast(accent)));
+    }
+    palette
+}
+
 pub(super) fn background_available(palette: &Palette, host: ColorHost) -> bool {
     background_base(palette, host).is_some()
 }
@@ -174,6 +228,10 @@ fn mix_rgb(base: RgbColor, tint: RgbColor, weight: u16) -> RgbColor {
     }
 }
 
+pub(super) fn tint(base: Color, ink: Color, percent: u16) -> Option<Color> {
+    Some(color(mix_rgb(rgb(base)?, rgb(ink)?, percent)))
+}
+
 pub(super) fn hover_background(background: Color) -> Color {
     rgb(background).map_or(background, |background| {
         color(mix_rgb(
@@ -227,6 +285,41 @@ pub(super) fn draw_marker(buffer: &mut Buffer, area: Rect, index: usize) {
 mod tests {
     use super::*;
     use crate::client::endpoint::ProfileId;
+
+    #[test]
+    fn workspace_ink_remains_readable_on_opposite_terminal_backgrounds() {
+        for (source, bg) in [
+            (
+                Palette::rose_pine_dawn(),
+                RgbColor {
+                    r: 35,
+                    g: 38,
+                    b: 39,
+                },
+            ),
+            (
+                Palette::catppuccin(),
+                RgbColor {
+                    r: 245,
+                    g: 245,
+                    b: 240,
+                },
+            ),
+        ] {
+            let p = workspace_palette(
+                &source,
+                ColorHost {
+                    background: Some(bg),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(p.panel_bg, source.sidebar_bg);
+            for background in [bg, rgb(p.active_row_bg).unwrap()] {
+                assert!(rgb(p.text).unwrap().contrast_ratio(background) >= 4.5);
+                assert!(rgb(p.blue).unwrap().contrast_ratio(background) >= 3.0);
+            }
+        }
+    }
 
     fn reported_host(palette: &Palette) -> ColorHost {
         let background = rgb(palette.panel_bg).expect("built-in RGB panel");

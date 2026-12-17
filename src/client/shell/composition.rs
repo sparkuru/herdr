@@ -29,6 +29,37 @@ impl ClientShellState {
             return;
         };
         let rect = match control {
+            HoverControl::Divider(rect) => {
+                if render::control_at(&self.hits, point) == Some(control) {
+                    buffer.set_style(rect, Style::default().fg(self.config.palette.overlay1));
+                }
+                return;
+            }
+            HoverControl::AgentSort => {
+                let row = self.hits.agent_sort_toggle;
+                if super::contains(row, point) {
+                    let label = match self.config.agent_panel_sort {
+                        crate::config::AgentPanelSortConfig::Spaces => "grouped",
+                        crate::config::AgentPanelSortConfig::Priority => "priority",
+                    };
+                    let width = render::display_width(label).min(row.width);
+                    // On narrow sidebars temporarily replace the title instead of clipping the mode.
+                    if row.width < 6 + 2 * (width + 1) {
+                        for x in row.x..row.right() {
+                            buffer[(x, row.y)].set_char(' ');
+                        }
+                    }
+                    render::put_text(
+                        buffer,
+                        row.right() - width,
+                        row.y,
+                        width,
+                        label,
+                        Style::default().fg(self.config.palette.accent),
+                    );
+                }
+                return;
+            }
             HoverControl::NewWorkspace => self.hits.new_workspace,
             HoverControl::NewTab => self.hits.new_tab,
             HoverControl::Tab(index) => {
@@ -151,20 +182,29 @@ impl ClientShellState {
             self.activity_hover,
         );
         self.render_control_hover(&mut buffer);
-        if self.config.auto_space_colors
-            && self.config.mouse_capture
-            && super::space_colors::background_available(
-                &self.config.palette,
-                self.config.space_color_host,
-            )
+        if self.config.mouse_capture
             && self.overlay.is_none()
             && self.chrome_drag.is_none()
             && self.outer_focused != Some(false)
         {
-            render::render_sidebar_hover(&mut buffer, &self.hits, self.sidebar_pointer);
+            render::render_sidebar_hover(
+                &mut buffer,
+                &self.hits,
+                self.sidebar_pointer,
+                &self.config,
+            );
         }
+        self.agent_motion.paint(
+            &mut buffer,
+            &self.hits.agent_effects,
+            &self.config,
+            self.outer_focused != Some(false) && self.overlay.is_none(),
+        );
         if !self.config.mouse_capture {
-            self.hits = ShellHitMap::default();
+            self.hits = ShellHitMap {
+                agent_effects: std::mem::take(&mut self.hits.agent_effects),
+                ..ShellHitMap::default()
+            };
         }
         let message = self.endpoint_error.clone().unwrap_or_else(|| {
             let status = self
@@ -346,8 +386,8 @@ impl ClientShellState {
                     1,
                     "│",
                     Style::default()
-                        .fg(self.config.palette.overlay0)
-                        .bg(self.config.palette.panel_bg),
+                        .fg(self.config.palette.surface_dim)
+                        .bg(self.config.palette.sidebar_bg),
                 );
             }
             if self.dock_frame.is_none() && self.remote_dock.is_none() {
@@ -364,18 +404,24 @@ impl ClientShellState {
             }
         }
         self.render_control_hover(&mut buffer);
-        if self.config.auto_space_colors
-            && self.config.mouse_capture
-            && super::space_colors::background_available(
-                &self.config.palette,
-                self.config.space_color_host,
-            )
+        if self.config.mouse_capture
             && self.overlay.is_none()
             && self.chrome_drag.is_none()
             && self.outer_focused != Some(false)
         {
-            render::render_sidebar_hover(&mut buffer, &self.hits, self.sidebar_pointer);
+            render::render_sidebar_hover(
+                &mut buffer,
+                &self.hits,
+                self.sidebar_pointer,
+                &self.config,
+            );
         }
+        self.agent_motion.paint(
+            &mut buffer,
+            &self.hits.agent_effects,
+            &self.config,
+            self.outer_focused != Some(false) && self.overlay.is_none(),
+        );
         self.hits.panes = surface
             .panes
             .iter()

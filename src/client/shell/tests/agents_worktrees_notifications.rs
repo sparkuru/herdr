@@ -990,8 +990,30 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     let mut state = ClientShellState::new(config);
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
-    state.compose(106, 30).expect("agent sidebar frame");
+    let frame = state.compose(106, 30).expect("agent sidebar frame");
     let toggle = state.hits.agent_sort_toggle;
+    let title = |frame: &FrameData| {
+        frame_rows(frame)[usize::from(toggle.y)]
+            .chars()
+            .skip(usize::from(toggle.x))
+            .take(usize::from(toggle.width))
+            .collect::<String>()
+    };
+    let baseline = title(&frame.frame);
+    assert_eq!(baseline.trim(), "agents");
+    let moved = |column, row| {
+        RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Moved,
+            column,
+            row,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    let hovered = state.handle_raw_events(vec![moved(toggle.x, toggle.y)]);
+    assert!(hovered.repaint);
+    let header = title(&state.compose(106, 30).expect("sort hover").frame);
+    assert_eq!(header.find("agents"), baseline.find("agents"));
+    assert!(header.ends_with("grouped"));
 
     let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -1005,6 +1027,13 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
         crate::config::AgentPanelSortConfig::Priority
     );
     assert!(click.actions.is_empty());
+    let priority = title(&state.compose(106, 30).expect("sort toggled").frame);
+    assert!(priority.ends_with("priority"));
+    state.handle_raw_events(vec![moved(0, 0)]);
+    assert_eq!(
+        title(&state.compose(106, 30).expect("sort leave").frame),
+        baseline
+    );
     let reloaded_config =
         ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
     let reloaded = ClientShellState::new(reloaded_config);

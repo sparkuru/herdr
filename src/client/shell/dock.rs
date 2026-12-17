@@ -8,8 +8,15 @@ impl ClientShellState {
         }
     }
 
-    pub(crate) fn remote_dock_palette(&self) -> &Palette {
-        &self.config.palette
+    pub(crate) fn remote_dock_theme(&self) -> (&Palette, Option<crate::terminal_theme::RgbColor>) {
+        (
+            &self.config.palette,
+            self.config.space_color_host.background,
+        )
+    }
+
+    pub(crate) fn remote_dock_palette(&self) -> Palette {
+        space_colors::workspace_palette(&self.config.palette, self.config.space_color_host)
     }
 
     pub(crate) fn remote_dock_snapshot(&self) -> Option<&ClientShellSnapshot> {

@@ -228,7 +228,16 @@ fn space_colors_match_agents_for_local_and_remote_endpoints() {
             for rect in [workspace, agent] {
                 for y in rect.y..rect.bottom() {
                     for x in rect.x..rect.right() {
-                        assert_eq!(buffer[(x, y)].bg, color, "compact={compact}, {x},{y}");
+                        let bg = buffer[(x, y)].bg;
+                        if rect == agent && y == agent.y + 1 && x > agent.x {
+                            assert!((1..=5).any(|weight| super::super::space_colors::tint(
+                                color,
+                                state.config.palette.yellow,
+                                weight
+                            ) == Some(bg)));
+                        } else {
+                            assert_eq!(bg, color, "compact={compact}, {x},{y}");
+                        }
                     }
                 }
             }
@@ -1656,7 +1665,7 @@ fn aggregate_agents_use_configured_rows_machine_token_and_status_colors() {
         .join("\n");
     assert!(text.contains("○ Local · local agent"), "frame: {text}");
     assert!(text.contains("× Build · remote agent"), "frame: {text}");
-    assert!(text.contains("grouped"), "frame: {text}");
+    assert!(!text.contains("grouped"), "frame: {text}");
     let toggle = state.hits.agent_sort_toggle;
     assert!(!toggle.is_empty());
     let click = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
@@ -1867,7 +1876,7 @@ fn selected_default_view_ignores_inactive_endpoint_projection() {
         .join("\n");
     assert!(text.contains("Local · local agent"), "frame: {text}");
     assert!(text.contains("Build · remote agent"), "frame: {text}");
-    assert!(text.contains("grouped"), "frame: {text}");
+    assert!(!text.contains("grouped"), "frame: {text}");
 }
 
 #[test]

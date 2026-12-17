@@ -49,10 +49,6 @@ impl EndpointAgentPresentation {
         self.questions.contains(pane_id)
     }
 
-    pub(super) fn questions(&self) -> &HashSet<String> {
-        &self.questions
-    }
-
     pub(super) fn receive_completions(
         &mut self,
         generation: Option<u64>,

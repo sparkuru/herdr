@@ -9,6 +9,7 @@ Apply this contract to new desktop client controls and to native Workspace on lo
 | Role | Appearance and behavior |
 | --- | --- |
 | Selected tab or open activity | Fill the padded hit area with `palette.accent`, use `accent_foreground()` and bold text. Omit decorative brackets. HERDR can remain open alongside WORKSPACE or SEARCH. |
+| Native Workspace | Share the sidebar background and retain the divider. Show Git and enable its hit area only for a confirmed work tree. Recheck on directory changes and manual refresh. |
 | Ordinary control | Use readable theme text on the host surface. Keep borders for panels and prominent standalone actions. |
 | Hover | Give transient feedback within the hit area. Preserve selection and restore it on exit. Do not activate on hover. |
 | Focus | Route typing only to the focused surface. Selection persists when the user returns to the terminal. Preserve text editing and navigation keys. |
@@ -37,11 +38,15 @@ Measure in terminal cells. Derive hit rectangles and drawing from one layout. Ke
 
 Exercise `just test-one context_menu`, `just test-one activity_bar` and `just test-one remote_workspace_transfer` as applicable. Compare before and after frames, including a dark or transparent sidebar and a light theme. Record untested environments. When widening pane-scaled work, follow the render benchmark policy in AGENTS.md.
 
+## Sidebar
+
+Center spaces and agents. Hovering the agent heading reveals the current order, grouped or priority. Hide either hint on leave. Preserve custom view names. Keep animation client-local. Reserve the selection gutter and preserve all text and foreground styles. Use only spare cells for decorative glyphs. Running may tint the second line and Ask may tint both lines. Sample the host background for transparent themes and use muted theme ink when RGB blending is unavailable. Compare retained patches with full frames through the complete question cycle and fade. On a visible transition to Done, contract the wave, sweep both rows, then settle a two-line check after 20 client ticks. Re-entry and reduced motion go directly to the static check. Use EndpointAgentPresentation completion acknowledgement to clear the watermark. Restore the idle icon immediately on acknowledgement. Keep the settled check on the original row background without tile highlights. Respect reduced motion and never change the underlying status or sort when showing a pending question.
+
 ## Desktop tabs, add controls and launcher
 
 - Match inactive shell tab hover to Files/Git with `active_row_bg`, theme text and bold weight across the padded hit area. A selected tab retains its accent. Hover must work with automatic Space colors disabled. Leaving restores the prior style without a focus change.
 - Use `render_add_button` for both desktop + controls. Reserve one row and center the glyph. Keep the Spaces footer clickable across its width and the tab action within the tab strip. Local and multi-endpoint lists must reclaim the two former border rows.
-- Center three ASCII periods horizontally on the activity launcher. U+2630 has inconsistent cell width and font fallback in the observed terminals. Keep the full launcher hit area, menu attention state and resize divider separate. Verify at the minimum activity width and after dragging the divider.
+- Center three ASCII periods horizontally on the activity launcher. Limit hover fill to the glyphs. U+2630 has inconsistent cell width and font fallback in the observed terminals. Keep the full launcher hit area, menu attention state and resize divider separate. Verify at the minimum activity width and after dragging the divider.
 
 ## Files and Transfers
 
@@ -54,8 +59,8 @@ Exercise `just test-one context_menu`, `just test-one activity_bar` and `just te
 ## Native Search
 
 - Use SearchLayout for drawing, option_at for both hover and clicks, and the same input origin and width for TextEditor::viewport and place_cursor. Measure display columns. Reuse ⌕ and leave a cell inside each border when space permits.
-- Keep Aa, ab and .* in three equal right-aligned title cells. Truncate the scope before crowding the controls. Underline only the two letters of ab. Suppress unavailable modes.
-- Show Search... only in the empty field. Keep idle results blank and preserve capability warnings. At seven or more rows keep summary on row 4 and results from row 5 (zero-based). In compact mode keep results from row 2 and use the title's left segment for feedback.
+- Keep Aa, ab and .* in equal right-aligned cells. At seven or more rows give the path the full title width and put Clear and the options on row 4. Clearing preserves modes. Compact views keep options on the title row. Truncate the scope before crowding the controls. Underline only the two letters of ab. Suppress unavailable modes.
+- Show Search... only in the empty field. Keep idle results blank and preserve capability warnings. At seven or more rows keep summary on row 5 and results from row 6 (zero-based). In compact mode keep results from row 2 and use the title's left segment for feedback.
 - Exercise remote_search_resized_headers_keep_mouse_targets_out_of_the_editor and remote_search_placeholder_and_unicode_cursor_follow_the_viewport after changing layout, including narrow widths and a wide character before the cursor.
 
 ## Transfer paste targets

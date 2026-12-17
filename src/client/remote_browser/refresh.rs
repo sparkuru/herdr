@@ -46,7 +46,8 @@ impl RemoteBrowser {
                 }
             }
         }
-        self.fetch_git |= self.tools.is_some_and(|tools| tools.0);
+        // A work tree may have been initialized or removed in place.
+        self.check_tools |= self.tools_known();
         self.dirty = true;
     }
 

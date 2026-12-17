@@ -29,6 +29,20 @@ pub(in crate::client::shell) fn render_sidebar_background(
     }
 }
 
+pub(super) fn section_title(buffer: &mut Buffer, row: Rect, title: &str, palette: &Palette) {
+    let width = display_width(title).min(row.width);
+    put_text(
+        buffer,
+        row.x + (row.width - width) / 2,
+        row.y,
+        width,
+        title,
+        Style::default()
+            .fg(palette.overlay0)
+            .add_modifier(Modifier::BOLD),
+    );
+}
+
 pub(super) fn render_add_button(buffer: &mut Buffer, rect: Rect, palette: &Palette) {
     if !rect.is_empty() {
         put_text(
@@ -48,6 +62,26 @@ pub(super) fn control_at(hits: &ShellHitMap, point: (u16, u16)) -> Option<HoverC
     }
     if super::contains(hits.new_tab, point) {
         return Some(HoverControl::NewTab);
+    }
+    if super::contains(hits.agent_sort_toggle, point) {
+        return Some(HoverControl::AgentSort);
+    }
+    let activity = hits.activity;
+    let activity_edge = Rect::new(
+        activity.right().saturating_sub(1),
+        activity.y,
+        activity.width.min(1),
+        activity.height,
+    );
+    for rect in [
+        hits.sidebar_divider,
+        hits.sidebar_section_divider,
+        hits.dock_divider,
+        activity_edge,
+    ] {
+        if super::contains(rect, point) {
+            return Some(HoverControl::Divider(rect));
+        }
     }
     if hits.tabs.first()?.0.y != point.1 {
         return None;
@@ -71,14 +105,24 @@ pub(super) fn render_sidebar_hover(
     buffer: &mut Buffer,
     hits: &ShellHitMap,
     point: Option<(u16, u16)>,
+    config: &ClientShellConfig,
 ) {
     let Some(rect) = point.and_then(|point| sidebar_hover_rect(hits, point)) else {
         return;
     };
+    let tinted = config.auto_space_colors
+        && super::space_colors::background_available(&config.palette, config.space_color_host);
+    if !tinted && !super::contains(hits.agent_body, (rect.x, rect.y)) {
+        return;
+    }
     for y in rect.y..rect.bottom() {
         for x in rect.x..rect.right() {
             if let Some(cell) = buffer.cell_mut((x, y)) {
-                cell.set_bg(super::space_colors::hover_background(cell.bg));
+                if tinted {
+                    cell.set_bg(super::space_colors::hover_background(cell.bg));
+                } else if cell.bg != config.palette.active_row_bg {
+                    cell.set_bg(config.palette.surface0);
+                }
             }
         }
     }
@@ -361,7 +405,7 @@ pub(super) fn render_shell(
                     .endpoints
                     .iter()
                     .find(|endpoint| endpoint.endpoint_id == *state.active_endpoint_id)
-                    .map(|endpoint| endpoint.agent_presentation.questions()),
+                    .map(|endpoint| &endpoint.agent_presentation),
                 state
                     .selected_workspace_id
                     .map(|target| target.workspace_id.as_str()),

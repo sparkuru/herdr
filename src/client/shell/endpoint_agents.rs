@@ -61,7 +61,7 @@ pub(super) fn render_collapsed(
             rect.x.saturating_add(initial_width),
             rect.y,
             rect.width.saturating_sub(initial_width),
-            status_icon(row.agent.indicator_status, config.status_indicators),
+            super::agent_sidebar::agent_icon(row.agent.indicator_status, config.status_indicators),
             Style::default()
                 .fg(indicator_foreground)
                 .add_modifier(modifier),
@@ -106,7 +106,10 @@ pub(super) fn render_expanded(
         hits,
         |row| row.agent.rows.len(),
         |buffer, rect, row, hits| {
-            super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
+            let used = super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
+            if !row.stale {
+                super::agent_motion::record(hits, &row.endpoint_id, &row.agent, rect, used);
+            }
             if row.stale {
                 buffer.set_style(
                     rect,

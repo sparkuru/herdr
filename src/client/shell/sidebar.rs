@@ -44,13 +44,13 @@ pub(in crate::client::shell) fn collapsed_sidebar_sections(
     )
 }
 
-pub(crate) fn render_collapsed_sidebar(
+pub(in crate::client::shell) fn render_collapsed_sidebar(
     buffer: &mut Buffer,
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     endpoint: &ClientEndpointId,
-    questions: Option<&std::collections::HashSet<String>>,
+    presentation: Option<&endpoint_agent_state::EndpointAgentPresentation>,
     selected_workspace_id: Option<&str>,
     hits: &mut ShellHitMap,
 ) {
@@ -212,14 +212,14 @@ pub(crate) fn render_collapsed_sidebar(
         );
         let status = super::super::agent_sidebar::question_indicator_status(
             agent.agent_status,
-            questions.is_some_and(|questions| questions.contains(&agent.pane_id)),
+            presentation.is_some_and(|p| p.has_pending_question(&agent.pane_id)),
         );
         put_text(
             buffer,
             rect.x.saturating_add(2),
             rect.y,
             rect.width.saturating_sub(2),
-            status_icon(status, config.status_indicators),
+            super::super::agent_sidebar::agent_icon(status, config.status_indicators),
             Style::default().fg(status_color(status, palette)),
         );
         if agent.focused && automatic_background.is_some() {
@@ -295,16 +295,7 @@ pub(crate) fn render_sidebar(
         crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
     hits.sidebar_section_divider =
         crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
-    put_text(
-        buffer,
-        workspace_area.x,
-        workspace_area.y,
-        workspace_area.width,
-        " spaces",
-        Style::default()
-            .fg(palette.overlay0)
-            .add_modifier(Modifier::BOLD),
-    );
+    section_title(buffer, workspace_area, "spaces", palette);
 
     let entries = workspace_entries(snapshot, state.collapsed_groups);
     let body = Rect::new(
@@ -549,7 +540,7 @@ pub(crate) fn render_sidebar(
             .endpoints
             .iter()
             .find(|endpoint| endpoint.endpoint_id == *state.active_endpoint_id)
-            .map(|endpoint| endpoint.agent_presentation.questions()),
+            .map(|endpoint| &endpoint.agent_presentation),
         state.agent_scroll,
         hits,
     );

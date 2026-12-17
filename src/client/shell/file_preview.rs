@@ -151,21 +151,45 @@ impl FilePreview {
     ) -> FrameData {
         let mut buffer = Buffer::empty(bounds);
         let style = Style::default().fg(palette.text).bg(palette.panel_bg);
+        let muted = style.fg(palette.overlay1);
+        let (warning, path) = self
+            .title
+            .strip_prefix("[truncated] ")
+            .map_or(("", self.title.as_str()), |path| ("[truncated] ", path));
+        let width = usize::from(bounds.width).saturating_sub(4 + warning.len());
+        let path = crate::client::remote_browser::path_tail(path, width);
+        let (parent, name) = path
+            .rsplit_once('/')
+            .map_or(("", path.as_str()), |(prefix, name)| {
+                (&path[..=prefix.len()], name)
+            });
+        let title = ratatui::text::Line::from(vec![
+            ratatui::text::Span::styled(format!(" {warning}"), style.fg(palette.yellow)),
+            ratatui::text::Span::styled(parent, muted),
+            ratatui::text::Span::styled(
+                format!("{name} "),
+                style.fg(palette.accent).add_modifier(Modifier::BOLD),
+            ),
+        ]);
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(style.fg(palette.accent))
+            .border_style(muted)
             .style(style)
-            .title(format!(" {} ", self.title))
-            .title_bottom(" Click to close ");
+            .title(title)
+            .title_bottom(ratatui::text::Line::styled(" Esc ", muted).right_aligned());
         let inner = block.inner(bounds);
         block.render(bounds, &mut buffer);
         if !inner.is_empty() {
             let draw_message = |buffer: &mut Buffer, area: Rect, message: &str| {
                 ratatui::widgets::Paragraph::new(message)
+                    .style(muted)
                     .wrap(ratatui::widgets::Wrap { trim: false })
                     .render(area, buffer);
             };
             match (&self.body, graphics) {
+                (Body::Text(reader), _) if reader.text.is_empty() => {
+                    draw_message(&mut buffer, inner, "Empty file")
+                }
                 (Body::Text(reader), _) => {
                     for (y, &start) in (inner.y..inner.bottom()).zip(&reader.starts[reader.top..]) {
                         buffer.set_stringn(

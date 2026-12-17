@@ -106,7 +106,8 @@ fn assert_original_content_preserved(
                 continue;
             }
             assert_eq!(new.symbol(), old.symbol(), "{x},{y}");
-            if new.fg != old.fg {
+            // Only decorative wave ink is mixed against the changing Space base.
+            if new.fg != old.fg && !matches!(new.symbol(), "▁" | "▂" | "▃" | "▄" | "▅") {
                 assert!(
                     is_selected && old.fg == selected_text,
                     "unexpected foreground at {x},{y}"
@@ -189,7 +190,16 @@ fn space_colors_cover_entries_and_match_agents_without_changing_text() {
         for rect in std::iter::once(second).chain(other_agents) {
             for y in rect.y..rect.bottom() {
                 for x in rect.x..rect.right() {
-                    assert_eq!(colored[(x, y)].bg, normal, "compact={compact}, {x},{y}");
+                    let bg = colored[(x, y)].bg;
+                    if rect != second && y == rect.y + 1 && x > rect.x {
+                        assert!((1..=5).any(|weight| super::super::space_colors::tint(
+                            normal,
+                            state.config.palette.yellow,
+                            weight
+                        ) == Some(bg)));
+                    } else {
+                        assert_eq!(bg, normal, "compact={compact}, {x},{y}");
+                    }
                 }
             }
         }
@@ -672,4 +682,153 @@ fn terminal_theme_space_colors_follow_host_appearance_and_fallback_when_unknown(
             "a repeated appearance report must not invalidate the RGB"
         );
     }
+}
+
+#[test]
+fn agent_motion_preserves_text_and_respects_reduced_motion() {
+    let mut config = Config::default();
+    config.ui.sidebar.agents =
+        toml::from_str(r#"rows = [["state_icon", "workspace"], ["agent"]]"#).unwrap();
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(spaces_with_agents()));
+    state.set_pane_surface(surface());
+    let frame = state.compose(100, 40).unwrap();
+    let now = std::time::Instant::now();
+    let patch = state.tick_agent_motion(now, Some(&frame)).unwrap();
+    assert!(!patch.rows.is_empty());
+    for row in &patch.rows {
+        assert!(state.hits.agents.iter().any(|(rect, _)| {
+            row.y == rect.y + 1
+                && row.x == rect.x + 1
+                && row.cells.len() + 1 == usize::from(rect.width)
+        }));
+    }
+    let patched = super::super::apply_composed_surface_patch(&frame, patch).unwrap();
+    for row in &state.hits.agents {
+        let start = usize::from(row.0.y + 1) * 100 + usize::from(row.0.x + 3);
+        for i in start..start + row.1.len() {
+            assert_eq!(patched.cells[i].symbol, frame.cells[i].symbol);
+            assert_eq!(patched.cells[i].fg, frame.cells[i].fg);
+        }
+    }
+    assert_eq!(patched.cells, state.compose(100, 40).unwrap().cells);
+    state.config.reduced_motion = true;
+    let frame = state.compose(100, 40).unwrap();
+    assert!(state
+        .tick_agent_motion(now + std::time::Duration::from_secs(1), Some(&frame))
+        .is_none());
+}
+
+#[test]
+fn agent_motion_question_spans_two_rows_and_fades_without_moving_text() {
+    let mut config = Config::default();
+    config.ui.sidebar.agents =
+        toml::from_str(r#"rows = [["state_icon", "workspace"], ["agent"]]"#).unwrap();
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    report_dark_host(&mut state);
+    let mut snapshot = spaces_with_agents();
+    snapshot.agents.truncate(1);
+    snapshot.agents[0].agent_status = AgentStatus::Blocked;
+    state.set_snapshot(Box::new(snapshot.clone()));
+    state.set_pane_surface(surface());
+    let mut frame = state.compose(106, 40).unwrap().frame;
+    let rect = agent_rect(&state, "pane_1");
+    for y in rect.y..rect.bottom() {
+        let start = usize::from(y) * 106 + usize::from(rect.x);
+        let line = &frame.cells[start..start + usize::from(rect.width)];
+        assert!(line.iter().any(|c| c
+            .symbol
+            .starts_with(|s| ('\u{2801}'..='\u{28ff}').contains(&s))));
+    }
+    let now = std::time::Instant::now();
+    for tick in 1..=44 {
+        if tick == 37 {
+            snapshot.agents[0].agent_status = AgentStatus::Idle;
+            state.set_snapshot(Box::new(snapshot.clone()));
+            frame = state.compose(106, 40).unwrap().frame;
+        }
+        if let Some(patch) = state.tick_agent_motion(
+            now + std::time::Duration::from_millis(tick * 100),
+            Some(&frame),
+        ) {
+            frame = super::super::apply_composed_surface_patch(&frame, patch).unwrap();
+        }
+        assert_eq!(
+            frame.cells,
+            state.compose(106, 40).unwrap().frame.cells,
+            "tick {tick}"
+        );
+    }
+    assert!(!frame.cells.iter().any(|c| c
+        .symbol
+        .starts_with(|s| ('\u{2801}'..='\u{28ff}').contains(&s))));
+}
+
+#[test]
+fn agent_motion_done_settles_then_clears_only_on_presented_result() {
+    let mut config = Config::default();
+    config.ui.sidebar.agents =
+        toml::from_str(r#"rows = [["state_icon", "workspace"], ["agent"]]"#).unwrap();
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    report_dark_host(&mut state);
+    let mut projected = spaces_with_agents();
+    projected.agents.retain(|agent| agent.pane_id == "pane_4");
+    state.set_snapshot(Box::new(projected.clone()));
+    state.set_pane_surface(surface());
+    state.compose(106, 40).unwrap();
+    projected.agents[0].agent_status = AgentStatus::Idle;
+    projected.agents[0].state_change_seq += 1;
+    projected.revision += 1;
+    state.set_snapshot(Box::new(projected.clone()));
+    let mut background = surface();
+    background.projection_revision = projected.revision;
+    state.set_pane_surface(background.clone());
+    let mut frame = state.compose(106, 40).unwrap().frame;
+    let rect = agent_rect(&state, "pane_4");
+    let marks = |frame: &FrameData| {
+        (rect.y..rect.bottom())
+            .filter(|&y| {
+                let start = usize::from(y) * 106 + usize::from(rect.x);
+                frame.cells[start..start + usize::from(rect.width)]
+                    .iter()
+                    .any(|c| {
+                        c.symbol
+                            .starts_with(|s| ('\u{2801}'..='\u{28ff}').contains(&s))
+                    })
+            })
+            .count()
+    };
+    let now = std::time::Instant::now();
+    assert_eq!(marks(&frame), 0);
+    for tick in 1..=20 {
+        if let Some(patch) = state.tick_agent_motion(
+            now + std::time::Duration::from_millis(tick * 100),
+            Some(&frame),
+        ) {
+            frame = super::super::apply_composed_surface_patch(&frame, patch).unwrap();
+        }
+        let full = state.compose(106, 40).unwrap();
+        assert!(frame.cells == full.frame.cells, "tick {tick}");
+    }
+    assert_eq!(marks(&frame), 2);
+    let start = usize::from(rect.y) * 106 + usize::from(rect.x);
+    assert_eq!(frame.cells[start + 1].symbol, "✓");
+    for y in 0..2 {
+        let line = start + y * 106;
+        for x in 1..usize::from(rect.width) {
+            assert_eq!(frame.cells[line + x].bg, frame.cells[line + 1].bg);
+        }
+    }
+    assert!(state
+        .tick_agent_motion(now + std::time::Duration::from_secs(3), Some(&frame))
+        .is_none());
+    background.panes[0].pane_id = "pane_4".into();
+    background.surface_revision += 1;
+    state.set_pane_surface(background);
+    let seen = state.compose(106, 40).unwrap();
+    assert_eq!(marks(&seen.frame), 0);
+    assert_eq!(
+        seen.frame.cells[usize::from(rect.y) * 106 + usize::from(rect.x) + 1].symbol,
+        "○"
+    );
 }

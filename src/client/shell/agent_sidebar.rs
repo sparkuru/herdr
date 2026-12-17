@@ -57,7 +57,7 @@ pub(super) fn render_agent_panel(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     endpoint: &ClientEndpointId,
-    questions: Option<&std::collections::HashSet<String>>,
+    presentation: Option<&endpoint_agent_state::EndpointAgentPresentation>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
@@ -71,7 +71,7 @@ pub(super) fn render_agent_panel(
         return;
     }
 
-    let rows = agent_rows(snapshot, config, None, endpoint, questions);
+    let rows = agent_rows(snapshot, config, None, endpoint, presentation);
     render_agent_list(
         buffer,
         area,
@@ -86,7 +86,8 @@ pub(super) fn render_agent_panel(
         |row| row.rows.len(),
         |buffer, rect, row, hits| {
             hits.agents.push((rect, row.pane_id.clone()));
-            render_agent_row(buffer, rect, row, config);
+            let used = render_agent_row(buffer, rect, row, config);
+            super::agent_motion::record(hits, endpoint, row, rect, used);
         },
     );
 }
@@ -112,46 +113,39 @@ pub(super) fn render_agent_panel_header(
     if area.height < 2 {
         return false;
     }
-    put_text(
-        buffer,
-        area.x,
-        area.y + 1,
-        area.width,
-        " agents",
-        Style::default()
-            .fg(config.palette.overlay0)
-            .add_modifier(Modifier::BOLD),
-    );
-    let sort_label = agent_view_label.unwrap_or(match config.agent_panel_sort {
-        crate::config::AgentPanelSortConfig::Spaces => "grouped",
-        crate::config::AgentPanelSortConfig::Priority => "priority",
-    });
-    let sort_width = display_width(sort_label).min(area.width as usize) as u16;
-    let sort_rect = Rect::new(
-        area.right().saturating_sub(sort_width),
-        area.y + 1,
-        sort_width,
-        1,
-    );
+    let row = Rect::new(area.x, area.y + 1, area.width, 1);
     hits.agent_sort_toggle = if config.mouse_capture && agent_view_label.is_none() {
-        sort_rect
+        row
     } else {
         Rect::default()
     };
-    put_text(
-        buffer,
-        sort_rect.x,
-        sort_rect.y,
-        sort_rect.width,
-        sort_label,
-        Style::default()
-            .fg(if agent_view_label.is_some() {
-                config.palette.accent
-            } else {
-                config.palette.overlay0
-            })
-            .add_modifier(Modifier::BOLD),
-    );
+    if let Some(label) = agent_view_label {
+        let width = display_width(label).min(usize::from(row.width)) as u16;
+        if row.width - width >= 7 {
+            put_text(
+                buffer,
+                row.x,
+                row.y,
+                6,
+                "agents",
+                Style::default()
+                    .fg(config.palette.overlay0)
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
+        put_text(
+            buffer,
+            row.right() - width,
+            row.y,
+            width,
+            label,
+            Style::default()
+                .fg(config.palette.accent)
+                .add_modifier(Modifier::BOLD),
+        );
+    } else {
+        render::section_title(buffer, row, "agents", &config.palette);
+    }
     true
 }
 
@@ -243,7 +237,7 @@ pub(super) fn agent_rows(
     config: &ClientShellConfig,
     machine: Option<&str>,
     endpoint: &ClientEndpointId,
-    questions: Option<&std::collections::HashSet<String>>,
+    presentation: Option<&endpoint_agent_state::EndpointAgentPresentation>,
 ) -> Vec<AgentRow> {
     ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
         .into_iter()
@@ -254,7 +248,7 @@ pub(super) fn agent_rows(
                 config,
                 machine,
                 endpoint,
-                questions.is_some_and(|questions| questions.contains(&pane_id)),
+                presentation.is_some_and(|p| p.has_pending_question(&pane_id)),
             )
         })
         .collect()
@@ -327,16 +321,28 @@ pub(super) fn agent_row(
         },
         state_text,
     );
+    let indicator_status = question_indicator_status(agent.agent_status, pending_question);
     Some(AgentRow {
         pane_id: agent.pane_id.clone(),
         status: agent.agent_status,
-        indicator_status: question_indicator_status(agent.agent_status, pending_question),
+        indicator_status,
         focused: agent.focused,
         space_color_index: config
             .auto_space_colors
             .then(|| super::space_colors::accent_index(endpoint, &agent.workspace_id)),
         rows,
     })
+}
+
+pub(super) fn agent_icon(
+    status: crate::api::schema::AgentStatus,
+    style: crate::config::StatusIndicatorStyle,
+) -> &'static str {
+    if status == crate::api::schema::AgentStatus::Done {
+        "✓"
+    } else {
+        status_icon(status, style)
+    }
 }
 
 pub(super) fn question_indicator_status(
@@ -355,7 +361,8 @@ pub(super) fn render_agent_row(
     rect: Rect,
     row: &AgentRow,
     config: &ClientShellConfig,
-) {
+) -> [u16; 2] {
+    let mut used = [rect.width; 2];
     let palette = &config.palette;
     let automatic_background = row.space_color_index.and_then(|index| {
         super::space_colors::background_for_index(
@@ -387,7 +394,13 @@ pub(super) fn render_agent_row(
     let status_style = Style::default().fg(status_color(row.status, palette));
     let secondary = Style::default().fg(palette.overlay0);
     let icon = (
-        status_icon(row.indicator_status, config.status_indicators),
+        match (config.status_indicators, row.indicator_status) {
+            (
+                crate::config::StatusIndicatorStyle::Dots,
+                crate::api::schema::AgentStatus::Blocked,
+            ) => "?",
+            _ => agent_icon(row.indicator_status, config.status_indicators),
+        },
         Style::default().fg(status_color(row.indicator_status, palette)),
     );
     let rows = if row.rows.is_empty() {
@@ -411,7 +424,11 @@ pub(super) fn render_agent_row(
             palette,
             rect.width.saturating_sub(indent as u16) as usize,
         ));
-        Paragraph::new(Line::from(spans)).style(row_style).render(
+        let line = Line::from(spans);
+        if let Some(width) = used.get_mut(index) {
+            *width = line.width().min(usize::from(rect.width)) as u16;
+        }
+        Paragraph::new(line).style(row_style).render(
             Rect::new(rect.x, rect.y + index as u16, rect.width, 1),
             buffer,
         );
@@ -421,6 +438,7 @@ pub(super) fn render_agent_row(
             super::space_colors::draw_marker(buffer, rect, index);
         }
     }
+    used
 }
 
 fn put_text(buffer: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {
