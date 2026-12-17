@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "Apply index requirements"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "Apply development-principles requirements"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "Apply development requirements"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Apply architecture requirements"}
+{"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "Apply native-uiux requirements"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "Apply fork-release requirements"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "Apply commit-policy requirements"}

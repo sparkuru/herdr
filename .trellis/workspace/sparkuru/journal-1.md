@@ -543,3 +543,26 @@ Unified sidebar and Workspace colors, contextual Git, search controls and Agent 
 ### Status
 
 [OK] **Completed**
+
+
+## Session 18: Keep Agents animated after focus loss
+<!-- trellis-session: v=2 fp=b18a83b7e73c00ef -->
+
+**Date**: 2026-12-17
+**Task**: Keep Agents animated after focus loss
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Updated 0042 in place and verified four backed-up installations. The native CoW render profile remains unavailable.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `99bfa572` | fix: keep agent animations running when the terminal loses focus |
+
+### Status
+
+[OK] **Completed**
