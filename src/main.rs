@@ -34,6 +34,7 @@ mod kitty_graphics;
 mod layout;
 mod logging;
 mod metadata_tokens;
+mod migration;
 mod noninteractive_process;
 mod pane;
 use ghostty_vt::pane_graphics_files;
@@ -518,6 +519,15 @@ fn main() -> io::Result<()> {
             std::process::exit(2);
         }
     };
+    if raw_args.get(1).map(String::as_str) == Some("migration")
+        && !raw_args.iter().any(|arg| arg == "--remote")
+    {
+        return migration::run_command(&raw_args[2..]).map(|code| {
+            if code != 0 {
+                std::process::exit(code);
+            }
+        });
+    }
     #[cfg(windows)]
     if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
         return result;
@@ -808,6 +818,7 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
+    migration::maybe_run_startup()?;
     let loaded_config = config::Config::load();
     exit_if_nested_disabled(&loaded_config.config);
 
