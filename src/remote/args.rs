@@ -105,7 +105,10 @@ pub(crate) fn extract_remote_args(
         .get(1..)
         .is_some_and(|command| parse_remote_server_stop_all(command) == Ok(true));
     let restricted_remote_command = cleaned.get(1).is_some_and(|command| {
-        matches!(command.as_str(), "status" | "ports" | "workgroup") || remote_stop_all
+        matches!(
+            command.as_str(),
+            "status" | "ports" | "workgroup" | "uninstall"
+        ) || remote_stop_all
     });
     if remote_target.is_some() && restricted_remote_command && (live_handoff || keybindings_seen) {
         return Err(format!(
@@ -179,5 +182,26 @@ mod tests {
             parse_remote_server_stop_all(&args(&["stop", "--all"])),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn remote_uninstall_rejects_attach_only_options() {
+        let input = args(&[
+            "herdr",
+            "--remote",
+            "host",
+            "--handoff",
+            "uninstall",
+            "--inspect",
+        ]);
+        assert!(extract_remote_args(&input).is_err());
+        assert!(extract_remote_args(&args(&[
+            "herdr",
+            "--remote",
+            "host",
+            "uninstall",
+            "--inspect",
+        ]))
+        .is_ok());
     }
 }

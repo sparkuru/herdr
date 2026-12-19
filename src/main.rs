@@ -596,6 +596,18 @@ fn main() -> io::Result<()> {
                 }
             }
         }
+        if args.get(1).is_some_and(|arg| arg == "uninstall") {
+            if remote.live_handoff || remote.keybindings != remote::RemoteKeybindings::Local {
+                eprintln!(
+                    "error: remote uninstall does not accept --handoff or --remote-keybindings"
+                );
+                std::process::exit(2);
+            }
+            return finish_cli(
+                remote::run_remote_uninstall(&remote.target, &args[2..])
+                    .map(cli::CommandOutcome::Handled),
+            );
+        }
     }
 
     if remote_launch.is_some()
@@ -608,7 +620,7 @@ fn main() -> io::Result<()> {
         })
     {
         eprintln!(
-            "error: --remote supports only the default launch command, status, ports and workgroup"
+            "error: --remote supports only the default launch command, status, uninstall, ports and workgroup"
         );
         eprintln!("run 'herdr --help' for usage");
         std::process::exit(2);
@@ -671,6 +683,7 @@ fn main() -> io::Result<()> {
         println!("       herdr --machine <label-or-id> <command>");
         println!("       herdr --remote <ssh-target> [--session <name>]");
         println!("       herdr --remote <ssh-target> [--session <name>] status [--json]");
+        println!("       herdr --remote <ssh-target> uninstall [--inspect] [--json]");
         println!("       herdr --remote <ssh-target> ports [LOCAL:REMOTE ...]");
         println!("       herdr --remote <ssh-target> workgroup save <name>");
         println!("       herdr --remote <ssh-target> workgroup restore <name> --new-tab");
@@ -745,6 +758,10 @@ fn main() -> io::Result<()> {
             (
                 "herdr integration <subcommand>",
                 "Manage built-in agent integrations",
+            ),
+            (
+                "herdr uninstall",
+                "Remove the managed local installation after confirmation",
             ),
         ] {
             println!("  {command:<32} {description}");

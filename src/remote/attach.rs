@@ -3738,6 +3738,7 @@ fn sanitize_path_component(input: &str) -> String {
 #[path = "attach/maintenance.rs"]
 mod maintenance;
 pub(crate) use maintenance::run_remote_stop_all;
+pub(crate) use maintenance::run_remote_uninstall;
 
 #[cfg(test)]
 mod tests {

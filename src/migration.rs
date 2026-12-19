@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -21,6 +22,8 @@ pub struct MigrationItem {
     pub source: PathBuf,
     pub target: PathBuf,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -248,6 +251,7 @@ fn collect(
         source: current.to_path_buf(),
         target,
         status: "pending".to_string(),
+        sha256: None,
     });
     Ok(())
 }
@@ -370,7 +374,12 @@ fn decide(decision: &str) -> io::Result<i32> {
                 continue;
             }
             match copy_verified_no_replace(&item.source, &item.target) {
-                Ok(status) => item.status = status,
+                Ok((status, digest)) => {
+                    if status == "copied" && is_plugin_target(&target, &item.target) {
+                        item.sha256 = Some(digest);
+                    }
+                    item.status = status;
+                }
                 Err(error) => {
                     item.status = format!("failed: {error}");
                 }
@@ -445,7 +454,7 @@ fn has_symlink_component(path: &Path) -> bool {
     })
 }
 
-fn copy_verified_no_replace(source: &Path, target: &Path) -> io::Result<String> {
+fn copy_verified_no_replace(source: &Path, target: &Path) -> io::Result<(String, String)> {
     reject_symlink_path(source)?;
     reject_symlink_path(target)?;
     if let Some(parent) = target.parent() {
@@ -456,9 +465,10 @@ fn copy_verified_no_replace(source: &Path, target: &Path) -> io::Result<String> 
         return Err(io::Error::other("migration destination has no parent"));
     }
     let bytes = fs::read(source)?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
     if let Ok(existing) = fs::read(target) {
         return if existing == bytes {
-            Ok("already_present".to_string())
+            Ok(("already_present".to_string(), digest))
         } else {
             Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -489,12 +499,12 @@ fn copy_verified_no_replace(source: &Path, target: &Path) -> io::Result<String> 
         }
         fs::set_permissions(&temporary, source_permissions)?;
         match fs::hard_link(&temporary, target) {
-            Ok(()) => Ok("copied".to_string()),
+            Ok(()) => Ok(("copied".to_string(), digest.clone())),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 reject_symlink_path(target)?;
                 let existing = fs::read(target)?;
                 if existing == bytes {
-                    Ok("already_present".to_string())
+                    Ok(("already_present".to_string(), digest.clone()))
                 } else {
                     Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
@@ -507,6 +517,10 @@ fn copy_verified_no_replace(source: &Path, target: &Path) -> io::Result<String> 
     })();
     let _ = fs::remove_file(&temporary);
     result
+}
+
+fn is_plugin_target(target_root: &Path, target: &Path) -> bool {
+    target.starts_with(target_root.join("config").join("plugins"))
 }
 
 fn unique_suffix() -> u128 {
