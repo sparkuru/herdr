@@ -589,3 +589,32 @@ Stage 03 assembled and verified five synthetic platform packages offline. 36 foc
 ### Status
 
 [OK] **Completed**
+
+
+## Session 20: Herdr installation and SSH lifecycle
+<!-- trellis-session: v=2 fp=f40aa9412a765937 -->
+
+**Date**: 2026-12-19
+**Task**: Herdr installation and SSH lifecycle
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Verified the Linux amd64 lifecycle with disposable SSH guests, separate user decisions, old service reuse, stop, reinstall and purge. See the lifecycle archive for evidence and platform limits.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5af1e7e8` | feat: unify Herdr home and installation ownership |
+| `79bba721` | feat: migrate legacy data by consent |
+| `378c2663` | feat: verify and cache remote packages |
+| `1982404f` | feat: stop all sessions in a Herdr instance |
+| `8086c050` | feat: deploy compatible remote servers by consent |
+| `07a70d8d` | feat: uninstall managed Herdr files |
+| `71fc8bf7` | docs: document and verify the Herdr lifecycle |
+
+### Status
+
+[OK] **Completed**

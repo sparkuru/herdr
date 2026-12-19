@@ -47,6 +47,7 @@
 | 10 | `.trellis/tasks/archive/2026-12/12-15-native-uiux/` | completed | Native controls and SSH transfer UX in d81f48db. Linux checks and desktop follow-up limits recorded in verification.md. |
 | 11 | `.trellis/tasks/archive/2026-12/12-15-remote-minimal-footprint/` | completed | Static SSHX migration and remote installation assessment. Implementation tracked separately. |
 | 12 | `.trellis/tasks/archive/2026-12/12-16-lab-macos-vms/` | completed | ARM64 restore and SSH verified in bf4b26c8. |
+| 13 | `.trellis/tasks/archive/2026-12/12-15-herdr-lifecycle/` | completed | Eight stages. Linux amd64 lifecycle and two SSH users verified. Platform and ownership limits in verification.md. |
 
 ## Evidence and decisions
 

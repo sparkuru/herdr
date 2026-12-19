@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "项目规则入口"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "开发原则"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "验证与环境"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "会话和端点边界"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "分发和远端更新契约"}
+{"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "交互与确认规范"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "提交和归档"}

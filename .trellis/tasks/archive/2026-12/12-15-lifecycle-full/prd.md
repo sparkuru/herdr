@@ -1,6 +1,6 @@
 # 普通版与 Full 全平台资源包
 
-[父任务](../../../12-15-herdr-lifecycle/prd.md) · 阶段 3 · 前置阶段 无
+[父任务](../12-15-herdr-lifecycle/prd.md) · 阶段 3 · 前置阶段 无
 
 ## 交付范围
 
