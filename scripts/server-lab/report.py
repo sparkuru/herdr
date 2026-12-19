@@ -61,6 +61,12 @@ def _read(archive):
     def screen(name, marker):
         check(marker in read(name + ".txt"))
 
+    def transfer_prompt(name, legacy, label):
+        frame = read(name + ".txt")
+        # Older captures used a single heading instead of a labelled path editor.
+        markers = (label, "Local path", name.title() + "  Cancel")
+        check(legacy in frame or all(marker in frame for marker in markers))
+
     def status(name):
         data = json.loads(read(name + ".json"))
         target = data["target"]
@@ -121,15 +127,18 @@ def _read(archive):
     roundtrip = None
     if profile in ("full", "alpine", "arm64", "readonly", "quota"):
         screen("files", "README.md")
-        screen("upload", "Upload to")
+        transfer_prompt("upload", "Upload to", "Destination")
         if profile in ("readonly", "quota"):
-            screen("upload-error", "Permission denied" if profile == "readonly" else "No space left on device")
+            failure = read("upload-error.txt")
+            legacy = "Permission denied" if profile == "readonly" else "No space left on device"
+            reason = "Remote permission denied" if profile == "readonly" else "No space left"
+            check(legacy in failure or all(marker in failure for marker in ("constrained.bin", "Failed", reason)))
             inventory = read("before-upload.txt")
             check(inventory == read("after-upload.txt"))
             check(all(value in inventory for key, value in samples.items() if key.startswith("repo/")))
         else:
             screen("preview", "RemoteDemo edited")
-            screen("download", "Download from")
+            transfer_prompt("download", "Download from", "Source")
             screen("git", "Staged (1)")
             screen("search", "4 lines in 3 files")
             roundtrip = digest(read("roundtrip.sha256"))

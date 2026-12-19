@@ -55,13 +55,14 @@ def probe(folder, device, client):
                     and caps["search"] == (profile != "no-rg"), str(caps))
         return data
 
-    def screen(name, expected):
+    def screen(name, *expected):
         deadline = time.monotonic() + 20
         while True:
             frame = run("tmux", "capture-pane", "-p", "-t", "lab")
-            if expected in frame or time.monotonic() >= deadline:
+            missing = [marker for marker in expected if marker not in frame]
+            if not missing or time.monotonic() >= deadline:
                 (report / (name + ".txt")).write_text(frame + "\n")
-                require(expected in frame, f"Missing {expected} in {name}\n{frame[:900]}")
+                require(not missing, f"Missing {missing} in {name}\n{frame[:900]}")
                 return frame
             time.sleep(.25)
 
@@ -117,11 +118,11 @@ def probe(folder, device, client):
         screen("files", "README.md")
         click(31, 2)
         send("U")
-        screen("upload", "Upload to")
+        screen("upload", "Destination", "Local path", "Upload  Cancel")
         send("/tmp/constrained.bin", "Enter")
-        reason = "Permission denied" if profile == "readonly" else "No space left on device"
+        reason = "Remote permission denied" if profile == "readonly" else "No space left"
         try:
-            screen("upload-error", reason)
+            screen("upload-error", "constrained.bin", "Failed", reason)
         finally:
             require(inventory("after-upload") == before, "Upload left changed or partial files")
     elif profile in ("full", "alpine", "arm64"):
@@ -130,20 +131,21 @@ def probe(folder, device, client):
         click(33, 5)
         screen("preview", "RemoteDemo edited")
         send("d")
-        screen("download", "Download from")
+        screen("download", "Source", "Local path", "Download  Cancel")
         send("/tmp/download.md", "Enter")
         run("timeout", "8", "sh", "-c", "until test -f /tmp/download.md; do sleep .1; done")
         digest = run("sha256sum", "/tmp/download.md").split()[0]
         require(digest == device["samples"]["repo/README.md"], "Download mismatch")
-        click(37, 2)
-        screen("git", "Staged (1)")
+        click(39, 2)
+        screen("git", "Staged (1)", "Changes (2)", "staged.txt", "README.md", "untracked.txt")
         click(3, 24)
+        screen("search-input", "Search...")
         send("RemoteDemo")
         screen("search", "4 lines in 3 files")
         click(3, 12)
         click(31, 2)
         send("U")
-        screen("upload", "Upload to")
+        screen("upload", "Destination", "Local path", "Upload  Cancel")
         send("/tmp/download.md", "Enter")
         uploaded = run("ssh", alias, "timeout 8 sh -c 'until test -f repo/download.md; "
                        "do sleep .1; done' && sha256sum repo/download.md").split()[0]
