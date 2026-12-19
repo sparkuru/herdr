@@ -688,3 +688,26 @@ PNG/JPEG 预览支持彩色终端缩略图，保留 Kitty 图形显示。人工�
 ### Status
 
 [OK] **Completed**
+
+
+## Session 24: Workspace downloads and SSH image previews
+<!-- trellis-session: v=2 fp=045f847875858971 -->
+
+**Date**: 2026-12-20
+**Task**: Workspace downloads and SSH image previews
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Unified upload and download review in Transfers, added drag-and-drop batch downloads and enabled SSH image previews up to 10 MiB. Linux amd64 lint, tests and SSH transfer probe passed.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `85f57765` | feat: support drag-and-drop workspace transfers and larger ssh image previews |
+
+### Status
+
+[OK] **Completed**

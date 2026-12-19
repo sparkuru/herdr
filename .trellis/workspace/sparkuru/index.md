@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 23
-- **Last Active**: 2026-12-19
+- **Total Sessions**: 24
+- **Last Active**: 2026-12-20
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~690 | Active |
+| `journal-1.md` | ~713 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 24 | 2026-12-20 | Workspace downloads and SSH image previews | `85f57765` | `master` |
 | 23 | 2026-12-19 | Workspace 本地与 SSH 图片预览 | `4c8399f2` | `master` |
 | 22 | 2026-12-19 | Workspace 代码高亮、实时 Git 差异和终端文件链接预览 | `aeea12c7` | `master` |
 | 21 | 2026-12-19 | Cross-platform acceptance and migration recovery | `2e37b1ab`, `cd154d99` | `master` |
