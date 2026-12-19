@@ -32,6 +32,15 @@ pub(super) fn run_server_command(args: &[String]) -> std::io::Result<Option<i32>
 }
 
 fn server_stop(args: &[String]) -> std::io::Result<i32> {
+    if args == ["--all"] {
+        if super::target::is_remote() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "remote server stop --all must be dispatched through SSH",
+            ));
+        }
+        return super::stop_all::run(args);
+    }
     if !args.is_empty() {
         eprintln!("usage: herdr server stop");
         return Ok(2);
@@ -260,6 +269,7 @@ fn print_server_help() {
     #[cfg(windows)]
     eprintln!("  herdr server --allow-unelevated-clients  allow ordinary same-account clients to control an elevated server");
     eprintln!("  herdr server stop           stop the running server via the API socket");
+    eprintln!("  herdr server stop --all     stop all sessions in the current Herdr home");
     eprintln!("  herdr server live-handoff   hand off live panes to a new local server");
     eprintln!("  herdr server reload-config  reload config.toml in the running server");
     eprintln!("  herdr server agent-manifests [--json]  show agent detection manifest status");

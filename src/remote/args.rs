@@ -101,12 +101,13 @@ pub(crate) fn extract_remote_args(
         index += 1;
     }
 
-    if remote_target.is_some()
-        && cleaned
-            .get(1)
-            .is_some_and(|command| matches!(command.as_str(), "status" | "ports" | "workgroup"))
-        && (live_handoff || keybindings_seen)
-    {
+    let remote_stop_all = cleaned
+        .get(1..)
+        .is_some_and(|command| parse_remote_server_stop_all(command) == Ok(true));
+    let restricted_remote_command = cleaned.get(1).is_some_and(|command| {
+        matches!(command.as_str(), "status" | "ports" | "workgroup") || remote_stop_all
+    });
+    if remote_target.is_some() && restricted_remote_command && (live_handoff || keybindings_seen) {
         return Err(format!(
             "remote {} does not accept --handoff or --remote-keybindings",
             cleaned[1]
@@ -135,4 +136,48 @@ pub(crate) fn validate_remote_target(target: &str) -> Result<&str, String> {
         return Err("--remote target must not start with '-'".to_string());
     }
     Ok(target)
+}
+
+/// Recognize the only remote all-session stop syntax without executing it.
+pub(crate) fn parse_remote_server_stop_all(args: &[String]) -> Result<bool, String> {
+    match args {
+        [command, subcommand, flag]
+            if command == "server" && subcommand == "stop" && flag == "--all" =>
+        {
+            Ok(true)
+        }
+        [command, subcommand] if command == "server" && subcommand == "stop" => Ok(false),
+        [command, subcommand, ..] if command == "server" && subcommand == "stop" => {
+            Err("remote server stop accepts only --all".to_string())
+        }
+        _ => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn remote_all_stop_requires_exact_server_syntax() {
+        assert_eq!(
+            parse_remote_server_stop_all(&args(&["server", "stop", "--all"])),
+            Ok(true)
+        );
+        assert_eq!(
+            parse_remote_server_stop_all(&args(&["server", "stop"])),
+            Ok(false)
+        );
+        assert!(
+            parse_remote_server_stop_all(&args(&["server", "stop", "--all", "extra"])).is_err()
+        );
+        assert_eq!(
+            parse_remote_server_stop_all(&args(&["stop", "--all"])),
+            Ok(false)
+        );
+    }
 }

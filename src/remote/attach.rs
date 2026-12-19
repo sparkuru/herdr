@@ -3686,6 +3686,10 @@ fn sanitize_path_component(input: &str) -> String {
     sanitized.trim_matches('-').chars().take(32).collect()
 }
 
+#[path = "attach/maintenance.rs"]
+mod maintenance;
+pub(crate) use maintenance::run_remote_stop_all;
+
 #[cfg(test)]
 mod tests {
     use super::*;

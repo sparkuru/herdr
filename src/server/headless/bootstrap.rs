@@ -230,7 +230,7 @@ fn print_ready_message(api_socket: &Path, client_socket: &Path) {
          did you mean to open the Herdr TUI? run `herdr`; you do not need `herdr server`.\n",
         api_socket.display(),
         client_socket.display(),
-        crate::session::data_dir()
+        crate::session::active_logs_dir()
             .join("herdr-server.log")
             .display()
     );

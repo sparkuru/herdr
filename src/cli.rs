@@ -33,6 +33,7 @@ mod server;
 mod server_not_running;
 mod spec;
 mod status;
+pub(crate) mod stop_all;
 pub(crate) use status::run_remote_status;
 pub(crate) mod tab;
 mod target;

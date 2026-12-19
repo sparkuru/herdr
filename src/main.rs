@@ -568,6 +568,29 @@ fn main() -> io::Result<()> {
         if args.get(1).is_some_and(|arg| arg == "status") {
             return finish_cli(cli::run_remote_status(&remote.target, &args[2..]));
         }
+        if args.get(1).is_some_and(|arg| arg == "server")
+            && args.get(2).is_some_and(|arg| arg == "stop")
+        {
+            if remote.live_handoff || remote.keybindings != remote::RemoteKeybindings::Local {
+                eprintln!(
+                    "error: remote server stop --all does not accept --handoff or --remote-keybindings"
+                );
+                std::process::exit(2);
+            }
+            match remote::parse_remote_server_stop_all(&args[1..]) {
+                Ok(true) => {
+                    return finish_cli(
+                        remote::run_remote_stop_all(&remote.target)
+                            .map(cli::CommandOutcome::Handled),
+                    )
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    std::process::exit(2);
+                }
+            }
+        }
     }
 
     if remote_launch.is_some()
