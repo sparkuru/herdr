@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "跨平台验收适用规范 index"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "跨平台验收适用规范 development-principles"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "跨平台验收适用规范 development"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "跨平台验收适用规范 architecture"}
+{"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "跨平台验收适用规范 native-uiux"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "跨平台验收适用规范 fork-release"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "提交标题、归档和日志检查"}

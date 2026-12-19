@@ -48,6 +48,7 @@
 | 11 | `.trellis/tasks/archive/2026-12/12-15-remote-minimal-footprint/` | completed | Static SSHX migration and remote installation assessment. Implementation tracked separately. |
 | 12 | `.trellis/tasks/archive/2026-12/12-16-lab-macos-vms/` | completed | ARM64 restore and SSH verified in bf4b26c8. |
 | 13 | `.trellis/tasks/archive/2026-12/12-15-herdr-lifecycle/` | completed | Eight stages. Linux amd64 lifecycle and two SSH users verified. Platform and ownership limits in verification.md. |
+| 14 | `.trellis/tasks/archive/2026-12/12-19-cross-platform-acceptance/` | completed | Five-platform 0043 bundle, migration recovery in 2e37b1ab, lab checks in cd154d99 and 0044 device updates. See verification.md for runtime and test limits. |
 
 ## Evidence and decisions
 

@@ -618,3 +618,27 @@ Verified the Linux amd64 lifecycle with disposable SSH guests, separate user dec
 ### Status
 
 [OK] **Completed**
+
+
+## Session 21: Cross-platform acceptance and migration recovery
+<!-- trellis-session: v=2 fp=0e32baff4378dd29 -->
+
+**Date**: 2026-12-19
+**Task**: Cross-platform acceptance and migration recovery
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Verified the five-target 0043 bundle, recovered the local workspace layout, and deployed 0044 with migration conflict handling. The remote reconnect test passed separately after a parallel timeout. Windows startup was left to the owner.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2e37b1ab` | fix: allow migration retries and keep startup usable on file conflicts |
+| `cd154d99` | test: update server lab checks for the current transfer prompts |
+
+### Status
+
+[OK] **Completed**

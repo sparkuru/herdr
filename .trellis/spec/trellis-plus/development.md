@@ -24,6 +24,16 @@ The full Unix `just check` additionally requires the Windows MSVC cross-toolchai
 
 Before commit, completion or archive, compare the actual diff, task acceptance and check results. Classify human review as required when a material check cannot run, a genuine subjective UI or product decision remains, or the affected path needs unavailable hardware, private services or other human-only evidence. Ask for the specific scenario and expected feedback, including checks already run and their results. When residual risk is low, human review may be optional; when a mechanical or documentation change is adequately checked, state why it is not needed. Reuse existing authorization and do not replace automatable validation with a generic smoke-test request.
 
+## Installed machines and personal PC
+
+1. Scope. When the user asks to update Herdr across machines, include the local workstation, `lab-aio`, `pve-iidaro`, `mba` and, when available, `windows-iidaro`. Respect narrower requests. An all-machine update includes Windows x86_64 and macOS ARM64 delivery builds. Ordinary development stays Linux amd64.
+2. Identity. Use `ssh -o BatchMode=yes -o ConnectTimeout=6 windows-iidaro "hostname && whoami"`. Expect `vxworks-dev` and `vxworks-dev\wkyuu` case-insensitively. The personal PC's install root is `D:\bin\herdr`. Since the 0044 migration, the user PATH points to `D:\bin\herdr\bin`, the executable is `D:\bin\herdr\bin\herdr.exe` and data lives under `%USERPROFILE%\.herdr`. Confirm with `Get-Command herdr` and `herdr migration inspect`. Keep the stable bin path and avoid reintroducing the obsolete standalone release paths.
+3. Boundaries. The personal PC is for the user's installed program and data only. Never use it for development, compilation, test runs or disposable fixtures. Build elsewhere. Deliver the verified Windows package including ConPTY. Back up before replacement and respect the user's instructions for interruption, migration and cleanup.
+4. Errors. If unreachable, report the skipped PC and continue with independent devices. Stop on an identity mismatch. Preserve originals on migration or verification failure. Never substitute the Windows lab guest for this PC.
+5. Examples. A request to update all personal installations includes the reachable PC. An ordinary Windows test uses the separate lab account through the jump host.
+6. Deployment checks. Compare the installed version and digest with the candidate. Verify the effective data root, migration status and saved workspaces before deleting authorized backups. Distinguish the running service from the on-disk executable. A directory name alone does not identify the version.
+7. SSH distinction. Direct `ssh windows-iidaro` reaches the personal PC. Only the separate `ssh -J windows-iidaro dev@192.168.9.24` destination is the Windows test machine. Permissions on that destination do not apply to the personal PC.
+
 ## Isolated Server lab
 
 ### 1. Scope and trigger
