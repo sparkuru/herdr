@@ -88,14 +88,12 @@ fn inspect_is_read_only_and_maps_config_data_and_state() {
     let value = json(output);
     assert!(value["pending"].as_bool().unwrap());
     assert_eq!(value["items"].as_array().unwrap().len(), 5);
-    assert!(value["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|item| item["target"]
+    assert!(value["items"].as_array().unwrap().iter().any(|item| {
+        item["target"]
             .as_str()
             .unwrap()
-            .contains("data/sessions/named")));
+            .contains("data/sessions/named")
+    }));
     assert!(!fixture.target.exists());
     assert!(!fixture.target.join("state/migration-check.json").exists());
 }
@@ -153,6 +151,26 @@ fn decline_records_a_stable_decision_and_never_copies() {
         .output()
         .unwrap();
     assert!(second.status.success());
+}
+
+#[test]
+fn explicit_accept_reopens_a_completed_decline() {
+    let fixture = Fixture::new();
+    let config = legacy(&fixture);
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("session.json"), b"legacy").unwrap();
+    for decision in ["decline", "accept"] {
+        let result = fixture
+            .command()
+            .args(["migration", decision])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+    }
+    assert_eq!(
+        fs::read(fixture.target.join("data/session.json")).unwrap(),
+        b"legacy"
+    );
 }
 
 #[test]
@@ -228,12 +246,34 @@ fn partial_conflict_can_be_fixed_and_retried_without_overwrite() {
     )
     .unwrap();
 
+    fs::create_dir_all(config.join("plugins")).unwrap();
+    fs::write(config.join("plugins/example.env"), b"plugin").unwrap();
     let first = fixture
         .command()
         .args(["migration", "accept"])
         .output()
         .unwrap();
     assert!(!first.status.success());
+    assert!(String::from_utf8_lossy(&first.stderr).contains("conflict:"));
+    let plugin_record = || {
+        let data = json(
+            fixture
+                .command()
+                .args(["migration", "inspect"])
+                .output()
+                .unwrap(),
+        );
+        data["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["target"].as_str().unwrap().ends_with("example.env"))
+            .unwrap()
+            .clone()
+    };
+    let before = plugin_record();
+    assert_eq!(before["status"], "copied");
+    assert!(before["sha256"].is_string());
     assert_eq!(
         fs::read(fixture.target.join("data/sessions/named/session.json")).unwrap(),
         b"conflict"
@@ -245,6 +285,7 @@ fn partial_conflict_can_be_fixed_and_retried_without_overwrite() {
         .output()
         .unwrap();
     assert!(second.status.success());
+    assert_eq!(plugin_record(), before);
     assert_eq!(
         fs::read(fixture.target.join("data/sessions/named/session.json")).unwrap(),
         b"source"
@@ -270,5 +311,6 @@ fn symlink_destination_is_rejected_without_writing_through_it() {
         .output()
         .unwrap();
     assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("failed:"));
     assert!(!fixture.root.join("outside/config.toml").exists());
 }

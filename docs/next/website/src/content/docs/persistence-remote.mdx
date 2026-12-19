@@ -185,10 +185,15 @@ There are separate decisions:
    copying a compatible fork executable. Missing targets fail in scripts and
    non-interactive use; they do not silently download an upstream build.
 2. **Migration.** Use `herdr migration inspect` before deciding. `accept` copies
-   eligible files with verification and no-replace behavior; `decline` records
-   the decision without copying. A completed decision is not asked again for
-   the same source. If inspection or copying fails, the source remains and the
-   incomplete operation can be retried; failure is not treated as consent.
+   eligible files without overwriting existing files. `decline` skips the copy
+   and suppresses the prompt for that source and destination. To change your
+   mind, run `herdr migration accept` explicitly.
+   If only conflicts remain, interactive startup continues with the existing
+   destination files. Migration stays pending and you may be asked again.
+   Use `herdr migration inspect` to review conflicts. Back up both versions
+   before resolving them. Avoid replacing a running server's session file.
+   Retry with `herdr migration accept` after resolving conflicts. This command
+   returns a nonzero exit status while the copy is incomplete.
 3. **Uninstall.** Program files and user data are separate choices. Inspect the
    exact plan, then confirm its digest. Data removal requires a second plan and
    digest.

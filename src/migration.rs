@@ -310,7 +310,10 @@ fn inspection() -> io::Result<MigrationInspection> {
             pending: false,
         });
     };
-    if let Some(record) = records.iter().find(|record| record.source == source.id) {
+    if let Some(record) = records
+        .iter()
+        .find(|record| record.source == source.id && record.target == target)
+    {
         return Ok(MigrationInspection {
             source: Some(record.source.clone()),
             target,
@@ -336,7 +339,7 @@ pub fn run_command(args: &[String]) -> io::Result<i32> {
             );
             Ok(0)
         }
-        [command] if command == "accept" || command == "decline" => decide(command),
+        [command] if command == "accept" || command == "decline" => decide(command, true),
         [command] if matches!(command.as_str(), "help" | "--help" | "-h") => {
             eprintln!("usage: herdr migration inspect|accept|decline");
             Ok(0)
@@ -348,7 +351,7 @@ pub fn run_command(args: &[String]) -> io::Result<i32> {
     }
 }
 
-fn decide(decision: &str) -> io::Result<i32> {
+fn decide(decision: &str, explicit: bool) -> io::Result<i32> {
     let target = target_root();
     if source_candidates().is_empty() {
         eprintln!("no eligible migration source");
@@ -361,24 +364,41 @@ fn decide(decision: &str) -> io::Result<i32> {
         return Ok(1);
     };
     let mut records = read_records()?;
-    if let Some(record) = records.iter().find(|record| record.source == source.id) {
-        if record.completed {
-            return Ok(0);
-        }
+    let previous = records
+        .iter()
+        .find(|record| record.source == source.id && record.target == target);
+    // An explicit retry can reverse a refusal. A stale startup prompt must
+    // respect a decision made by another process while waiting for input.
+    if previous.is_some_and(|record| {
+        record.completed && !(explicit && decision == "accept" && record.decision == "decline")
+    }) {
+        return Ok(0);
     }
+    let owned_plugins: std::collections::HashMap<_, _> = previous
+        .into_iter()
+        .flat_map(|record| &record.items)
+        .filter(|item| item.status == "copied" && is_plugin_target(&target, &item.target))
+        .filter_map(|item| Some((&item.target, item.sha256.as_ref()?)))
+        .collect();
     let mut items = relative_items(&source, &target)?;
     if decision == "accept" {
         for item in &mut items {
             if has_symlink_ancestor(&target, &item.target) {
-                item.status = "conflict".to_string();
+                item.status = "failed: unsafe migration destination".to_string();
                 continue;
             }
             match copy_verified_no_replace(&item.source, &item.target) {
                 Ok((status, digest)) => {
-                    if status == "copied" && is_plugin_target(&target, &item.target) {
+                    if status != "conflict"
+                        && is_plugin_target(&target, &item.target)
+                        && (status == "copied"
+                            || owned_plugins.get(&item.target).copied() == Some(&digest))
+                    {
                         item.sha256 = Some(digest);
+                        item.status = "copied".to_string();
+                    } else {
+                        item.status = status;
                     }
-                    item.status = status;
                 }
                 Err(error) => {
                     item.status = format!("failed: {error}");
@@ -387,13 +407,31 @@ fn decide(decision: &str) -> io::Result<i32> {
         }
     } else {
         for item in &mut items {
-            item.status = "declined".to_string();
+            if let Some(digest) = owned_plugins.get(&item.target) {
+                item.sha256 = Some((*digest).clone());
+                item.status = "copied".to_string();
+            } else {
+                item.status = "declined".to_string();
+            }
         }
     }
     let completed = decision == "decline"
         || items
             .iter()
             .all(|item| matches!(item.status.as_str(), "copied" | "already_present"));
+    let mut failed = false;
+    if !completed {
+        for item in &items {
+            if !matches!(item.status.as_str(), "copied" | "already_present") {
+                failed |= item.status != "conflict";
+                eprintln!("{}: {}", item.status, item.target.display());
+            }
+        }
+        eprintln!(
+            "Migration incomplete. Existing files were kept. Review `herdr migration inspect`, resolve conflicts and retry with `herdr migration accept`."
+        );
+    }
+    records.retain(|old| old.source != source.id || old.target != target);
     let record = MigrationRecord {
         source: source.id,
         target,
@@ -406,10 +444,9 @@ fn decide(decision: &str) -> io::Result<i32> {
         version: crate::build_info::version().to_string(),
         items,
     };
-    records.retain(|old| old.source != record.source);
     records.push(record);
     write_records(&records)?;
-    Ok(i32::from(!completed))
+    Ok(i32::from(!completed && (explicit || failed)))
 }
 
 fn has_symlink_ancestor(root: &Path, path: &Path) -> bool {
@@ -470,10 +507,7 @@ fn copy_verified_no_replace(source: &Path, target: &Path) -> io::Result<(String,
         return if existing == bytes {
             Ok(("already_present".to_string(), digest))
         } else {
-            Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "destination differs",
-            ))
+            Ok(("conflict".to_string(), digest))
         };
     }
     let parent = target
@@ -506,10 +540,7 @@ fn copy_verified_no_replace(source: &Path, target: &Path) -> io::Result<(String,
                 if existing == bytes {
                     Ok(("already_present".to_string(), digest.clone()))
                 } else {
-                    Err(io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        "destination differs",
-                    ))
+                    Ok(("conflict".to_string(), digest))
                 }
             }
             Err(error) => Err(error),
@@ -556,7 +587,7 @@ pub fn maybe_run_startup() -> io::Result<()> {
         "n" | "no" => "decline",
         _ => return Ok(()),
     };
-    let code = decide(decision)?;
+    let code = decide(decision, false)?;
     if code != 0 {
         return Err(io::Error::other(
             "migration did not complete; retry with `herdr migration accept`",
