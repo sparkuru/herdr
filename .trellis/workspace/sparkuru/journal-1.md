@@ -665,3 +665,26 @@ Verified the five-target 0043 bundle, recovered the local workspace layout, and 
 ### Status
 
 [OK] **Completed**
+
+
+## Session 23: Workspace 本地与 SSH 图片预览
+<!-- trellis-session: v=2 fp=53d9d19baaa97c44 -->
+
+**Date**: 2026-12-19
+**Task**: Workspace 本地与 SSH 图片预览
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+PNG/JPEG 预览支持彩色终端缩略图，保留 Kitty 图形显示。人工验收通过，lab-aio 上 just check 通过，4435 项测试通过，18 项跳过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `4c8399f2` | feat: preview workspace images locally and over ssh with terminal thumbnails |
+
+### Status
+
+[OK] **Completed**
