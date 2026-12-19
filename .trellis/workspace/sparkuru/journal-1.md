@@ -566,3 +566,26 @@ Updated 0042 in place and verified four backed-up installations. The native CoW 
 ### Status
 
 [OK] **Completed**
+
+
+## Session 19: Offline Full bundle verification
+<!-- trellis-session: v=2 fp=35cac79eec4c701d -->
+
+**Date**: 2026-12-19
+**Task**: Offline Full bundle verification
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Stage 03 assembled and verified five synthetic platform packages offline. 36 focused checks passed on lab-aio. Native target execution remains unverified.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `bf48dee6` | feat: assemble and verify full Herdr bundles |
+
+### Status
+
+[OK] **Completed**
