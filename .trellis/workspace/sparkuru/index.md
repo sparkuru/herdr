@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 21
+- **Total Sessions**: 22
 - **Last Active**: 2026-12-19
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~644 | Active |
+| `journal-1.md` | ~667 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 22 | 2026-12-19 | Workspace 代码高亮、实时 Git 差异和终端文件链接预览 | `aeea12c7` | `master` |
 | 21 | 2026-12-19 | Cross-platform acceptance and migration recovery | `2e37b1ab`, `cd154d99` | `master` |
 | 20 | 2026-12-19 | Herdr installation and SSH lifecycle | `5af1e7e8`, `79bba721`, `378c2663`, `1982404f`, `8086c050`, `07a70d8d`, `71fc8bf7` | `master` |
 | 19 | 2026-12-19 | Offline Full bundle verification | `bf48dee6` | `master` |

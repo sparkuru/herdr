@@ -642,3 +642,26 @@ Verified the five-target 0043 bundle, recovered the local workspace layout, and 
 ### Status
 
 [OK] **Completed**
+
+
+## Session 22: Workspace 代码高亮、实时 Git 差异和终端文件链接预览
+<!-- trellis-session: v=2 fp=ca741f9005924152 -->
+
+**Date**: 2026-12-19
+**Task**: Workspace 代码高亮、实时 Git 差异和终端文件链接预览
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+三项通过用户验收。lab-aio 上 just check 复跑通过，4433 项 Rust 测试通过，18 项跳过。图片扩展单独规划。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `aeea12c7` | feat: highlight workspace code, track git diffs and preview terminal file links |
+
+### Status
+
+[OK] **Completed**
