@@ -3745,7 +3745,9 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Output};
+    use std::process::Command;
+    #[cfg(unix)]
+    use std::process::Output;
 
     #[cfg(unix)]
     #[test]
