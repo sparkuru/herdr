@@ -62,7 +62,7 @@ pub(crate) struct ReceivedHandoff {
 
 #[cfg(unix)]
 pub(crate) fn handoff_socket_path() -> PathBuf {
-    crate::session::data_dir().join(format!("herdr-handoff-{}.sock", std::process::id()))
+    crate::config::run_dir().join(format!("herdr-handoff-{}.sock", std::process::id()))
 }
 
 #[cfg(unix)]
@@ -140,8 +140,11 @@ pub(crate) fn cleanup_failed_import_child(child: &mut Child) {
 
 #[cfg(unix)]
 pub(crate) fn bind_listener(socket_path: &Path) -> io::Result<UnixListener> {
+    if let Some(parent) = socket_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let _ = std::fs::remove_file(socket_path);
-    let listener = UnixListener::bind(socket_path)?;
+    let listener = crate::ipc::bind_unix_listener(socket_path)?;
     listener.set_nonblocking(true)?;
     restrict_socket_permissions(socket_path)?;
     Ok(listener)
@@ -231,7 +234,7 @@ pub(crate) fn wait_owned_ack(stream: &mut UnixStream) {
 
 #[cfg(unix)]
 pub(crate) fn receive(socket_path: &Path, token: &str) -> io::Result<ReceivedHandoff> {
-    let mut stream = UnixStream::connect(socket_path)?;
+    let mut stream = crate::ipc::connect_unix_stream(socket_path)?;
     stream.write_all(token.as_bytes())?;
     stream.write_all(b"\n")?;
     stream.flush()?;

@@ -1,11 +1,35 @@
 use std::{
     collections::{HashSet, VecDeque},
     io::{Read, Write},
-    os::fd::RawFd,
-    path::PathBuf,
+    os::fd::{AsRawFd, RawFd},
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::OnceLock,
 };
+
+pub(crate) fn with_short_unix_socket_path<T>(
+    path: &Path,
+    operation: impl FnOnce(&Path) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    if path.as_os_str().as_bytes().len() >= 100 {
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let name = path
+            .file_name()
+            .ok_or_else(|| std::io::Error::other("socket path has no file name"))?;
+        let directory = std::fs::File::open(parent)?;
+        let short = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join(name);
+        if short.as_os_str().as_bytes().len() >= 100 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Unix socket file name is too long even through a directory fd",
+            ));
+        }
+        return operation(&short);
+    }
+
+    operation(path)
+}
 
 pub(super) const REMOTE_BRIDGE_CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
 

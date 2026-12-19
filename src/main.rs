@@ -26,6 +26,7 @@ mod events;
 mod extension_capabilities;
 use ghostty_vt as ghostty;
 mod handoff_runtime;
+mod home;
 mod input;
 mod integration;
 mod ipc;

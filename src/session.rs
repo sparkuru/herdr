@@ -161,34 +161,84 @@ pub fn data_dir() -> PathBuf {
 }
 
 pub fn data_dir_for(name: Option<&str>) -> PathBuf {
-    let config_dir = crate::config::config_dir();
+    let data_dir = crate::config::data_dir();
     match name {
-        Some(name) => config_dir.join("sessions").join(name),
-        None => config_dir,
+        Some(name) => data_dir.join("sessions").join(name),
+        None => data_dir,
     }
 }
 
+pub fn logs_dir_for(name: Option<&str>) -> PathBuf {
+    match name {
+        Some(name) => crate::config::logs_dir().join("sessions").join(name),
+        None => crate::config::logs_dir(),
+    }
+}
+
+pub fn active_logs_dir() -> PathBuf {
+    logs_dir_for(active_name().as_deref())
+}
+
 pub fn api_socket_path_for(name: Option<&str>) -> PathBuf {
-    data_dir_for(name).join("herdr.sock")
+    match name {
+        Some(name) => crate::config::run_dir()
+            .join("sessions")
+            .join(name)
+            .join("herdr.sock"),
+        None => crate::config::run_dir().join("herdr.sock"),
+    }
 }
 
 pub fn active_api_socket_path() -> PathBuf {
     if explicit_session_requested() {
-        return api_socket_path_for(active_name().as_deref());
+        let name = active_name();
+        let current = api_socket_path_for(name.as_deref());
+        if let Some(legacy) = live_legacy_socket(name.as_deref(), false, &current) {
+            return legacy;
+        }
+        return current;
     }
     if let Ok(path) = std::env::var(crate::api::SOCKET_PATH_ENV_VAR) {
         return PathBuf::from(path);
     }
-    api_socket_path_for(active_name().as_deref())
+    let name = active_name();
+    let current = api_socket_path_for(name.as_deref());
+    live_legacy_socket(name.as_deref(), false, &current).unwrap_or(current)
 }
 
 pub fn client_socket_path_for(name: Option<&str>) -> PathBuf {
-    data_dir_for(name).join("herdr-client.sock")
+    match name {
+        Some(name) => crate::config::run_dir()
+            .join("sessions")
+            .join(name)
+            .join("herdr-client.sock"),
+        None => crate::config::run_dir().join("herdr-client.sock"),
+    }
+}
+
+pub fn active_client_socket_path() -> PathBuf {
+    let name = active_name();
+    let current = client_socket_path_for(name.as_deref());
+    if explicit_session_requested() || std::env::var_os(crate::api::SOCKET_PATH_ENV_VAR).is_none() {
+        return live_legacy_socket(name.as_deref(), true, &current).unwrap_or(current);
+    }
+    current
+}
+
+fn live_legacy_socket(name: Option<&str>, client: bool, current: &Path) -> Option<PathBuf> {
+    if current.exists() {
+        return None;
+    }
+    let legacy = crate::home::legacy_session_socket_path(name, client)?;
+    if legacy == current || !legacy.exists() {
+        return None;
+    }
+    is_running_at(&legacy).then_some(legacy)
 }
 
 pub fn list_sessions() -> std::io::Result<Vec<SessionInfo>> {
     let mut sessions = vec![session_info(None)];
-    let sessions_dir = crate::config::config_dir().join("sessions");
+    let sessions_dir = crate::config::data_dir().join("sessions");
     let entries = match std::fs::read_dir(&sessions_dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(sessions),
@@ -313,7 +363,7 @@ pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
     let Some(dir) = exact_session_dir_for_delete(name)? else {
         return Ok(session_info(Some(name)));
     };
-    let socket_path = dir.join("herdr.sock");
+    let socket_path = api_socket_path_for(Some(name));
     if is_running_at(&socket_path) {
         return Err(format!(
             "session {name} is running; stop it before deleting"
@@ -328,7 +378,7 @@ pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
 }
 
 fn exact_session_dir_for_delete(name: &str) -> Result<Option<PathBuf>, String> {
-    let sessions_dir = crate::config::config_dir().join("sessions");
+    let sessions_dir = crate::config::data_dir().join("sessions");
     let entries = match std::fs::read_dir(&sessions_dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -422,7 +472,16 @@ fn stop_request_error_allows_wait(err: &std::io::Error) -> bool {
 }
 
 fn is_running_at(socket_path: &Path) -> bool {
-    socket_path.exists() && crate::ipc::connect_local_stream(socket_path).is_ok()
+    if !socket_path.exists() {
+        return false;
+    }
+    let stopped = AtomicBool::new(false);
+    crate::ipc::connect_local_stream_cancellable(
+        socket_path,
+        &stopped,
+        Instant::now() + Duration::from_millis(250),
+    )
+    .is_ok()
 }
 
 fn wait_until_stopped_until(socket_paths: &[PathBuf], deadline: Instant) -> bool {
@@ -1158,5 +1217,51 @@ mod tests {
         assert_eq!(names, vec![DEFAULT_SESSION_NAME, "work"]);
         std::fs::remove_dir_all(&config_home).unwrap();
         std::env::remove_var("XDG_CONFIG_HOME");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_session_checks_the_runtime_socket_and_preserves_running_data() {
+        let _guard = env_lock().lock().unwrap();
+        let root =
+            std::env::temp_dir().join(format!("herdr-delete-running-{}", std::process::id()));
+        let previous_home = std::env::var_os(crate::home::HERDR_HOME_ENV_VAR);
+        let previous_xdg_config = std::env::var_os("XDG_CONFIG_HOME");
+        let previous_xdg_state = std::env::var_os("XDG_STATE_HOME");
+        let previous_session = std::env::var_os(SESSION_ENV_VAR);
+        std::env::set_var(crate::home::HERDR_HOME_ENV_VAR, &root);
+        std::env::remove_var("XDG_CONFIG_HOME");
+        std::env::remove_var(SESSION_ENV_VAR);
+        clear_explicit_session_for_test();
+
+        let data = data_dir_for(Some("work"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("session.json"), b"keep").unwrap();
+        let socket = api_socket_path_for(Some("work"));
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+
+        let error = delete_session("work").unwrap_err();
+        assert!(error.contains("running"));
+        assert_eq!(std::fs::read(data.join("session.json")).unwrap(), b"keep");
+
+        drop(_listener);
+        let _ = std::fs::remove_dir_all(root);
+        match previous_home {
+            Some(value) => std::env::set_var(crate::home::HERDR_HOME_ENV_VAR, value),
+            None => std::env::remove_var(crate::home::HERDR_HOME_ENV_VAR),
+        }
+        match previous_xdg_config {
+            Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        match previous_xdg_state {
+            Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+            None => std::env::remove_var("XDG_STATE_HOME"),
+        }
+        match previous_session {
+            Some(value) => std::env::set_var(SESSION_ENV_VAR, value),
+            None => std::env::remove_var(SESSION_ENV_VAR),
+        }
     }
 }

@@ -22,7 +22,7 @@ const SOCKET_PERMISSION_MODE: u32 = 0o600;
 /// 4. Otherwise, use the active session data directory.
 pub fn client_socket_path() -> PathBuf {
     if crate::session::explicit_session_requested() {
-        return crate::session::client_socket_path_for(crate::session::active_name().as_deref());
+        return crate::session::active_client_socket_path();
     }
     client_socket_path_from_overrides(
         std::env::var(crate::api::SOCKET_PATH_ENV_VAR)
@@ -44,7 +44,7 @@ pub(crate) fn client_socket_path_from_overrides(
         return PathBuf::from(client_socket_override);
     }
 
-    crate::session::client_socket_path_for(crate::session::active_name().as_deref())
+    crate::session::active_client_socket_path()
 }
 
 pub(crate) fn derive_client_socket_from_api_socket(api_socket_path: &Path) -> PathBuf {
@@ -107,7 +107,7 @@ mod tests {
         std::env::remove_var(crate::session::SESSION_ENV_VAR);
         crate::session::clear_explicit_session_for_test();
         let path = client_socket_path_from_overrides(None, None);
-        assert_eq!(path, crate::config::config_dir().join("herdr-client.sock"));
+        assert_eq!(path, crate::config::run_dir().join("herdr-client.sock"));
     }
 
     #[test]

@@ -559,6 +559,21 @@ impl PtyInputGuard {
 }
 #[cfg(unix)]
 pub(crate) mod unix_image_files;
+
+#[cfg(unix)]
+pub(crate) fn with_short_unix_socket_path<T>(
+    path: &std::path::Path,
+    operation: impl FnOnce(&std::path::Path) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::with_short_unix_socket_path(path, operation)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    operation(path)
+}
+
 #[cfg(unix)]
 pub(crate) use unix_common::{
     begin_cli_output, end_cli_output, forward_remote_bridge_stdio, ignore_server_hangup,

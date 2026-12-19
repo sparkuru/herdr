@@ -41,8 +41,10 @@ pub(crate) fn connect_local_stream(path: &Path) -> io::Result<LocalStream> {
     {
         use interprocess::local_socket::{prelude::*, GenericFilePath};
 
-        let name = path.to_fs_name::<GenericFilePath>()?;
-        LocalStream::connect(name)
+        crate::platform::with_short_unix_socket_path(path, |path| {
+            let name = path.to_fs_name::<GenericFilePath>()?;
+            LocalStream::connect(name)
+        })
     }
 
     #[cfg(windows)]
@@ -76,13 +78,7 @@ pub(crate) fn connect_local_stream_cancellable(
             })?;
         let timeout = remaining.min(Duration::from_millis(100));
         #[cfg(unix)]
-        let result = {
-            use interprocess::local_socket::{ConnectOptions, GenericFilePath, ToFsName as _};
-            ConnectOptions::new()
-                .name(path.to_fs_name::<GenericFilePath>()?)
-                .wait_mode(interprocess::ConnectWaitMode::Timeout(timeout))
-                .connect_sync()
-        };
+        let result = { connect_local_stream_with_timeout(path, timeout) };
         #[cfg(windows)]
         let result = crate::platform::connect_local_stream_with_timeout(path, timeout);
         match result {
@@ -101,11 +97,13 @@ pub(crate) fn bind_local_listener(path: &Path) -> io::Result<LocalListener> {
     {
         use interprocess::local_socket::{prelude::*, GenericFilePath, ListenerOptions};
 
-        let name = path.to_fs_name::<GenericFilePath>()?;
-        ListenerOptions::new()
-            .name(name)
-            .reclaim_name(false)
-            .create_sync()
+        crate::platform::with_short_unix_socket_path(path, |path| {
+            let name = path.to_fs_name::<GenericFilePath>()?;
+            ListenerOptions::new()
+                .name(name)
+                .reclaim_name(false)
+                .create_sync()
+        })
     }
 
     #[cfg(windows)]
@@ -123,6 +121,35 @@ pub(crate) fn bind_local_listener(path: &Path) -> io::Result<LocalListener> {
         fs::write(path, windows_socket_marker())?;
         Ok(listener)
     }
+}
+
+#[cfg(unix)]
+fn connect_local_stream_with_timeout(
+    path: &Path,
+    timeout: std::time::Duration,
+) -> io::Result<LocalStream> {
+    use interprocess::local_socket::{ConnectOptions, GenericFilePath, ToFsName as _};
+
+    crate::platform::with_short_unix_socket_path(path, |path| {
+        ConnectOptions::new()
+            .name(path.to_fs_name::<GenericFilePath>()?)
+            .wait_mode(interprocess::ConnectWaitMode::Timeout(timeout))
+            .connect_sync()
+    })
+}
+
+#[cfg(unix)]
+pub(crate) fn bind_unix_listener(path: &Path) -> io::Result<std::os::unix::net::UnixListener> {
+    crate::platform::with_short_unix_socket_path(path, |path| {
+        std::os::unix::net::UnixListener::bind(path)
+    })
+}
+
+#[cfg(unix)]
+pub(crate) fn connect_unix_stream(path: &Path) -> io::Result<std::os::unix::net::UnixStream> {
+    crate::platform::with_short_unix_socket_path(path, |path| {
+        std::os::unix::net::UnixStream::connect(path)
+    })
 }
 
 pub(crate) fn prepare_socket_path(
@@ -390,6 +417,25 @@ mod tests {
             stale_socket_connect_error(io::ErrorKind::WouldBlock),
             cfg!(windows)
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn long_unix_socket_paths_use_a_directory_fd_alias() {
+        use interprocess::local_socket::traits::Listener as _;
+
+        let parent = std::env::temp_dir().join(format!(
+            "herdr-long-socket-{}-{}",
+            std::process::id(),
+            "x".repeat(90)
+        ));
+        fs::create_dir_all(&parent).unwrap();
+        let path = parent.join("herdr.sock");
+        let listener = bind_local_listener(&path).unwrap();
+        let _client = connect_local_stream(&path).unwrap();
+        let _server = listener.accept().unwrap();
+        drop(listener);
+        let _ = fs::remove_dir_all(parent);
     }
 
     #[cfg(windows)]
