@@ -206,6 +206,7 @@ impl EndpointServerWelcome {
                     super::files::SEARCH_OPTIONS.into(),
                     super::files::SEARCH_LITERAL.into(),
                     super::files::GIT_DIFF.into(),
+                    super::files::IMAGE.into(),
                     super::files::LINK_PREVIEW.into(),
                     super::image_receipt::CAPABILITY.into(),
                 ];
@@ -437,6 +438,7 @@ mod tests {
                 super::super::files::SEARCH_OPTIONS.to_string(),
                 super::super::files::SEARCH_LITERAL.to_string(),
                 super::super::files::GIT_DIFF.to_string(),
+                super::super::files::IMAGE.to_string(),
                 super::super::files::LINK_PREVIEW.to_string(),
                 super::super::image_receipt::CAPABILITY.to_string(),
             ];

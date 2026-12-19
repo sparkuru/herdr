@@ -69,4 +69,7 @@ pub struct WorkspaceFileCapabilities {
     /// Built-in case-insensitive literal search support, independent of ripgrep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub literal_search: Option<bool>,
+    /// Supports bounded image reads over the Workspace endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<bool>,
 }

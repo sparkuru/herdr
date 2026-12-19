@@ -1,6 +1,7 @@
 //! Read-only workspace queries. Called from bounded server workers only.
 use crate::platform::{workspace_files as fs, ChildPipe};
 use crate::protocol::files::{Data, Item, Query};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::{self, Read};
 use std::path::{Component, Path};
 use std::process::{Command, Stdio};
@@ -34,6 +35,7 @@ pub(crate) fn execute(root: &Path, query: Query, cancelled: &AtomicBool) -> Resu
         let data = match query {
             Query::List { path, offset } => list(&root, &path, offset, &budget)?,
             Query::Read { path } => text(&root, &path)?,
+            Query::Image { path } => image(&root, &path)?,
             Query::Tools | Query::SearchTools => {
                 // A slow or broken helper must not consume the other helper's budget.
                 let probe = || Budget {
@@ -180,6 +182,30 @@ pub(crate) fn preview_link(path: &str, cancelled: &AtomicBool) -> Result<Data, S
         .ok_or("Invalid file path")?;
     let relative = relative.replace(std::path::MAIN_SEPARATOR, "/");
     execute(root, Query::Read { path: relative }, cancelled)
+}
+
+fn image(root: &Path, path: &str) -> io::Result<Data> {
+    use crate::protocol::files::IMAGE_LIMIT;
+
+    if !valid(path) {
+        return Err(io::Error::other("Invalid file path"));
+    }
+    let mut bytes = Vec::new();
+    fs::read(root, Path::new(path))?
+        .take(IMAGE_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > IMAGE_LIMIT {
+        return Err(io::Error::other(format!(
+            "Image limit: {} KiB",
+            IMAGE_LIMIT / 1024
+        )));
+    }
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") && !bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Err(io::Error::other("Expected a PNG or JPEG image"));
+    }
+    Ok(Data::Image {
+        base64: STANDARD.encode(bytes),
+    })
 }
 
 fn text(root: &Path, path: &str) -> io::Result<Data> {
@@ -484,6 +510,41 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn remote_workspace_image_is_confined_and_fits_the_file_reply() {
+        use crate::protocol::files::{Payload, Reply, IMAGE_LIMIT, LIMIT};
+
+        let tmp = Fixture::new("image");
+        let query = |path: &str| tmp.query(Query::Image { path: path.into() });
+        let file = tmp.0.join("preview.png");
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.resize(IMAGE_LIMIT, 0);
+        fs::write(&file, &bytes).unwrap();
+        let data = query("preview.png").unwrap();
+        let Data::Image { base64 } = &data else {
+            panic!("expected encoded image");
+        };
+        assert_eq!(STANDARD.decode(base64).unwrap(), bytes);
+        let reply = Reply {
+            id: u64::MAX,
+            result: Ok(Payload::Data(data)),
+        };
+        assert!(serde_json::to_vec(&reply).unwrap().len() <= LIMIT);
+        assert!(query("../preview.png").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&file, tmp.0.join("alias.png")).unwrap();
+            assert!(query("alias.png").is_err());
+        }
+        bytes.push(0);
+        fs::write(&file, &bytes).unwrap();
+        assert!(query("preview.png").unwrap_err().contains("limit"));
+        fs::write(&file, "plain text").unwrap();
+        assert!(query("preview.png").unwrap_err().contains("PNG"));
+        fs::write(tmp.0.join("photo.jpg"), [0xff, 0xd8, 0xff, 0xe0]).unwrap();
+        assert!(matches!(query("photo.jpg"), Ok(Data::Image { .. })));
     }
 
     #[test]

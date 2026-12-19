@@ -403,7 +403,7 @@ fn remote_status_is_read_only_and_uses_the_requested_session() {
     assert!(text.contains("✓ files\n"), "{text}");
     assert!(text.contains("✗ search  requires rg on target"), "{text}");
     assert!(
-        text.contains("✗ image  remote image transfer unsupported"),
+        text.contains("? image  server did not report image preview"),
         "{text}"
     );
     assert!(!text.contains('\x1b'));

@@ -622,16 +622,12 @@ fn file_preview_graphics_are_local_and_restore_terminal_pixels_after_replacement
             rgba: vec![255; 16],
         }));
     let fallback = state.compose(106, 30).unwrap();
-    assert!(frame_rows(&fallback.frame)
-        .join("\n")
-        .contains("requires Kitty"));
+    assert!(frame_rows(&fallback.frame).join("\n").contains('▀'));
     assert!(!is_placed(&fallback.graphics.into_inline_bytes(), origin));
     state.set_preview_profile(Ok(()));
     state.set_graphics_cell_size(8, 16, false);
     let estimated = state.compose(106, 30).unwrap();
-    assert!(frame_rows(&estimated.frame)
-        .join(" ")
-        .contains("measured terminal"));
+    assert!(frame_rows(&estimated.frame).join(" ").contains('▀'));
     assert!(!String::from_utf8_lossy(&estimated.graphics.into_inline_bytes()).contains("a=t"));
     state.set_graphics_cell_size(0, 16, true);
     assert!(state.preview_graphics().is_err());

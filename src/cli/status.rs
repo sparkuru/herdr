@@ -196,13 +196,11 @@ fn print_report(
         remote || super::target::is_remote(),
         config.kitty_graphics_enabled(),
     );
-    if matches!(workspace.image, Capability::Unknown(_)) {
-        if let Some(status) = crate::client::preview_status() {
-            workspace.image = match status {
-                Ok(()) => Capability::Available,
-                Err(reason) => Capability::Unknown(reason),
-            };
-        }
+    if config.kitty_graphics_enabled()
+        && matches!(workspace.image, Capability::Limited(_))
+        && matches!(crate::client::preview_status(), Some(Ok(())))
+    {
+        workspace.image = Capability::Available;
     }
     let extensions = vec![workspace.into_node()];
     if json {
@@ -269,8 +267,8 @@ pub(super) fn extension_tree(extensions: &[Node], color: bool) -> String {
                         Capability::Available => ("✓", "\x1b[32m", None),
                         Capability::Limited(why) => ("~", "\x1b[33m", Some(why)),
                         Capability::Unavailable(why) => ("✗", "\x1b[31m", Some(why)),
-                        Capability::Unknown(why) => ("?", "\x1b[33m", Some(why)),
                         Capability::Disabled(why) => ("−", "\x1b[90m", Some(why)),
+                        Capability::Unknown(why) => ("?", "\x1b[33m", Some(why)),
                     };
                     if color {
                         output.push_str(ansi);
@@ -609,11 +607,12 @@ mod tests {
             git: false,
             search: true,
             literal_search: Some(true),
+            image: Some(true),
         };
         let local = Workspace::evaluate(true, Some(features), false, true);
         assert_eq!(local.plain_text, Capability::Available);
         assert_eq!(local.highlight, Capability::Available);
-        assert!(matches!(local.image, Capability::Unknown(_)));
+        assert!(matches!(local.image, Capability::Limited(_)));
         let text = extension_tree(&[local.into_node()], false);
         assert!(text.contains("extensions\n└── workspace/\n    ├── ✓ files\n"));
         assert!(text.contains("    ├── preview/\n    │   ├── ✓ plain_text\n"));
@@ -621,14 +620,35 @@ mod tests {
         assert!(!text.contains('\x1b'));
 
         let disabled = Workspace::evaluate(true, Some(features), false, false);
-        assert!(matches!(disabled.image, Capability::Disabled(_)));
+        assert!(matches!(disabled.image, Capability::Limited(_)));
+        assert!(matches!(
+            Workspace::evaluate(true, Some(features), true, true).image,
+            Capability::Limited(_)
+        ));
+        assert!(matches!(
+            Workspace::evaluate(false, Some(features), true, true).image,
+            Capability::Unknown(_)
+        ));
+        let mut opted_out = features;
+        opted_out.image = Some(false);
+        let opted_out = Workspace::evaluate(true, Some(opted_out), true, true);
+        assert!(matches!(opted_out.image, Capability::Disabled(_)));
         let old = Workspace::evaluate(true, None, true, true);
         assert_eq!(
             old.files,
             Capability::Unknown("server did not report capabilities")
         );
-        let colored = extension_tree(&[disabled.into_node(), old.into_node()], true);
-        for mark in ["\x1b[32m✓", "\x1b[31m✗", "\x1b[33m?", "\x1b[90m−"] {
+        let colored = extension_tree(
+            &[disabled.into_node(), old.into_node(), opted_out.into_node()],
+            true,
+        );
+        for mark in [
+            "\x1b[32m✓",
+            "\x1b[31m✗",
+            "\x1b[33m?",
+            "\x1b[33m~",
+            "\x1b[90m−",
+        ] {
             assert!(colored.contains(&format!("{mark}\x1b[0m")));
         }
     }

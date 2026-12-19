@@ -10,12 +10,16 @@ pub(crate) const CAPABILITIES: [&str; 4] = [
 pub(crate) const LOCAL_CAPABILITY: &str = "files.local.v1";
 pub(crate) const SEARCH_OPTIONS: &str = "files.search.options.v1";
 pub(crate) const LINK_PREVIEW: &str = "files.link.preview.v1";
+pub(crate) const IMAGE: &str = "files.image.v1";
 pub(crate) const GIT_DIFF: &str = "files.git.diff.v1";
 pub(crate) const SEARCH_LITERAL: &str = "files.search.literal.v1";
 pub(crate) const PATH_CAPABILITY: &str = "files.path.v1";
 pub(crate) const REQUEST: &str = "endpoint.files.request.v1";
 pub(crate) const RESPONSE: &str = "endpoint.files.response.v1";
 pub(crate) const LIMIT: usize = 512 * 1024;
+// Keep room for the JSON reply envelope and always send whole images.
+pub(crate) const IMAGE_BASE64_LIMIT: usize = LIMIT - 4 * 1024;
+pub(crate) const IMAGE_LIMIT: usize = IMAGE_BASE64_LIMIT / 4 * 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Query {
@@ -35,6 +39,9 @@ pub(crate) enum Query {
         offset: usize,
     },
     Read {
+        path: String,
+    },
+    Image {
         path: String,
     },
     Git,
@@ -67,6 +74,9 @@ pub(crate) enum Data {
     List {
         items: Vec<Item>,
         more: bool,
+    },
+    Image {
+        base64: String,
     },
     Text {
         lines: Vec<String>,

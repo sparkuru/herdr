@@ -278,6 +278,7 @@ impl FileConnection {
         let mut options = false;
         let mut literal = false;
         let mut diff = false;
+        let mut images = false;
         let mut download = false;
         let mut upload = false;
         let mut stage = false;
@@ -290,6 +291,7 @@ impl FileConnection {
                 .negotiation
                 .supports_capability(files::SEARCH_OPTIONS);
             diff = connection.negotiation.supports_capability(files::GIT_DIFF);
+            images = connection.negotiation.supports_capability(files::IMAGE);
             literal = connection
                 .negotiation
                 .supports_capability(files::SEARCH_LITERAL);
@@ -357,6 +359,7 @@ impl FileConnection {
         let files = flags[0];
         self.browser.set_paths_available(paths);
         self.browser.set_diff_support(diff);
+        self.browser.images = images;
         self.browser
             .command_support(commands, self.focus.as_deref());
         self.browser.set_transfer_support(download, upload);

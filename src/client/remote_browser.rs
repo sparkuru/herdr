@@ -84,6 +84,8 @@ pub(super) struct RemoteBrowser {
     actions: actions::Actions,
     command_pane: Option<String>,
     local_image: Option<String>,
+    pub(super) images: bool,
+    remote_image: Option<(String, String)>,
     pin_prompt: Option<TextEditor>,
     pin_path: Option<String>,
     git_marks: std::collections::HashMap<String, String>,
@@ -199,6 +201,7 @@ impl RemoteBrowser {
             self.pin_prompt = Some(TextEditor::default());
             self.preview = None;
             self.local_image = None;
+            self.remote_image = None;
             self.clear_preview = true;
             if self.reading {
                 self.replace(None);
@@ -338,10 +341,12 @@ impl RemoteBrowser {
         self.watch = None;
         self.diff_preview = None;
         self.loading_diff = matches!(query, Some(Query::Diff { .. }));
-        self.reading = self.loading_diff || matches!(query, Some(Query::Read { .. }));
+        self.reading =
+            self.loading_diff || matches!(query, Some(Query::Read { .. } | Query::Image { .. }));
         self.pending = query;
         self.preview = None;
         self.local_image = None;
+        self.remote_image = None;
         self.match_line = None;
         self.clear_preview = true;
         self.message = self.pending.as_ref().map(|_| "Loading…".into());
@@ -443,6 +448,9 @@ impl RemoteBrowser {
             (_, Err(error)) => self.error(error),
             (Query::List { path, offset }, Ok(Data::List { items, more })) => {
                 self.insert_page(path, offset, items, more);
+            }
+            (Query::Image { path }, Ok(Data::Image { base64 })) if self.images && !self.local => {
+                self.remote_image = Some((clean(&path), base64));
             }
             (Query::Read { path }, Ok(Data::Text { lines, truncated })) => {
                 let line = self.match_line.take();
@@ -568,19 +576,18 @@ impl RemoteBrowser {
             Row::File(Item { path, .. }) | Row::Change(path, ..) | Row::Match(path, ..)
                 if self.read =>
             {
-                let image = std::path::Path::new(path)
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|ext| {
-                        ["png", "jpg", "jpeg"]
-                            .iter()
-                            .any(|v| ext.eq_ignore_ascii_case(v))
-                    });
-                if image && self.local && target_line.is_none() && crate::remote_files::valid(path)
-                {
+                let image = super::shell::preview::is_preview_path(path);
+                if image && target_line.is_none() && crate::remote_files::valid(path) {
                     let path = path.clone();
-                    self.replace(None);
-                    self.local_image = Some(path);
+                    if self.local {
+                        self.replace(None);
+                        self.local_image = Some(path);
+                    } else if self.images {
+                        self.replace(Some(Query::Image { path }));
+                    } else {
+                        self.replace(None);
+                        self.error("Image preview unsupported".into());
+                    }
                     return;
                 }
                 Query::Read { path: path.clone() }
@@ -953,6 +960,7 @@ impl RemoteBrowser {
             self.dirty |= self.pin_prompt.take().is_some();
             self.pin_path = None;
             self.local_image = None;
+            self.remote_image = None;
         }
         if (self.reading || self.watch.is_some()) && !shell.dock_is_focused()
             || self.watch.is_some()
@@ -967,6 +975,10 @@ impl RemoteBrowser {
         }
         if let Some(path) = self.local_image.take().filter(|_| self.local) {
             shell.show_workspace_image(&self.root, path);
+            outcome.repaint = true;
+        }
+        if let Some((title, base64)) = self.remote_image.take() {
+            shell.show_remote_image(title, base64);
             outcome.repaint = true;
         }
         if let Some((title, text, preserve)) = self.diff_preview.take() {
@@ -1675,7 +1687,25 @@ mod tests {
         b.insert_page("".into(), 0, vec![file("a.PNG", false)], false);
         b.activate();
         assert!(b.local_image.is_none());
-        assert!(matches!(b.next_query(), Some(Query::Read { .. })));
+        assert!(b.message.as_deref().unwrap().contains("unsupported"));
+        b.images = true;
+        b.activate();
+        let query = b.next_query().unwrap();
+        assert_eq!(
+            query,
+            Query::Image {
+                path: "a.PNG".into()
+            }
+        );
+        b.receive(
+            query,
+            Ok(Data::Image {
+                base64: "test".into(),
+            }),
+        );
+        assert_eq!(b.remote_image.as_ref().unwrap().0, "a.PNG");
+        b.replace(None);
+        assert!(b.remote_image.is_none());
         b.text("P");
         assert!(b.pin_prompt.is_none());
         b.set_local(true);

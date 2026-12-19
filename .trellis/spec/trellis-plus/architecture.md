@@ -196,7 +196,7 @@ Keep at most one current read and one queued selection. Drop pending results on 
 
 ### 4. Validation and errors
 
-Reject absolute and parent-relative selections. Require regular files and bound local reads to 16 MiB. Reject binary data, unsupported controls and text over 2 MiB. Bound PNG and JPEG to 8,388,608 pixels and 16,384 per axis. Show decoding and graphics errors inside the reader.
+Reject absolute and parent-relative selections. Require regular files and bound local reads to 16 MiB. Reject binary data, unsupported controls and text over 2 MiB. Bound PNG and JPEG to 8,388,608 pixels and 16,384 per axis. Show decoding errors in the reader. Use a cached Unicode half-block thumbnail when Kitty placement or measured cell geometry is unavailable. Negotiate `files.image.v1` for SSH Workspace selections. Limit the encoded reply to 508 KiB (381 KiB raw) and decode only on the client preview worker. Never open a remote selection through a local path.
 
 ### 5. Cases
 
@@ -218,7 +218,7 @@ Direct SSH and capable Local endpoints share the Rust browser. In auto mode Loca
 
 ### 2. Signatures
 
-`herdr status [--json]` and `herdr --remote <host> [--session <name>] status [--json]` inspect an existing installation without starting a server. Full reports include the target. Optional `server.capabilities.workspace_files` reports files, preview, git and search. The additive extensions tree combines target facts with client constraints using extension_capabilities. Preserve unknown, disabled, unavailable, limited and available separately. Do not execute plugins, start a service or infer terminal graphics from text preview. Intermediaries block direct graphics. Use Kitty graphics protocol evidence for inline preview on unfamiliar direct terminals. An optional one-pixel query has a 750 ms deadline and never blocks startup. Require the matching response ID and measured cell geometry. Discard late replies without extending the deadline. Keep the shared-file transport restricted independently. Test Kitty as the reference with scripts/kitty-graphics-probe.py and inspect placement and deletion. No terminal-specific version list is needed for inline probing.
+`herdr status [--json]` and `herdr --remote <host> [--session <name>] status [--json]` inspect an existing installation without starting a server. Full reports include the target. Optional `server.capabilities.workspace_files` reports files, preview, git, search and optional image reads. For SSH images, a missing image flag means unknown and an explicit false means disabled. Report thumbnails as limited unless pixel graphics are confirmed. The additive extensions tree combines target facts with client constraints using extension_capabilities. Preserve unknown, disabled, unavailable, limited and available separately. Do not execute plugins, start a service or infer terminal graphics from text preview. Intermediaries block direct graphics. Use Kitty graphics protocol evidence for inline preview on unfamiliar direct terminals. An optional one-pixel query has a 750 ms deadline and never blocks startup. Require the matching response ID and measured cell geometry. Discard late replies without extending the deadline. Keep the shared-file transport restricted independently. Test Kitty as the reference with scripts/kitty-graphics-probe.py and inspect placement and deletion. No terminal-specific version list is needed for inline probing.
 
 ### 3. Contracts
 
@@ -238,7 +238,7 @@ Ports bind IPv4 loopback and own only their listeners and SSH children. Workgrou
 
 ### 4. Validation and errors
 
-An unreachable host or missing binary fails the status query without local fallback. A stopped service reports unknown file capabilities. Missing Git, a non-repository folder or missing rg affects only the corresponding action. Reject stale tokens, traversal, links, special files and binary text. Limit each page to 128 entries, previews to 64 KiB and 4096 lines, and searches to 200 matches. Stop requests on hide and cancel obsolete work.
+An unreachable host or missing binary fails the status query without local fallback. A stopped service reports unknown file capabilities. Missing Git, a non-repository folder or missing rg affects only the corresponding action. Reject stale tokens, traversal, links, special files and binary text. Limit each page to 128 entries, text previews to 64 KiB and 4096 lines, and searches to 200 matches. Stop requests on hide and cancel obsolete work.
 
 ### 5. Cases
 

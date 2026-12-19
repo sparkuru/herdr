@@ -1,4 +1,4 @@
-//! Local, read-only file decoding. Called only on the preview worker.
+//! Read-only file decoding. Called only on the preview worker.
 use std::{io::Read, path::Path};
 
 const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -16,6 +16,17 @@ pub(super) enum Content {
         height: u32,
         rgba: Vec<u8>,
     },
+}
+
+pub(crate) fn is_preview_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            ["png", "jpg", "jpeg"]
+                .iter()
+                .any(|v| ext.eq_ignore_ascii_case(v))
+        })
 }
 
 pub(super) fn load_workspace(root: &Path, relative: &Path) -> Result<Content, String> {
@@ -41,6 +52,24 @@ pub(super) fn load_workspace(root: &Path, relative: &Path) -> Result<Content, St
         return Err(FILE_TOO_LARGE.into());
     }
     decode(bytes)
+}
+
+pub(super) fn decode_remote(encoded: &str) -> Result<Content, String> {
+    use crate::protocol::files::{IMAGE_BASE64_LIMIT, IMAGE_LIMIT};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if encoded.len() > IMAGE_BASE64_LIMIT {
+        return Err("Remote image exceeds preview limit".into());
+    }
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| "Invalid image encoding")?;
+    if bytes.len() > IMAGE_LIMIT {
+        return Err("Remote image exceeds preview limit".into());
+    }
+    match decode(bytes)? {
+        Content::Text(_) => Err("Expected a PNG or JPEG image".into()),
+        image => Ok(image),
+    }
 }
 
 fn decode(bytes: Vec<u8>) -> Result<Content, String> {
@@ -198,6 +227,13 @@ mod tests {
             decode(bytes.clone()),
             Ok(Content::Image { width: 2, height: 1, rgba }) if rgba == [17, 17, 17, 128, 42, 42, 42, 255]
         ));
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        assert!(matches!(decode_remote(&encoded), Ok(Content::Image { .. })));
+        assert!(decode_remote("dGV4dA==").is_err());
+        assert!(decode_remote("!").is_err());
+        assert!(
+            decode_remote(&"A".repeat(crate::protocol::files::IMAGE_BASE64_LIMIT + 1)).is_err()
+        );
         bytes.truncate(bytes.len() - 12);
         assert!(decode(bytes).is_err());
 

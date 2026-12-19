@@ -586,6 +586,10 @@ impl PreviewImage {
         }
     }
 
+    pub(crate) fn rgba(&self) -> (u32, u32, &[u8]) {
+        (self.width, self.height, &self.pixels)
+    }
+
     pub(crate) fn encode(
         &self,
         cache: &mut HostGraphicsCache,

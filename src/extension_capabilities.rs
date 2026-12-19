@@ -73,12 +73,17 @@ impl Workspace {
             files: feature(|f| f.files, "server does not support browsing"),
             plain_text: feature(|f| f.preview, "server does not support text preview"),
             highlight: feature(|f| f.preview, "server does not support text preview"),
-            image: if remote {
-                Unavailable("remote image transfer unsupported")
-            } else if !graphics_enabled {
-                Disabled("client graphics disabled by configuration")
-            } else {
-                Unknown("terminal graphics capability unknown")
+            image: match report {
+                Err(why) => why,
+                Ok(f) if remote && f.image.is_none() => {
+                    Unknown("server did not report image preview")
+                }
+                Ok(f) if remote && f.image == Some(false) => {
+                    Disabled("server disabled image preview")
+                }
+                Ok(f) if !f.files || !f.preview => Unavailable("workspace preview unavailable"),
+                Ok(_) if !graphics_enabled => Limited("color thumbnails, Kitty graphics disabled"),
+                Ok(_) => Limited("color thumbnails, Kitty graphics unconfirmed"),
             },
             git: feature(|f| f.git, "requires git on target"),
             search: match report {

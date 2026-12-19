@@ -10993,6 +10993,13 @@
             "git": {
               "type": "boolean"
             },
+            "image": {
+              "description": "Supports bounded image reads over the Workspace endpoint.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "literal_search": {
               "description": "Built-in case-insensitive literal search support, independent of ripgrep.",
               "type": [

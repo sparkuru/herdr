@@ -1,0 +1,28 @@
+{
+  "id": "workspace-images",
+  "name": "workspace-images",
+  "title": "Workspace 图片能力",
+  "description": "评估本地图片预览和远程图片支持的缺口。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P3",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-19",
+  "completedAt": null,
+  "branch": "master",
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "暂缓扩展，保留现有本地预览。",
+  "meta": {
+    "user_acceptance": "2026-12-19 用户确认人工验收通过"
+  }
+}

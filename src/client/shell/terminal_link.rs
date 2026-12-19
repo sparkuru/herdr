@@ -45,11 +45,7 @@ impl ClientShellState {
         };
         self.clear_link_hover();
         self.clear_file_preview();
-        if std::path::Path::new(&file.path)
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"))
-        {
+        if super::preview::is_preview_path(&file.path) {
             if crate::client::server_graphics_files_allowed(&endpoint, remote_process) {
                 self.show_link_image(file.path);
             } else {

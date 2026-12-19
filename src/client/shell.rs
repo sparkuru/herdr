@@ -34,7 +34,7 @@ mod notifications;
 mod overlay_input;
 mod preferences;
 pub(crate) use preferences::WorkgroupSidebar;
-mod preview;
+pub(super) mod preview;
 mod preview_worker;
 mod render;
 pub(crate) use render::draw_menu_panel;

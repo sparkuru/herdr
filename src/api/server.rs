@@ -81,6 +81,7 @@ fn default_capabilities() -> Option<ServerCapabilities> {
             git: crate::remote_files::tool_available("git"),
             search: crate::remote_files::tool_available("rg"),
             literal_search: Some(true),
+            image: Some(true),
         }),
     })
 }

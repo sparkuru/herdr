@@ -15,10 +15,9 @@ original readme check [herdr-README](./herdr-README.md).
 - function
   - [x] docked sidebar (vscodium view)
     - [x] native workspace files, git status and search (local/ssh)
-    - [x] text and local png/jpeg preview
+    - [x] text and png/jpeg preview (local/ssh)
     - [x] code highlighting
     - [x] live git diff preview
-    - [ ] remote image preview
     - [x] ctrl-click file links in agents and shells
     - [ ] live markdown preview
     - [ ] trellis/heap status plugin

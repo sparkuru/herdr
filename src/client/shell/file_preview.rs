@@ -1,6 +1,8 @@
 //! Read-only preview shared by the dock and terminal link activation.
 use super::*;
-use crate::kitty_graphics::surface::PreviewImage;
+use crate::kitty_graphics::{surface::PreviewImage, HostCellSize};
+
+mod thumbnail;
 use crossterm::event::{MouseEvent, MouseEventKind};
 use preview::Content;
 use ratatui::widgets::{Block, Borders, Widget};
@@ -17,7 +19,7 @@ pub(super) struct FilePreview {
     standalone: bool,
     title: String,
     body: Body,
-    cached: Option<(Palette, Result<(), &'static str>, FrameData)>,
+    cached: Option<(Palette, Result<(), HostCellSize>, FrameData)>,
 }
 
 enum Body {
@@ -260,7 +262,7 @@ impl FilePreview {
         self.cached = None;
         self.body = match content {
             Err(message) => Body::Message(message),
-            Ok(Content::Text(_)) if self.standalone => {
+            Ok(Content::Text(_)) if self.standalone || preview::is_preview_path(&self.title) => {
                 Body::Message("Expected a PNG or JPEG image".into())
             }
             Ok(Content::Text(text)) => Body::Text(Reader::source(&self.title, text, 0)),
@@ -278,7 +280,7 @@ impl FilePreview {
         frame: &mut FrameData,
         area: Rect,
         palette: &Palette,
-        graphics: Result<(), &'static str>,
+        graphics: Result<(), HostCellSize>,
     ) {
         if self
             .cached
@@ -310,7 +312,7 @@ impl FilePreview {
         &self,
         bounds: Rect,
         palette: &Palette,
-        graphics: Result<(), &'static str>,
+        graphics: Result<(), HostCellSize>,
     ) -> FrameData {
         let mut buffer = Buffer::empty(bounds);
         let style = Style::default().fg(palette.text).bg(palette.panel_bg);
@@ -389,7 +391,9 @@ impl FilePreview {
                 }
                 (Body::Image(_), Ok(())) => {}
                 (Body::Message(message), _) => draw_message(&mut buffer, inner, message),
-                (Body::Image(_), Err(reason)) => draw_message(&mut buffer, inner, reason),
+                (Body::Image(image), Err(cell)) => {
+                    thumbnail::draw(&mut buffer, inner, image, cell, palette.panel_bg)
+                }
             }
         }
         FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[])
@@ -401,11 +405,16 @@ impl ClientShellState {
         self.preview_profile = profile;
     }
 
-    pub(super) fn preview_graphics(&self) -> Result<(), &'static str> {
-        self.preview_profile?;
-        (self.preview_pixels_measured && self.graphics_cell_size.is_known())
-            .then_some(())
-            .ok_or("Image preview requires a measured terminal cell size in pixels.")
+    // A missing graphics profile can still have measured cell geometry.
+    pub(super) fn preview_graphics(&self) -> Result<(), HostCellSize> {
+        if self.preview_pixels_measured && self.graphics_cell_size.is_known() {
+            self.preview_profile.map_err(|_| self.graphics_cell_size)
+        } else {
+            Err(HostCellSize {
+                width_px: 1,
+                height_px: 2,
+            })
+        }
     }
 
     pub(crate) fn link_preview_visible(&self) -> bool {
@@ -494,6 +503,19 @@ impl ClientShellState {
         });
         self.preview_worker
             .request_workspace(root.into(), relative.into());
+    }
+
+    pub(crate) fn show_remote_image(&mut self, title: String, base64: String) {
+        if !self.dock_is_focused() {
+            return;
+        }
+        self.file_preview = Some(FilePreview {
+            standalone: false,
+            title,
+            body: Body::Message("Loading…".into()),
+            cached: None,
+        });
+        self.preview_worker.request_bytes(base64);
     }
 
     /// Remote contents are already in memory. Never send an endpoint path
