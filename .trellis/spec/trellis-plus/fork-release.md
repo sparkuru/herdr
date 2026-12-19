@@ -73,3 +73,11 @@ Correct: describe the actual local build and its metadata, and require an instal
 5. Examples. Both Linux and macOS use x86_64 and aarch64 tarballs. Windows x86_64 requires the complete ZIP with both OpenConsole architectures.
 6. Tests. Run `python3 -m unittest scripts.test_release_full` for fixture checks including CLI round trips and isolated extraction.
 7. Trust. Manifest consistency alone cannot establish provenance. Verify trusted source checksums separately before assembly or deployment.
+
+## Lifecycle checks
+
+- Resolve the installation root on each host under its login account. An absolute `HERDR_HOME` takes priority. A new release installation defaults to `~/.herdr`. Preserve marker-backed legacy layouts. Read-only probes must leave migration decisions and installation inventories untouched.
+- A migration decision belongs to its source and destination. Copy without overwriting, keep source files intact and ask again after incomplete work. Only newly copied plugin files with a matching recorded digest qualify for purge.
+- On Unix, stage an upload privately under the selected root, check the received digest before execution, and publish without replacing an existing path. Keep program ownership in `state/installations/<version>.json`, separate from migration history. Reuse compatible running endpoints and require distinct authorization for acquisition, upload and interruption.
+- Verify Full inputs with `scripts/release_full.py`. For managed package acquisition, require the complete fork identity, match the target, validate the archive and never infer an upstream fallback from the base version. Full includes a complete Windows ZIP. Metadata access and asset downloads each require consent.
+- Stop and uninstall use installed programs only. Bind confirmations to the inspected files. Recheck the plan after stopping sessions. Preserve unknown files and refuse ambiguous ownership. Use disposable lab devices for destructive validation. Record the client digest, server version and unverified targets.

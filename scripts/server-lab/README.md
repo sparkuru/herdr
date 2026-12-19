@@ -58,6 +58,42 @@ device.json 记录宿主 CPU、镜像平台、程序 ELF 架构和运行方式�
 python3 scripts/server-lab/matrix.py "$RUN"
 ```
 
+### 生命周期独立验收
+
+`lifecycle.py` 是阶段 8 的独立自动化验收，仅覆盖 Linux amd64 的一次性
+`empty` SSH 设备和同一 Docker 客户端中的本地 disposable guest。它不读取真实
+SSH 配置、不挂载宿主目录、不连接日常服务，也不执行卸载；设备身份由
+`devices.py` 生成，脚本在 `finally` 中调用 `destroy`。被测文件必须是
+`RUN/herdr`，而不是安装目录中的程序。
+
+脚本先对空设备执行只读 `status` 并确认 `Herdr not found`，再在真实 130×40
+tty 中用普通 `herdr --remote ALIAS` 确认首次上传。它核对
+目标 `.herdr/packages/installed/<version>/herdr` 的 SHA-256、运行状态、重连时
+没有替换，以及原生 `--remote ALIAS server stop --all` 连续两次后的重连。随后
+它用 `uninstall --inspect --json` 和精确的 `--confirm` 摘要卸载程序，确认缺失后
+重装，再用独立的 `--confirm-data` 摘要清除数据；迁移源和 repo 样例保持不变。
+无宿主挂载的客户端 guest 还核对默认 `~/.herdr`、迁移拒绝后的重复启动免问，
+以及显式独立 `HERDR_HOME` 接受迁移时的源文件摘要和内容保持不变。
+
+```sh
+python3 scripts/server-lab/lifecycle.py "$RUN"
+```
+
+可选地，在同一份已核对的 `empty` 设备中再创建隔离的非 root `tester2`，
+使用同一份设备授权密钥和独立 SSH 配置，核对两个用户各自的默认与显式
+`HERDR_HOME` 迁移记录：
+
+```sh
+python3 scripts/server-lab/lifecycle.py "$RUN" --two-users
+```
+
+该选项只允许 `devices.py create "$RUN" empty` 的一次性设备，默认矩阵和
+其他 profile 不受影响。
+
+当前明确未覆盖：Windows、macOS、非 amd64 SSH、Full 包离线安装、真实用户数据
+和服务。不要把本脚本用于日常安装。仅验证脚本的纯辅助函数时可使用
+`--self-test`，该模式不启动 Docker、SSH、tmux 或 Herdr。
+
 只重新核对本次归档并生成报告时执行下列命令，不连接设备。缺失或损坏的证据记为 unknown。基线缺失、失败或未知会返回非零退出码。可选设备未运行不导致 Linux 基线失败。
 
 ```sh

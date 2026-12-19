@@ -100,18 +100,22 @@ def verify(folder, record):
     require(identity == f"{alias}\ntester\nLinux {record['cpu']}", "Unexpected device identity")
 
 
-def provision(folder, record, binary):
+def provision(folder, record, binary, two_users=False):
     cid = record["id"]
     alias = record["alias"]
     info = inspect_device(folder, record)
     port = int(info["NetworkSettings"]["Ports"]["22/tcp"][0]["HostPort"])
     call("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", folder / "key")
     call("docker", "cp", folder / "key.pub", f"{cid}:/etc/ssh/lab.pub")
-    call("docker", "exec", cid, "sh", "-ec", """
+    users = " -o AllowUsers=tester -o AllowUsers=tester2" if two_users else " -o AllowUsers=tester"
+    setup_user = "useradd -m -s /bin/bash tester2\n" if two_users else ""
+    call("docker", "exec", cid, "sh", "-ec", f"""
+        {setup_user}
+        chown root:root /etc/ssh/lab.pub
         chmod 644 /etc/ssh/lab.pub
         ssh-keygen -A
         /usr/sbin/sshd -o AuthorizedKeysFile=/etc/ssh/lab.pub \
-            -o AuthenticationMethods=publickey -o AllowUsers=tester
+            -o AuthenticationMethods=publickey{users}
     """)
     public = call("docker", "exec", cid, "cat", "/etc/ssh/ssh_host_ed25519_key.pub")
     (folder / "known_hosts").write_text(f"{alias} {public}\n")
@@ -176,7 +180,7 @@ def destroy(folder, record):
     folder.rename(archive)
 
 
-def create(folder):
+def create(folder, two_users=False):
     arm = folder.name == "arm64"
     arch = "arm64" if arm else "amd64"
     cpu = "aarch64" if arm else "x86_64"
@@ -211,7 +215,7 @@ def create(folder):
     manifest = folder / "device.json"
     manifest.write_text(json.dumps(record))
     try:
-        provision(folder, record, binary)
+        provision(folder, record, binary, two_users)
         temp = folder / "device.tmp"
         temp.write_text(json.dumps(record, indent=2) + "\n")
         temp.replace(manifest)
@@ -233,13 +237,17 @@ def main():
     parser.add_argument("action", choices=("create", "verify", "destroy"))
     parser.add_argument("run", type=Path)
     parser.add_argument("profile", choices=PROFILES)
+    parser.add_argument("--two-users", action="store_true",
+                        help="create tester2 on an empty device before sshd starts")
     args = parser.parse_args()
+    require(not args.two_users or (args.action == "create" and args.profile == "empty"),
+            "--two-users is allowed only with create empty")
     run = args.run
     validate_run(run)
     folder = run / args.profile
     require(not folder.is_symlink(), "Unexpected profile symlink")
     if args.action == "create":
-        record = create(folder)
+        record = create(folder, args.two_users)
     else:
         if args.action == "destroy" and not folder.exists():
             return

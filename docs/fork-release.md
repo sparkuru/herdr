@@ -32,6 +32,17 @@ The former fork release wrapper is retired. The build commands above produce a l
 
 For remote connections, use an installed compatible fork binary or the explicit `HERDR_REMOTE_BINARY` override. On Windows the override must be a complete fork ZIP with `herdr.exe` and `conpty/` at its root; a standalone executable is not sufficient. Do not substitute an upstream binary merely because its base version matches.
 
+Plain upstream `0.9.5` does not have the canonical fork identity used for Full
+package selection, verified cache reuse, or network release lookup. A matching
+eligible local executable, or an explicit `HERDR_REMOTE_BINARY`, takes priority
+over Full, cache, and network resolution.
+
+The canonical local validation target is Linux x86_64. It proves only the
+Linux binary and Linux lifecycle behavior; it does not prove Windows, macOS,
+cross-architecture, or release-package behavior. Windows validation requires
+the target machine or a separately configured Windows environment and must not
+be inferred from the Linux build.
+
 ## Offline full package
 
 The five ordinary, versioned packages can be assembled without network access:
@@ -54,3 +65,24 @@ and the full archive into separate fresh child directories beside any existing
 native entry; the verification tool does not write paths from the manifest.
 Verify an already assembled package with
 `python3 scripts/release_full.py verify herdr-$VERSION-full.tar.gz`.
+
+To use an already verified Full archive as an offline remote source, set the
+exact archive path in `HERDR_FULL_PACKAGE`:
+
+```sh
+HERDR_FULL_PACKAGE="$PWD/herdr-$VERSION-full.tar.gz" \
+  herdr --remote TARGET
+```
+
+Herdr selects the package matching the target platform and architecture,
+checks the manifest, member path, size and SHA-256, then publishes a verified
+cache entry. A failed or interrupted source never becomes a usable cache
+entry. `HERDR_FULL_PACKAGE` is a source override, not a release builder and
+does not download an upstream package.
+
+Uninstall is limited to one Unix installation represented by one managed
+installation-inventory entry. It refuses multiple installed versions and does
+not remove native installations, unknown files, or standalone Windows files.
+When sessions are active, stop them first; stopping can change the purge plan,
+so run `server stop --all`, inspect again, and confirm the new plan and data
+digests.

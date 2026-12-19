@@ -22,14 +22,14 @@ def probe(folder, device, client):
     def copy(source, target):
         call("docker", "cp", source, f"{client}:{target}")
 
-    run("mkdir", "-p", "/root/.ssh", str(folder), "/root/.config/herdr")
+    run("mkdir", "-p", "/root/.ssh", str(folder), "/root/.herdr/config")
     copy(folder.parent / "herdr", "/usr/local/bin/herdr")
     for name in ("key", "known_hosts"):
         copy(folder / name, folder / name)
     copy(folder / "config", "/root/.ssh/config")
     run("chown", "root:root", "/root/.ssh/config", str(folder / "key"))
     run("chmod", "600", "/root/.ssh/config", str(folder / "key"))
-    run("sh", "-ec", "echo 'onboarding = false' > /root/.config/herdr/config.toml")
+    run("sh", "-ec", "echo 'onboarding = false' > /root/.herdr/config/config.toml")
     require(run("ssh", alias, "hostname") == alias, "Client identity mismatch")
 
     def status(name):
@@ -53,6 +53,7 @@ def probe(folder, device, client):
             require(caps and caps["files"] and caps["preview"]
                     and caps["git"] == (profile != "no-git")
                     and caps["search"] == (profile != "no-rg"), str(caps))
+        return data
 
     def screen(name, expected):
         deadline = time.monotonic() + 20
@@ -83,14 +84,18 @@ def probe(folder, device, client):
         screen(name, alias + ":")
         send("cd ~/repo && echo LAB-" + name + "-$(hostname)", "Enter")
         screen(name + "-terminal", "LAB-" + name + "-" + alias)
-        status(name)
+        status_data = status(name)
         if profile == "arm64":
             processes = call("docker", "top", device["id"], "-eo", "pid,comm,args")
             servers = [line for line in processes.splitlines()
                        if "/usr/local/bin/herdr server" in line and "qemu" in line]
             require(servers, "ARM64 unverified: no QEMU server process")
             (report / (name + "-emulator.txt")).write_text("\n".join(servers) + "\n")
-        path = ".local/bin/herdr" if profile == "empty" else "/usr/local/bin/herdr"
+        if profile == "empty":
+            version = status_data["server"]["version"]
+            path = ".herdr/packages/installed/" + version + "/herdr"
+        else:
+            path = "/usr/local/bin/herdr"
         digest = run("ssh", alias, "sha256sum " + path).split()[0]
         require(digest == (device["sha256"] or client_hash), "Installed binary changed")
         (report / (name + ".sha256")).write_text(digest + "\n")

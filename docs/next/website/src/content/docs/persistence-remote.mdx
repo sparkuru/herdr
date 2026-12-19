@@ -137,7 +137,7 @@ Then attach with:
 herdr --remote workbox
 ```
 
-Remote attach and saved SSH machines support Linux, macOS, and Windows local clients connecting to Linux or macOS hosts on x86_64 and aarch64, or Windows hosts on x86_64. Windows ARM64 hosts are supported on a best-effort basis using the x64 build under Windows emulation; bugs and issues are expected. Explicit remote attach and saved-machine setup display an emulation note when the host reports ARM64. Local and remote versions do not need to match once both support the stable endpoint generation. On Linux and macOS hosts, Herdr prefers a compatible `herdr` already on the remote `PATH`, then checks common direct, Homebrew, mise, and Nix profile install paths. On Windows hosts, Herdr checks `PATH` and the active managed release. If no compatible binary exists, interactive runs prompt to install or update one; non-interactive runs fail instead of modifying the host. Linux and macOS installs use `~/.local/bin/herdr`; Windows installs use the complete Windows package and its app-local ConPTY runtime. If `~/.local/bin` is not on the remote `PATH`, Herdr warns after install.
+Remote attach and saved SSH machines support Linux, macOS, and Windows local clients connecting to Linux or macOS hosts on x86_64 and aarch64, or Windows hosts on x86_64. Windows ARM64 hosts are supported on a best-effort basis using the x64 build under Windows emulation; bugs and issues are expected. Explicit remote attach and saved-machine setup display an emulation note when the host reports ARM64. Local and remote versions do not need to match once both support the stable endpoint generation. On Linux and macOS hosts, Herdr prefers a compatible `herdr` already on the remote `PATH`, then checks common direct, Homebrew, mise, and Nix profile install paths. On Windows hosts, Herdr checks `PATH` and the active managed release. If no compatible binary exists, interactive runs prompt to install or update one; non-interactive runs fail instead of modifying the host. Managed Unix installs use `~/.herdr/packages/installed/<version>/herdr`; Windows installs use the complete Windows package and its app-local ConPTY runtime.
 
 By default, `herdr --remote` runs remote setup and the bridge through a temporary SSH config that includes your SSH config first, then adds fallback keepalive settings. Existing user keepalive settings win. Linux and macOS clients also use a private per-attach control socket for connection reuse; Windows OpenSSH does not. Set `[remote].manage_ssh_config = false` to use plain `ssh` without Herdr's generated config or control socket.
 
@@ -165,6 +165,101 @@ For local builds or custom packages, set `HERDR_REMOTE_BINARY` to a local file p
 ```bash
 HERDR_REMOTE_BINARY=target/release/herdr herdr --remote workbox
 ```
+
+### Lifecycle paths and consent
+
+| Scope | Default root | Managed program | Migration source |
+| --- | --- | --- | --- |
+| Local user | `~/.herdr/` | `~/.herdr/packages/installed/<version>/herdr` | `~/.config/herdr/` |
+| SSH target user | The target user's `~/.herdr/` | The target user's `~/.herdr/packages/installed/<version>/herdr` | The target user's `~/.config/herdr/` |
+| Explicit home | `HERDR_HOME` | `$HERDR_HOME/packages/installed/<version>/herdr` | The login user's legacy config/data roots |
+
+`HERDR_HOME` changes the managed root for that invocation. It does not grant
+permission to remove another user's files, adopt an unrelated source, or
+replace a different installation. Read-only status and migration inspection do
+not upload a program, start a server, or copy migration data.
+
+There are separate decisions:
+
+1. **Remote program upload.** Interactive `herdr --remote TARGET` asks before
+   copying a compatible fork executable. Missing targets fail in scripts and
+   non-interactive use; they do not silently download an upstream build.
+2. **Migration.** Use `herdr migration inspect` before deciding. `accept` copies
+   eligible files with verification and no-replace behavior; `decline` records
+   the decision without copying. A completed decision is not asked again for
+   the same source. If inspection or copying fails, the source remains and the
+   incomplete operation can be retried; failure is not treated as consent.
+3. **Uninstall.** Program files and user data are separate choices. Inspect the
+   exact plan, then confirm its digest. Data removal requires a second plan and
+   digest.
+
+### Stop and uninstall
+
+Stop only the sessions owned by the selected user:
+
+```bash
+herdr server stop --all
+herdr --remote TARGET server stop --all
+```
+
+Review a local or SSH uninstall before confirming it:
+
+```bash
+herdr uninstall --inspect --json
+herdr uninstall --confirm PLAN_DIGEST
+
+herdr --remote TARGET uninstall --inspect --json
+herdr --remote TARGET uninstall --confirm PLAN_DIGEST
+```
+
+The program-only form keeps Herdr data and migration decisions. To remove the
+separately reviewed data, inspect and confirm both digests:
+
+```bash
+herdr uninstall --inspect --purge-data --json
+herdr uninstall --purge-data \
+  --confirm PLAN_DIGEST --confirm-data DATA_PLAN_DIGEST
+
+herdr --remote TARGET uninstall --inspect --purge-data --json
+herdr --remote TARGET uninstall --purge-data \
+  --confirm PLAN_DIGEST --confirm-data DATA_PLAN_DIGEST
+```
+
+After program-only removal, `status --json` reports no managed Herdr
+installation. Reinstalling and repeating migration inspection preserves a
+recorded decline; it does not make the legacy source removable. Check
+unrelated project files and the original migration source before and after a
+purge. Uninstall applies only to one Unix installation with one
+installation-inventory entry. It refuses ambiguous multiple versions and
+leaves native installs, unknown files, and standalone Windows files alone. If
+sessions are active, stop them first; a stop can change the purge plan, so run
+`server stop --all`, inspect again, and confirm the newly returned digests.
+
+### Fork packages and offline sources
+
+Remote installation accepts only a compatible fork source. An explicit Unix
+executable may be supplied with `HERDR_REMOTE_BINARY`; Windows requires the
+complete fork ZIP with `herdr.exe` and `conpty/`. A matching upstream version
+is not a substitute.
+
+Plain upstream `0.9.5` does not carry the canonical fork identity required for
+Full-package selection, cache reuse, or network release lookup. An eligible
+matching local executable, or an explicit `HERDR_REMOTE_BINARY`, takes priority
+over Full, cache, and network resolution.
+
+When a verified local cache is unavailable, an exact compatible fork release
+may be selected after its metadata and checksum are reviewed. For an offline
+Full package, set `HERDR_FULL_PACKAGE` to the Full archive path before attach:
+
+```bash
+HERDR_FULL_PACKAGE="$PWD/herdr-$VERSION-full.tar.gz" \
+  herdr --remote TARGET
+```
+
+The archive is inspected for target platform, architecture, version, member
+name, size, and SHA-256 before it is cached. Existing verified cache entries
+are reused. No upstream release is used as a fallback, and a failed download
+or copy does not publish a partial cache entry.
 
 ### Forward local ports
 
