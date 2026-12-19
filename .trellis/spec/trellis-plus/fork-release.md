@@ -63,3 +63,13 @@ Apply this contract when changing fork builds, application update behavior, remo
 Wrong: claim a plain local build has the retired wrapper's fork identity and release artifacts, or download an upstream asset for a remote machine solely because its base version matches.
 
 Correct: describe the actual local build and its metadata, and require an installed or explicitly supplied fork asset for remote bootstrap.
+
+## Offline Full archive
+
+1. Scope. Stage 03 consumes five already built fork packages offline. It does not install, publish or fetch them.
+2. Commands. Use `python3 scripts/release_full.py assemble VERSION OUTPUT TARGET=ARCHIVE ...` and `python3 scripts/release_full.py verify OUTPUT`. See [the build guide](../../../docs/fork-release.md) for the target names.
+3. Format. `herdr-<version>-full.tar.gz` contains schema 1 `manifest.json`, unchanged archives under `packages/`, and license copies under `licenses/<target>/<original-path>`. Compare the complete version, target, platform, architecture, byte sizes and SHA-256 values before reuse.
+4. Errors. Reject missing or extra Full files, wrong CPU headers, incomplete ConPTY, inconsistent digests and truncated gzip streams. Never overwrite an existing output.
+5. Examples. Both Linux and macOS use x86_64 and aarch64 tarballs. Windows x86_64 requires the complete ZIP with both OpenConsole architectures.
+6. Tests. Run `python3 -m unittest scripts.test_release_full` for fixture checks including CLI round trips and isolated extraction.
+7. Trust. Manifest consistency alone cannot establish provenance. Verify trusted source checksums separately before assembly or deployment.

@@ -31,3 +31,26 @@ Use the complete version unchanged in the Git tag, archive names and checksum en
 The former fork release wrapper is retired. The build commands above produce a local executable; they do not by themselves create the former multi-target archives, checksums, release notes or license inventories. When downloading an existing fork release, verify its published checksum before extraction. Retain applicable licenses and notices when preparing a distribution by other means.
 
 For remote connections, use an installed compatible fork binary or the explicit `HERDR_REMOTE_BINARY` override. On Windows the override must be a complete fork ZIP with `herdr.exe` and `conpty/` at its root; a standalone executable is not sufficient. Do not substitute an upstream binary merely because its base version matches.
+
+## Offline full package
+
+The five ordinary, versioned packages can be assembled without network access:
+
+```sh
+python3 scripts/release_full.py assemble "$VERSION" "herdr-$VERSION-full.tar.gz" \
+  linux-x86_64=herdr-$VERSION-linux-x86_64.tar.gz \
+  linux-aarch64=herdr-$VERSION-linux-aarch64.tar.gz \
+  macos-x86_64=herdr-$VERSION-macos-x86_64.tar.gz \
+  macos-aarch64=herdr-$VERSION-macos-aarch64.tar.gz \
+  windows-x86_64=herdr-$VERSION-windows-x86_64.zip
+```
+
+The assembler verifies names, archive integrity, ELF/Mach-O/PE architectures,
+and the complete Windows ConPTY manifest before writing. The full archive keeps
+each original package byte-for-byte under `packages/`, plus `manifest.json` and
+license copies at their original relative paths. It rejects unsafe paths,
+missing files, corruption and inconsistent metadata. Extract ordinary packages
+and the full archive into separate fresh child directories beside any existing
+native entry; the verification tool does not write paths from the manifest.
+Verify an already assembled package with
+`python3 scripts/release_full.py verify herdr-$VERSION-full.tar.gz`.
