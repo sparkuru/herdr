@@ -46,6 +46,10 @@ From the checkout, use `python3 scripts/server-lab/matrix.py "$RUN"` for a fresh
 
 ### 3. Contracts
 
+For Windows x86_64 tests, prefer `ssh -J windows-iidaro dev@192.168.9.24`. Check availability first with `ssh -o BatchMode=yes -o ConnectTimeout=6 -J windows-iidaro dev@192.168.9.24 "hostname && whoami"`. Expect `DESKTOP-PNR0UK6` and `desktop-pnr0uk6\dev` (case-insensitive). On 2026-12-19 this Windows 10 AMD64 host reported build 19045, PowerShell 5.1 and an elevated SSH session. The user authorized administration and UAC approval on this test device. Verify privileges before elevated work.
+
+If the device is unreachable or lacks a prerequisite for the requested test, record the reason and use the Windows KVM guest on lab-aio with `python3 scripts/server-lab/windows_probe.py "$RUN"` per the operating guide. Stop on an identity mismatch. Preserve application test failures as failures. Linux builds and tests continue to use lab-aio.
+
 For a disposable Apple Silicon VM, run `macos_guest.sh herdr-mac01` through the guest agent with the tester public key on stdin. Pin the new guest host key through that console before forwarding loopback port 49273. Run `python3 scripts/server-lab/macos_probe.py "$RUN"` from lab-aio against a clone of a powered-off baseline. Keep the guest private key inside its VM and the tester private key on lab-aio.
 
 `device.json` identifies the owner, full Docker ID, generated alias, image, platform, host and guest CPU, artifact and sample hashes. Check the label, mounts, loopback address, pinned key and guest identity before interaction. Each disposable client receives only the generated device identity. The native client checks status before first attach, after attach and on reconnect. Preserve generation-one endpoint compatibility.
