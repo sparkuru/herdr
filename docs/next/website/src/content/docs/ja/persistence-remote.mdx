@@ -166,6 +166,73 @@ Linux/macOS ホストでは、プラットフォームが一致すれば条件�
 HERDR_REMOTE_BINARY=target/release/herdr herdr --remote workbox
 ```
 
+### 保存先と操作ごとの確認
+
+| 対象 | 既定のルート | 管理対象のプログラム | 移行元 |
+| --- | --- | --- | --- |
+| ローカルユーザー | `~/.herdr/` | `~/.herdr/packages/installed/<version>/herdr` | `~/.config/herdr/` |
+| SSH 接続先のユーザー | 接続先ユーザーの `~/.herdr/` | 接続先ユーザーの `~/.herdr/packages/installed/<version>/herdr` | 接続先ユーザーの `~/.config/herdr/` |
+| 保存先を明示した場合 | `HERDR_HOME` | `$HERDR_HOME/packages/installed/<version>/herdr` | ログインユーザーの従来の設定・データディレクトリ |
+
+`HERDR_HOME` は、その実行時の管理ルートだけを変更します。他のユーザーのファイルの削除、無関係な移行元の使用、別のインストールの置き換えを許可するものではありません。状態の照会や移行内容の確認では、プログラムのアップロード、サーバーの起動、データのコピーは行いません。
+
+次の操作は個別に確認します。
+
+1. **リモートへのアップロード**。対話モードで `herdr --remote TARGET` を実行すると、互換性のあるフォークの実行ファイルをコピーする前に確認を求められます。スクリプトや非対話モードでは、接続先にプログラムがないとコマンドは失敗します。上流版を自動でダウンロードすることはありません。
+2. **データの移行**。まず `herdr migration inspect` で内容を確認します。`accept` は既存のファイルを上書きせず、対象ファイルをコピーします。`decline` はコピーを見送り、同じ移行元と移行先の組み合わせでは以後確認を省略します。後から移行するには `herdr migration accept` を実行します。
+   競合だけが残った場合、対話モードでは移行先の既存ファイルを使って起動します。移行は保留のままなので、再び確認を求められることがあります。`herdr migration inspect` で競合を調べ、両方のファイルをバックアップしてから解決してください。稼働中のサーバーのセッションファイルは置き換えないでください。解決後に `herdr migration accept` を再実行します。コピーが完了していない場合、このコマンドはゼロ以外の終了コードを返します。
+3. **アンインストール**。プログラムの削除計画を確認し、そのダイジェストを指定して承認します。ユーザーデータの削除には別の計画とダイジェストの確認が必要です。
+
+### 停止とアンインストール
+
+次のコマンドは選択したユーザーのセッションだけを停止します。先に作業内容を保存してください。
+
+```bash
+herdr server stop --all
+herdr --remote TARGET server stop --all
+```
+
+ローカルまたは SSH 接続先のアンインストール計画を確認し、返されたダイジェストを `PLAN_DIGEST` に指定して承認します。
+
+```bash
+herdr uninstall --inspect --json
+herdr uninstall --confirm PLAN_DIGEST
+
+herdr --remote TARGET uninstall --inspect --json
+herdr --remote TARGET uninstall --confirm PLAN_DIGEST
+```
+
+プログラムだけを削除すると、Herdr のデータと移行時の選択は残ります。データも削除する場合は、両方の計画を確認し、それぞれのダイジェストを指定します。
+
+```bash
+herdr uninstall --inspect --purge-data --json
+herdr uninstall --purge-data \
+  --confirm PLAN_DIGEST --confirm-data DATA_PLAN_DIGEST
+
+herdr --remote TARGET uninstall --inspect --purge-data --json
+herdr --remote TARGET uninstall --purge-data \
+  --confirm PLAN_DIGEST --confirm-data DATA_PLAN_DIGEST
+```
+
+プログラムだけを削除すると、`status --json` は管理対象のインストールがないことを示します。再インストールして移行内容を再確認しても、移行を断った記録は残り、元の移行元が削除対象になることもありません。データの削除前後に、無関係なプロジェクトファイルと移行元を確認してください。
+
+アンインストールできるのは、インストール台帳に登録が 1 件だけある Unix の管理対象プログラムです。複数のバージョンがあり対象を特定できない場合は処理を拒否します。OS の標準機能で導入したプログラム、未知のファイル、Windows の単体ファイルは残ります。セッションが稼働中の場合は、先に `server stop --all` を実行してください。停止によってデータの削除計画が変わることがあるため、再度計画を確認し、新しいダイジェストで承認してください。
+
+### フォークのパッケージとオフラインでの入手元
+
+リモートインストールには互換性のあるフォークだけを使用できます。`HERDR_REMOTE_BINARY` で Unix の実行ファイルを指定できます。Windows には `herdr.exe` と `conpty/` を含む完全なフォーク ZIP が必要です。
+
+上流版の `0.9.5` には、Full パッケージの選択、キャッシュの再利用、ネットワーク経由のリリース検索に必要なフォーク識別情報がありません。条件に合うローカル実行ファイルや明示した `HERDR_REMOTE_BINARY` は、Full パッケージ、キャッシュ、ネットワークよりも優先されます。
+
+検証済みのローカルキャッシュがない場合は、メタデータとチェックサムを確認したうえで、条件に完全に一致するフォークのリリースを選択できます。オフラインで Full パッケージを使うには、接続前に `HERDR_FULL_PACKAGE` にアーカイブのパスを指定します。
+
+```bash
+HERDR_FULL_PACKAGE="$PWD/herdr-$VERSION-full.tar.gz" \
+  herdr --remote TARGET
+```
+
+キャッシュに保存する前に、対象のプラットフォーム、アーキテクチャ、バージョン、アーカイブ内のファイル名、サイズ、SHA-256 を確認します。検証済みのキャッシュがあれば再利用します。上流版へのフォールバックは行いません。ダウンロードやコピーが失敗しても、不完全なファイルがキャッシュとして使われることはありません。
+
 ### ローカルポートの転送
 
 Unix クライアントでは、別のターミナルで `herdr --remote workbox ports 8080:3000` を実行します。実行中は `http://127.0.0.1:8080/` からリモートの `127.0.0.1:3000` のサービスにアクセスできます。起動時のポートの組み合わせは省略することも複数指定することもできます。Herdr はサーバーを起動せずにリモートにインストール済みのバイナリを確認します。
