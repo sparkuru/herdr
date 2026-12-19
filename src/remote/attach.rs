@@ -29,6 +29,8 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[path = "attach/deploy.rs"]
+mod deploy;
 #[path = "attach/packages.rs"]
 mod packages;
 
@@ -82,6 +84,7 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
     );
     let prepared_remote =
         prepare_remote_herdr(&remote_ssh, remote.live_handoff, require_surface_interest)?;
+    deploy::handle_remote_migration(&remote_ssh, &prepared_remote.remote_herdr)?;
     ensure_remote_server_ready(
         &remote_ssh,
         &prepared_remote.remote_herdr,
@@ -311,6 +314,7 @@ impl SavedSshSetup {
         } = self;
         let prepared =
             prepare_discovered_remote_herdr(&ssh, remote_herdr, &candidates, false, true)?;
+        deploy::handle_remote_migration(&ssh, &prepared.remote_herdr)?;
         ensure_remote_server_ready(
             &ssh,
             &prepared.remote_herdr,
@@ -559,7 +563,6 @@ impl RemoteExecutable {
 
 #[derive(Debug, Clone)]
 pub(super) struct RemoteHerdr {
-    install_suffix: String,
     executable: RemoteExecutable,
     resolved_executable: Option<String>,
     platform: RemotePlatform,
@@ -577,18 +580,16 @@ impl RemoteHerdr {
     }
 
     fn for_platform(platform: RemotePlatform) -> Self {
-        let (install_suffix, executable) = if platform.is_windows() {
-            (
-                String::new(),
-                RemoteExecutable::WindowsPath("herdr.exe".to_string()),
-            )
+        let executable = if platform.is_windows() {
+            RemoteExecutable::WindowsPath("herdr.exe".to_string())
         } else {
-            let install_suffix = ".local/bin/herdr".to_string();
-            let shell_path = format!("\"$HOME/{install_suffix}\"");
-            (install_suffix, RemoteExecutable::PosixShellPath(shell_path))
+            let shell_path = format!(
+                "\"${{HERDR_HOME:-$HOME/.herdr}}/packages/installed/{}/herdr\"",
+                current_version()
+            );
+            RemoteExecutable::PosixShellPath(shell_path)
         };
         Self {
-            install_suffix,
             executable,
             resolved_executable: None,
             platform,
@@ -1194,25 +1195,23 @@ impl RemoteSsh {
         }
     }
 
-    fn install_herdr(&self, remote_herdr: &RemoteHerdr, source_path: &Path) -> io::Result<()> {
-        let output = self.sh_output(&remote_install_prepare_script(remote_herdr))?;
-        if !output.status.success() {
-            return Err(command_failed("remote install preparation failed", &output));
-        }
-        let (tmp_path, dest_path) = parse_remote_install_paths(&output.stdout)?;
-
+    fn install_herdr(&self, _remote_herdr: &RemoteHerdr, source_path: &Path) -> io::Result<String> {
+        let version = current_version();
+        let digest = crate::checksum::file_sha256(source_path)?;
+        let mut source = File::open(source_path)?;
         let mut child = self
             .command()
-            .arg(remote_install_stream_command(&tmp_path))
+            .arg(posix_remote_output_command(&posix_base64_command(
+                &remote_install_script(&version, &digest),
+            )))
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
             .map_err(|err| {
                 io::Error::new(err.kind(), format!("failed to start ssh install: {err}"))
             })?;
 
-        let mut source = File::open(source_path)?;
         let copy_result = if let Some(mut stdin) = child.stdin.take() {
             io::copy(&mut source, &mut stdin).map(|_| ())
         } else {
@@ -1221,16 +1220,14 @@ impl RemoteSsh {
                 "ssh install stdin missing",
             ))
         };
-        let status = child.wait()?;
+        let mut output = child.wait_with_output().map_err(|err| {
+            io::Error::new(err.kind(), format!("failed to collect ssh install: {err}"))
+        })?;
         copy_result?;
-
+        let status = output.status;
+        normalize_remote_stdout(&mut output.stdout, status.success())?;
         if status.success() {
-            let output = self.sh_output(&remote_install_commit_script(&tmp_path, &dest_path))?;
-            if output.status.success() {
-                Ok(())
-            } else {
-                Err(command_failed("remote install commit failed", &output))
-            }
+            parse_remote_install_result(&output.stdout)
         } else {
             Err(io::Error::other(format!(
                 "remote install exited with {status}"
@@ -1386,51 +1383,76 @@ fn normalize_remote_stdout(stdout: &mut Vec<u8>, command_succeeded: bool) -> io:
     Ok(())
 }
 
-fn remote_install_prepare_script(remote_herdr: &RemoteHerdr) -> String {
+fn remote_install_script(version: &str, digest: &str) -> String {
+    let relative = match deploy::managed_install_relative_path(version) {
+        Ok(path) => path,
+        Err(error) => return format!("printf '%s\\n' {} >&2; exit 64", shell_quote(&error)),
+    };
+    let relative_dir = match relative.parent() {
+        Some(path) => path,
+        None => return "exit 64".to_string(),
+    };
     format!(
         r#"set -eu
-dest="$HOME/{install_suffix}"
-dir="${{dest%/*}}"
+umask 077
+root=${{HERDR_HOME:-$HOME/.herdr}}
+case "$root" in /*) ;; *) exit 74 ;; esac
+case "$root" in "/"|*/../*|*/..|*/./*|*/.) exit 74 ;; esac
+for component in "$root" "$root/packages" "$root/packages/installed"; do
+    [ ! -L "$component" ] || exit 74
+done
+dir="$root/{relative_dir}"
 mkdir -p "$dir"
-tmp="${{dest}}.tmp.$$"
-printf '%s\0%s\0' "$tmp" "$dest"
+for component in "$root" "$root/packages" "$root/packages/installed" "$root/{relative_dir}"; do
+    [ ! -L "$component" ] || exit 74
+done
+dest="$root/{relative}"
+if [ -e "$dest" ] || [ -L "$dest" ]; then
+    exit 73
+fi
+tmp=$(mktemp "$dir/.herdr-upload.XXXXXX")
+published=0
+cleanup() {{
+    status=$?
+    rm -f "$tmp"
+    if [ "$published" -eq 1 ]; then rm -f "$dest"; fi
+    exit "$status"
+}}
+trap cleanup EXIT HUP INT TERM
+cat <&3 >"$tmp"
+if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$tmp" | awk '{{print $1}}')
+elif command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 "$tmp" | awk '{{print $1}}')
+else
+    exit 75
+fi
+[ "$actual" = {digest} ]
+chmod 755 "$tmp"
+ln "$tmp" "$dest"
+published=1
+"$dest" installation record --version {version} --path "$dest" --sha256 "$actual"
+rm -f "$tmp"
+published=0
+trap - EXIT HUP INT TERM
+printf '%s\0' "$dest"
 "#,
-        install_suffix = remote_herdr.install_suffix
+        relative = relative.display(),
+        relative_dir = relative_dir.display(),
+        digest = shell_quote(digest),
+        version = shell_quote(version),
     )
 }
 
-fn parse_remote_install_paths(stdout: &[u8]) -> io::Result<(String, String)> {
-    let mut parts = stdout.split(|byte| *byte == 0);
-    let tmp_path = parts.next().unwrap_or_default();
-    let dest_path = parts.next().unwrap_or_default();
-    if tmp_path.is_empty() || dest_path.is_empty() {
+fn parse_remote_install_result(stdout: &[u8]) -> io::Result<String> {
+    let path = stdout.split(|byte| *byte == 0).next().unwrap_or_default();
+    if path.is_empty() {
         return Err(io::Error::other(
-            "remote install preparation did not return destination paths",
+            "remote install did not return its published path",
         ));
     }
-    let tmp_path = String::from_utf8(tmp_path.to_vec()).map_err(|err| {
-        io::Error::other(format!(
-            "remote install temporary path is not valid UTF-8: {err}"
-        ))
-    })?;
-    let dest_path = String::from_utf8(dest_path.to_vec()).map_err(|err| {
-        io::Error::other(format!(
-            "remote install destination path is not valid UTF-8: {err}"
-        ))
-    })?;
-    Ok((tmp_path, dest_path))
-}
-
-fn remote_install_stream_command(tmp_path: &str) -> String {
-    format!("tee {}", shell_quote(tmp_path))
-}
-
-fn remote_install_commit_script(tmp_path: &str, dest_path: &str) -> String {
-    format!(
-        "set -eu\nchmod 755 {tmp_path}\nmv {tmp_path} {dest_path}\n",
-        tmp_path = shell_quote(tmp_path),
-        dest_path = shell_quote(dest_path)
-    )
+    String::from_utf8(path.to_vec())
+        .map_err(|error| io::Error::other(format!("remote install path is not UTF-8: {error}")))
 }
 
 fn windows_remote_install_prepare_command() -> String {
@@ -1639,11 +1661,7 @@ fn prepare_discovered_remote_herdr(
             });
         }
     }
-
-    if override_binary.is_none()
-        && !local_binary_can_seed_remote(&remote_herdr.platform)
-        && !remote_release_download_enabled()
-    {
+    if !packages::can_resolve_install_source(&remote_herdr.platform, override_binary.as_deref())? {
         return Err(missing_fork_install_source(&remote_herdr.platform));
     }
 
@@ -1660,17 +1678,17 @@ fn prepare_discovered_remote_herdr(
             require_surface_interest,
         )?;
     }
-    if !stop_after_install_approved {
-        confirm_remote_install(
-            &ssh.destination(),
-            &remote_herdr,
-            &install_source_description(&remote_herdr.platform, override_binary.as_deref()),
-        )?;
-    }
+    confirm_remote_install(
+        ssh,
+        &ssh.destination(),
+        &remote_herdr,
+        &install_source_description(&remote_herdr.platform, override_binary.as_deref()),
+    )?;
     let source = resolve_install_source(&remote_herdr.platform, override_binary)?;
     let install_result = ssh.install_herdr(&remote_herdr, &source.path);
     source.cleanup();
-    install_result?;
+    let installed_path = install_result?;
+    let remote_herdr = remote_herdr.with_posix_path(&installed_path);
 
     if !remote_binary_supports_endpoint_requirement(ssh, &remote_herdr, require_surface_interest)? {
         return Err(io::Error::other(format!(
@@ -1731,8 +1749,7 @@ fn prepare_windows_remote_herdr(
             }
         }
     }
-
-    if override_package.is_none() && !remote_release_download_enabled() {
+    if !packages::can_resolve_install_source(&remote_herdr.platform, override_package.as_deref())? {
         return Err(missing_fork_install_source(&remote_herdr.platform));
     }
 
@@ -1746,13 +1763,12 @@ fn prepare_windows_remote_herdr(
     } else {
         false
     };
-    if !stop_after_install_approved {
-        confirm_remote_install(
-            &ssh.destination(),
-            &remote_herdr,
-            &install_source_description(&remote_herdr.platform, override_package.as_deref()),
-        )?;
-    }
+    confirm_remote_install(
+        ssh,
+        &ssh.destination(),
+        &remote_herdr,
+        &install_source_description(&remote_herdr.platform, override_package.as_deref()),
+    )?;
     // Windows needs the complete package, including its app-local ConPTY runtime.
     let source = resolve_install_source(&remote_herdr.platform, override_package)?;
     let install_result = (|| {
@@ -2035,7 +2051,12 @@ emit() {
     fi
 }
 if [ -n "$home" ]; then
-    emit "$home/.local/bin/herdr"
+        root=${HERDR_HOME:-$home/.herdr}
+        case "$root" in /*) ;; *) root="$home/.herdr" ;; esac
+        for installed in "$root"/packages/installed/*/herdr; do
+            [ -f "$installed" ] && [ ! -L "$installed" ] && emit "$installed"
+        done
+        emit "$home/.local/bin/herdr"
 fi
 "#,
     );
@@ -2231,10 +2252,6 @@ fn install_source_description_for(
             platform.asset_key()
         )
     }
-}
-
-fn remote_release_download_enabled() -> bool {
-    true
 }
 
 fn missing_fork_install_source(platform: &RemotePlatform) -> io::Error {
@@ -2790,7 +2807,7 @@ fn warn_if_remote_bin_not_on_path(ssh: &RemoteSsh) -> io::Result<()> {
     }
 
     eprintln!(
-        "herdr: installed remote binary to ~/.local/bin/herdr, but the remote shell does not resolve `herdr` to that path"
+        "herdr: installed remote binary under HERDR_HOME/packages/installed; the native `herdr` PATH was not changed"
     );
     Ok(())
 }
@@ -2800,7 +2817,7 @@ fn remote_shell_resolves_managed_install(stdout: &str) -> bool {
         .lines()
         .next()
         .map(str::trim)
-        .is_some_and(|path| path.ends_with("/.local/bin/herdr"))
+        .is_some_and(|path| path.contains("/packages/installed/") && path.ends_with("/herdr"))
 }
 
 #[cfg(test)]
@@ -2861,6 +2878,7 @@ fn read_remote_confirmation(reader: &mut impl io::BufRead, default: bool) -> io:
 }
 
 fn confirm_remote_install(
+    ssh: &RemoteSsh,
     target: &str,
     remote_herdr: &RemoteHerdr,
     source_description: &str,
@@ -2878,6 +2896,37 @@ fn confirm_remote_install(
         current_version(),
         remote_herdr.platform.asset_key()
     );
+    if !remote_herdr.platform.is_windows() {
+        let preview = ssh.sh_output(&format!(
+            "root=${{HERDR_HOME:-$HOME/.herdr}}; case \"$root\" in /*) ;; *) root=\"$HOME/.herdr\" ;; esac; dest=\"$root/packages/installed/{}/herdr\"; printf '%s\\0%s\\0%s\\0%s\\0' \"$(hostname)\" \"$(id -un)\" \"$dest\" {}",
+            current_version(),
+            shell_quote(&current_version())
+        ))?;
+        if !preview.status.success() {
+            return Err(command_failed("remote install preview failed", &preview));
+        }
+        let preview_text = String::from_utf8_lossy(&preview.stdout);
+        let mut fields = preview_text.split('\0');
+        let host = fields.next().unwrap_or("unknown");
+        let user = fields.next().unwrap_or("unknown");
+        let path = fields.next().unwrap_or("unknown");
+        let version = fields.next().unwrap_or("unknown");
+        if host.is_empty()
+            || user.is_empty()
+            || !path.starts_with('/')
+            || version != current_version()
+            || !path.ends_with(&format!("/packages/installed/{version}/herdr"))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "remote install preview did not return an exact host, user, path, and version",
+            ));
+        }
+        eprintln!(
+            "target identity: host={} user={} path={} version={}",
+            host, user, path, version
+        );
+    }
     eprint!(
         "Install {} to {}? [Y/n] ",
         source_description,
@@ -2897,7 +2946,7 @@ fn confirm_remote_install(
 
 fn posix_remote_api_discovery_script(platform: &RemotePlatform, session: &str) -> String {
     format!(
-        r#"set -f
+        r#"set +f
 candidates=$(
 command -v herdr
 {discovery}
@@ -3693,6 +3742,9 @@ pub(crate) use maintenance::run_remote_stop_all;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
 
     #[cfg(unix)]
     #[test]
@@ -4618,6 +4670,155 @@ mod tests {
     }
 
     #[test]
+    fn remote_install_script_is_single_streamed_no_replace_transaction() {
+        let version = current_version();
+        let script = remote_install_script(&version, "abc");
+        assert!(script.contains("umask 077"));
+        assert!(script.contains("mktemp"));
+        assert!(script.contains("cat <&3"));
+        assert!(!script.contains("tee "));
+        assert!(script.contains("sha256sum"));
+        assert!(script.contains("shasum -a 256"));
+        assert!(script.contains("ln \"$tmp\" \"$dest\""));
+        assert!(script.contains("published=1"));
+    }
+
+    #[cfg(unix)]
+    fn run_local_install_script(root: &Path, payload: &[u8], digest: &str) -> Output {
+        use std::io::Write as _;
+        use std::process::Stdio;
+
+        let script = remote_install_script(&current_version(), digest);
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(posix_base64_command(&script))
+            .env("HERDR_HOME", root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("local deployment shell");
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(payload);
+        }
+        child.wait_with_output().expect("local deployment result")
+    }
+
+    #[cfg(unix)]
+    fn local_install_fixture_root(label: &str) -> PathBuf {
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "herdr-attach-deploy-{label}-{}-{suffix}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("fixture root");
+        root
+    }
+
+    #[cfg(unix)]
+    fn local_install_payload(exit_status: u8) -> Vec<u8> {
+        format!("#!/bin/sh\nif [ \"$1\" = installation ]; then exit {exit_status}; fi\nexit 0\n")
+            .into_bytes()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_install_rejects_truncated_payload_then_retries_without_temp_files() {
+        use sha2::{Digest as _, Sha256};
+
+        let root = local_install_fixture_root("retry");
+        let payload = local_install_payload(0);
+        let digest = format!("{:x}", Sha256::digest(&payload));
+        let truncated = &payload[..payload.len() - 1];
+        let failed = run_local_install_script(&root, truncated, &digest);
+        assert!(!failed.status.success());
+        let path = root
+            .join("packages")
+            .join("installed")
+            .join(current_version())
+            .join("herdr");
+        assert!(!path.exists());
+        let succeeded = run_local_install_script(&root, &payload, &digest);
+        assert!(succeeded.status.success());
+        assert!(path.is_file());
+        assert_eq!(
+            fs::read_dir(path.parent().expect("install directory"))
+                .expect("install entries")
+                .count(),
+            1
+        );
+        fs::remove_dir_all(root).expect("remove retry fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_install_rolls_back_when_inventory_executable_fails() {
+        use sha2::{Digest as _, Sha256};
+
+        let root = local_install_fixture_root("record-failure");
+        let payload = local_install_payload(23);
+        let digest = format!("{:x}", Sha256::digest(&payload));
+        let output = run_local_install_script(&root, &payload, &digest);
+        assert!(!output.status.success());
+        let directory = root
+            .join("packages")
+            .join("installed")
+            .join(current_version());
+        assert!(!directory.join("herdr").exists());
+        assert_eq!(
+            fs::read_dir(&directory).expect("install entries").count(),
+            0
+        );
+        fs::remove_dir_all(root).expect("remove record failure fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_install_preserves_preexisting_destination() {
+        use sha2::{Digest as _, Sha256};
+
+        let root = local_install_fixture_root("existing");
+        let directory = root
+            .join("packages")
+            .join("installed")
+            .join(current_version());
+        fs::create_dir_all(&directory).expect("install directory");
+        let path = directory.join("herdr");
+        fs::write(&path, b"existing").expect("existing executable");
+        let payload = local_install_payload(0);
+        let digest = format!("{:x}", Sha256::digest(&payload));
+        let output = run_local_install_script(&root, &payload, &digest);
+        assert!(!output.status.success());
+        assert_eq!(fs::read(&path).expect("existing bytes"), b"existing");
+        assert_eq!(
+            fs::read_dir(&directory).expect("install entries").count(),
+            1
+        );
+        fs::remove_dir_all(root).expect("remove existing fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_install_rejects_symlinked_managed_ancestor() {
+        use sha2::{Digest as _, Sha256};
+        use std::os::unix::fs::symlink;
+
+        let root = local_install_fixture_root("symlink");
+        let outside = local_install_fixture_root("symlink-target");
+        symlink(&outside, root.join("packages")).expect("packages symlink");
+        let payload = local_install_payload(0);
+        let digest = format!("{:x}", Sha256::digest(&payload));
+        let output = run_local_install_script(&root, &payload, &digest);
+        assert!(!output.status.success());
+        assert!(!outside.join("installed").exists());
+        fs::remove_dir_all(root).expect("remove symlink fixture");
+        fs::remove_dir_all(outside).expect("remove symlink target fixture");
+    }
+
+    #[test]
     fn remote_ssh_commands_compress_without_managed_config() {
         let ssh = RemoteSsh {
             target: "example".to_string(),
@@ -4635,43 +4836,6 @@ mod tests {
 
         assert_eq!(args, vec!["-C", "-T", "example"]);
         assert_eq!(ssh.scp_command().get_args().collect::<Vec<_>>(), vec!["-C"]);
-    }
-
-    #[test]
-    fn remote_install_stream_command_avoids_shell_c_wrapper() {
-        let command = remote_install_stream_command("/home/a b/.local/bin/herdr.tmp.123");
-
-        assert_eq!(command, "tee '/home/a b/.local/bin/herdr.tmp.123'");
-    }
-
-    #[test]
-    fn remote_install_prepare_and_commit_scripts_quote_paths() {
-        let remote_herdr = RemoteHerdr::for_platform(RemotePlatform {
-            os: "linux",
-            arch: "x86_64",
-        });
-        let prepare = remote_install_prepare_script(&remote_herdr);
-
-        assert!(prepare.contains("mkdir -p \"$dir\""));
-        assert!(prepare.contains("printf '%s\\0%s\\0' \"$tmp\" \"$dest\""));
-        assert_eq!(
-            parse_remote_install_paths(b"/home/a b/herdr.tmp.42\0/home/a b/herdr\0").unwrap(),
-            (
-                "/home/a b/herdr.tmp.42".to_string(),
-                "/home/a b/herdr".to_string()
-            )
-        );
-        assert_eq!(
-            parse_remote_install_paths(b"/home/a b\n/herdr.tmp.42\0/home/a b\n/herdr\0").unwrap(),
-            (
-                "/home/a b\n/herdr.tmp.42".to_string(),
-                "/home/a b\n/herdr".to_string()
-            )
-        );
-        assert_eq!(
-            remote_install_commit_script("/home/a b/herdr.tmp.42", "/home/a b/herdr"),
-            "set -eu\nchmod 755 '/home/a b/herdr.tmp.42'\nmv '/home/a b/herdr.tmp.42' '/home/a b/herdr'\n"
-        );
     }
 
     #[test]
@@ -5525,11 +5689,12 @@ function Get-Process {
             os: "linux",
             arch: "x86_64",
         });
+        let executable = remote_herdr.executable.display();
         for session in ["default", "agents"] {
             assert_eq!(
                 remote_api_bridge_command(&remote_herdr, session, false),
                 posix_remote_output_command(&format!(
-                    "exec \"$HOME/.local/bin/herdr\" --session {session} remote-api-bridge"
+                    "exec {executable} --session {session} remote-api-bridge"
                 ))
             );
         }
@@ -5560,15 +5725,18 @@ function Get-Process {
             os: "linux",
             arch: "x86_64",
         });
+        let executable = remote_herdr.executable.display();
         assert_eq!(
             remote_herdr
                 .executable
                 .bridge_command(crate::session::DEFAULT_SESSION_NAME),
-            "printf '\\n%s\\n' 'herdr-remote-output-ready:1'\nexec \"$HOME/.local/bin/herdr\" remote-client-bridge"
+            format!(
+                "printf '\\n%s\\n' 'herdr-remote-output-ready:1'\nexec {executable} remote-client-bridge"
+            )
         );
         assert_eq!(
             remote_herdr.executable.saved_bridge_command("agents"),
-            "exec \"$HOME/.local/bin/herdr\" --session agents remote-client-bridge </dev/null"
+            format!("exec {executable} --session agents remote-client-bridge </dev/null")
         );
     }
 
@@ -5746,11 +5914,16 @@ function Get-Process {
 
     #[test]
     fn remote_shell_path_warning_accepts_managed_install() {
-        assert!(remote_shell_resolves_managed_install(
+        assert!(remote_shell_resolves_managed_install(&format!(
+            "/home/can/.herdr/packages/installed/{}/herdr\n",
+            current_version()
+        )));
+        assert!(remote_shell_resolves_managed_install(&format!(
+            "/Users/can/.herdr/packages/installed/{}/herdr\n",
+            current_version()
+        )));
+        assert!(!remote_shell_resolves_managed_install(
             "/home/can/.local/bin/herdr\n"
-        ));
-        assert!(remote_shell_resolves_managed_install(
-            "/Users/can/.local/bin/herdr\n"
         ));
         assert!(!remote_shell_resolves_managed_install(
             "/usr/local/bin/herdr\n"

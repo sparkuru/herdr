@@ -39,11 +39,27 @@ case "$last" in
     'tee '*) cat >/dev/null; exit 0 ;;
 esac
 case "$last" in
+    *'base64 --decode'*)
+        encoded=${last#*echo }
+        encoded=${encoded%% |*}
+        decoded=$(printf '%s' "$encoded" | base64 -d 2>/dev/null)
+        case "$decoded" in
+            *'installation record'*)
+                cat >/dev/null
+                echo install >>"$FAKE_ROOT/actions"
+                touch "$FAKE_ROOT/installed"
+                printf '\n%s\n%s\000' 'herdr-remote-output-ready:1' "$FAKE_INSTALL_PATH"
+                exit 0 ;;
+        esac ;;
+esac
+case "$last" in
     *'herdr-remote-output-ready:1'*) script=$last ;;
     *) script=$(cat) ;;
 esac
 printf '\n%s\n' 'herdr-remote-output-ready:1'
 case "$script" in
+    *'$(hostname)'*)
+        printf '%s\000%s\000%s\000%s\000' fake-host remote-user "$FAKE_INSTALL_PATH" "$FAKE_VERSION" ;;
     *'uname -s'*) echo platform >>"$FAKE_ROOT/probes"; uname -s; uname -m ;;
     *'version='*)
         echo candidates >>"$FAKE_ROOT/probes"
@@ -191,6 +207,15 @@ fn setup_options(
         if strict_host_key_failure { "yes" } else { "no" },
     );
     command.env("FAKE_WINDOWS", if options.windows { "yes" } else { "no" });
+    let fake_version = serde_json::from_slice::<serde_json::Value>(&status.stdout)
+        .ok()
+        .and_then(|value| value["version"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    command.env("FAKE_VERSION", &fake_version);
+    command.env(
+        "FAKE_INSTALL_PATH",
+        format!("/home/remote/.herdr/packages/installed/{fake_version}/herdr"),
+    );
     command.env(
         "FAKE_WINDOWS_TRANSPORT_FAILURE",
         if options.windows_transport_failure {
@@ -240,6 +265,7 @@ fn setup_options(
     });
     let mut output = String::new();
     let mut prompts = 0;
+    let mut answers = answer.lines();
     let mut timed_out = false;
     let mut picked = false;
     loop {
@@ -253,13 +279,11 @@ fn setup_options(
                 }
                 let count = output.matches("[y/N]").count() + output.matches("[Y/n]").count();
                 if count > prompts {
-                    writer
-                        .write_all(if prompts == 0 {
-                            answer.as_bytes()
-                        } else {
-                            b"n\n"
-                        })
-                        .unwrap();
+                    let response = answers
+                        .next()
+                        .map(|line| format!("{line}\n"))
+                        .unwrap_or_else(|| "n\n".to_string());
+                    writer.write_all(response.as_bytes()).unwrap();
                     writer.flush().unwrap();
                     prompts = count;
                 }
@@ -668,9 +692,9 @@ fn machine_add_reports_strict_host_key_failure() {
 }
 
 #[test]
-fn machine_setup_old_install_requires_one_explicit_stop_approval() {
-    let result = setup("old", "y\n", false);
-    assert_eq!(result.prompts, 1, "{}", result.output);
+fn machine_setup_old_install_requires_separate_stop_and_upload_approval() {
+    let result = setup("old", "y\ny\n", false);
+    assert_eq!(result.prompts, 2, "{}", result.output);
     assert!(
         result
             .output
@@ -691,6 +715,20 @@ fn machine_setup_old_install_enter_cancels_without_remote_changes() {
     assert!(result.actions.is_empty(), "{}", result.output);
     assert!(
         result.output.contains("machine was not saved"),
+        "{}",
+        result.output
+    );
+}
+
+#[test]
+fn machine_setup_refusing_upload_after_stop_approval_does_nothing() {
+    let result = setup("old", "y\nn\n", false);
+    assert_eq!(result.prompts, 2, "{}", result.output);
+    assert!(result.actions.is_empty(), "{}", result.output);
+    assert!(
+        result
+            .output
+            .contains("remote herdr installation cancelled"),
         "{}",
         result.output
     );

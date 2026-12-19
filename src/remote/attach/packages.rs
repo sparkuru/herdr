@@ -92,6 +92,23 @@ pub(super) fn resolve_install_source(
     download_release_asset(platform).and_then(|source| materialize_for_platform(platform, source))
 }
 
+/// Check source eligibility without metadata, network, or user interaction.
+pub(super) fn can_resolve_install_source(
+    platform: &RemotePlatform,
+    override_path: Option<&Path>,
+) -> io::Result<bool> {
+    if let Some(path) = override_path {
+        return verify_explicit(platform, path.to_path_buf()).map(|_| true);
+    }
+    if !platform.is_windows() && *platform == RemotePlatform::local() {
+        let path = std::env::current_exe()?;
+        if !crate::update::is_package_manager_managed_exe_path(&path) {
+            return Ok(true);
+        }
+    }
+    Ok(canonical_fork_version(&crate::build_info::version()))
+}
+
 fn verify_explicit(platform: &RemotePlatform, path: PathBuf) -> io::Result<InstallSource> {
     if platform.is_windows() && path.extension().and_then(|value| value.to_str()) != Some("zip") {
         return Err(io::Error::new(

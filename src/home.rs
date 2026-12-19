@@ -37,15 +37,8 @@ pub fn explicit_install_inventory(
     version: &str,
     relative_paths: &[PathBuf],
 ) -> Result<Vec<OwnedInstallFile>, String> {
-    if std::env::var_os(HERDR_HOME_ENV_VAR)
-        .filter(|value| !value.is_empty())
-        .and_then(|value| {
-            let path = PathBuf::from(value);
-            path.is_absolute().then_some(path)
-        })
-        .is_none()
-    {
-        return Err("explicit install inventory requires an absolute HERDR_HOME".to_string());
+    if !layout().root.is_absolute() {
+        return Err("install inventory requires an absolute home".to_string());
     }
     if version.is_empty()
         || version == "."
@@ -105,6 +98,94 @@ pub fn explicit_install_inventory(
     file.write_all(&json)
         .map_err(|error| format!("failed to write install inventory: {error}"))?;
     Ok(inventory)
+}
+
+/// Hidden command used by an installed binary to publish its own ownership
+/// record after a no-replace remote installation.
+pub fn record_installation(args: &[String]) -> std::io::Result<()> {
+    let mut version = None;
+    let mut path = None;
+    let mut sha256 = None;
+    let mut remaining = args;
+    while let Some((flag, value)) = remaining.split_first_chunk::<2>() {
+        match flag[0].as_str() {
+            "--version" => version = Some(flag[1].clone()),
+            "--path" => path = Some(flag[1].clone()),
+            "--sha256" => sha256 = Some(flag[1].clone()),
+            _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "usage: herdr installation record --version <version> --path <path> --sha256 <sha256>")),
+        }
+        remaining = value;
+    }
+    if !remaining.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "usage: herdr installation record --version <version> --path <path> --sha256 <sha256>",
+        ));
+    }
+    let version = version.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "missing installation version",
+        )
+    })?;
+    let path = PathBuf::from(path.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "missing installation path",
+        )
+    })?);
+    let expected = sha256.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "missing installation digest",
+        )
+    })?;
+    if crate::build_info::version() != version {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "installation version does not match this executable",
+        ));
+    }
+    if path.file_name().and_then(|name| name.to_str()) != Some("herdr") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "installation path must end in herdr",
+        ));
+    }
+    let install_root = crate::config::packages_dir()
+        .join("installed")
+        .join(&version);
+    let relative = path.strip_prefix(&install_root).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "installation path is outside the managed version directory",
+        )
+    })?;
+    if relative != std::path::Path::new("herdr") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "installation path must be the managed herdr executable",
+        ));
+    }
+    let current_exe = std::env::current_exe()?;
+    if std::fs::canonicalize(&current_exe)? != std::fs::canonicalize(&path)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "installation record must be written by its own executable",
+        ));
+    }
+    let bytes = std::fs::read(&path)?;
+    use sha2::{Digest as _, Sha256};
+    let actual = format!("{:x}", Sha256::digest(bytes));
+    if actual != expected {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "installation digest does not match",
+        ));
+    }
+    let _ = explicit_install_inventory(&version, &[relative.to_path_buf()])
+        .map_err(std::io::Error::other)?;
+    Ok(())
 }
 
 fn validate_relative_install_path(path: &std::path::Path) -> Result<(), String> {

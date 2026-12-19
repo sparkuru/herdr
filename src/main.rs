@@ -528,6 +528,11 @@ fn main() -> io::Result<()> {
             }
         });
     }
+    if raw_args.get(1).map(String::as_str) == Some("installation")
+        && raw_args.get(2).map(String::as_str) == Some("record")
+    {
+        return home::record_installation(&raw_args[3..]);
+    }
     #[cfg(windows)]
     if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
         return result;
