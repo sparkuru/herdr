@@ -297,6 +297,10 @@ pub(crate) enum ClientShellAction {
     },
     ClipboardWrite(Vec<u8>),
     OpenSafeWebUrl(String),
+    PreviewFileLink {
+        params: crate::api::schema::PaneLinkActivateParams,
+        url: String,
+    },
     ActivateEndpoint {
         endpoint_id: ClientEndpointId,
         target: Option<ClientEndpointFocusTarget>,
@@ -723,7 +727,7 @@ pub(super) enum PendingEndpointKind {
         target: super::link_hover::LinkHoverTarget,
     },
     PaneLinkActivate {
-        pane_id: String,
+        params: crate::api::schema::PaneLinkActivateParams,
         inner_rect: Rect,
         fallback_events: Vec<crossterm::event::MouseEvent>,
     },
@@ -941,6 +945,7 @@ pub(crate) struct ClientShellState {
     pub(super) popup_terminal_id: Option<String>,
     pub(in crate::client) staged_image: Option<StagedPaneImage>,
     pub(super) dock_available: bool,
+    pub(super) terminal_link: Option<terminal_link::PendingLink>,
     pub(super) file_preview: Option<file_preview::FilePreview>,
     pub(super) preview_worker: preview_worker::PreviewWorker,
     pub(super) preview_profile: Result<(), &'static str>,
@@ -1149,6 +1154,7 @@ impl ClientShellState {
             popup_terminal_id: None,
             staged_image: None,
             dock_available: false,
+            terminal_link: None,
             file_preview: None,
             preview_worker: Default::default(),
             preview_profile: Err("Image preview requires Kitty graphics support."),
@@ -1409,6 +1415,7 @@ impl ClientShellState {
     }
 
     pub(super) fn reset_endpoint_projection(&mut self) {
+        self.clear_file_preview();
         self.hits = ShellHitMap::default();
         self.pane_surface = None;
         self.pending_pane_surface = None;
@@ -1502,7 +1509,15 @@ impl ClientShellState {
         if generation_changed {
             self.pending_pane_surface = None;
         }
-        if generation_changed || endpoint_boot_changed {
+        if generation_changed
+            || endpoint_boot_changed
+            || (self.link_preview_visible()
+                && self.snapshot.as_ref().is_some_and(|s| {
+                    s.focused_pane_id != snapshot.focused_pane_id
+                        || s.focused_tab_id != snapshot.focused_tab_id
+                        || s.focused_workspace_id != snapshot.focused_workspace_id
+                }))
+        {
             self.clear_file_preview();
         }
         self.active_snapshot_generation = generation;

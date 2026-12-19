@@ -1,0 +1,28 @@
+{
+  "id": "terminal-file-preview",
+  "name": "terminal-file-preview",
+  "title": "终端文件链接预览",
+  "description": "Ctrl 点击 Agent 或 Shell 输出的绝对路径和 file URI，在对应端预览并定位。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P2",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-19",
+  "completedAt": null,
+  "branch": "master",
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-19-workspace-preview",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "user_acceptance": "2026-12-19 用户验收通过"
+  }
+}

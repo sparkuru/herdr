@@ -50,6 +50,12 @@ pub(super) fn dispatch_client_shell_actions(
                     force: false,
                 });
             }
+            shell::ClientShellAction::PreviewFileLink { params, url } => {
+                if let Some(shell) = shell.as_deref_mut() {
+                    shell.open_terminal_link(endpoints, params, url, is_remote_client_process());
+                    repaint = true;
+                }
+            }
             shell::ClientShellAction::OpenSafeWebUrl(url) => {
                 if crate::app::actions::safe_web_url(&url).is_some() {
                     match crate::platform::open_url(&url) {

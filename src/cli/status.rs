@@ -612,7 +612,7 @@ mod tests {
         };
         let local = Workspace::evaluate(true, Some(features), false, true);
         assert_eq!(local.plain_text, Capability::Available);
-        assert!(matches!(local.highlight, Capability::Unavailable(_)));
+        assert_eq!(local.highlight, Capability::Available);
         assert!(matches!(local.image, Capability::Unknown(_)));
         let text = extension_tree(&[local.into_node()], false);
         assert!(text.contains("extensions\n└── workspace/\n    ├── ✓ files\n"));

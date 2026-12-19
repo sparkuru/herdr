@@ -451,7 +451,13 @@ fn cancelled_link_activation_does_not_replay_mouse_input() {
             offset_from_bottom: None,
         }),
         PendingEndpointKind::PaneLinkActivate {
-            pane_id,
+            params: crate::api::schema::PaneLinkActivateParams {
+                pane_id,
+                viewport_row: 0,
+                col: 0,
+                content_revision: None,
+                offset_from_bottom: None,
+            },
             inner_rect,
             fallback_events: vec![MouseEvent {
                 kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),

@@ -240,6 +240,12 @@ impl ClientShellState {
                 },
                 other => other,
             };
+            if self.link_preview_visible()
+                && self.overlay.is_none()
+                && matches!(&event, RawInputEvent::Paste(_) | RawInputEvent::Text(_))
+            {
+                continue;
+            }
             if self.handle_machine_badge_event(&event, &mut outcome) {
                 continue;
             }
@@ -689,6 +695,10 @@ impl ClientShellState {
 
         match self.mode {
             ClientShellMode::Terminal => {
+                if self.link_preview_visible() {
+                    self.preview_key(key, outcome);
+                    return None;
+                }
                 if self.dock_path_input && self.dock_is_focused() {
                     return self.focused_terminal_target();
                 }

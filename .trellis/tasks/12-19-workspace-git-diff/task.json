@@ -1,0 +1,28 @@
+{
+  "id": "workspace-git-diff",
+  "name": "workspace-git-diff",
+  "title": "从 Git 状态直接查看修改",
+  "description": "评估从 Git 变更列表直接定位和查看差异。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P2",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-19",
+  "completedAt": null,
+  "branch": "master",
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-19-workspace-preview",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "user_acceptance": "2026-12-19 用户验收通过"
+  }
+}

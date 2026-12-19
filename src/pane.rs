@@ -30,6 +30,7 @@ mod cursor;
 mod input;
 mod kitty_keyboard;
 mod osc;
+pub(crate) use osc::percent_decode_utf8;
 mod state;
 mod terminal;
 mod xtgettcap;

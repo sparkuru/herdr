@@ -21,6 +21,7 @@ mod transfer;
 pub(crate) struct Session {
     transfer: transfer::Channel,
     running: Option<Arc<AtomicBool>>,
+    link_preview: Option<Arc<AtomicBool>>,
     roots: Arc<Mutex<Roots>>,
     local: Option<bool>,
 }
@@ -28,6 +29,9 @@ pub(crate) struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.cancel();
+        if let Some(previous) = self.link_preview.take() {
+            previous.store(true, Ordering::Release);
+        }
     }
 }
 impl Session {
@@ -40,7 +44,7 @@ impl Session {
             | Action::CopyStaged { .. }
             | Action::InsertStaged { .. } => return self.local == Some(false),
             Action::Path { .. } => return self.local.is_some_and(|local| !local || local_host),
-            Action::Cancel => return true,
+            Action::Cancel | Action::LinkPreview { .. } => return true,
         };
         if local && !local_host {
             return false;
@@ -184,6 +188,9 @@ impl HeadlessServer {
         if !client.is_active_shell_client() {
             return;
         }
+        // A terminal link can be opened while the dock is closed or fetching a page.
+        // Its requests never change the workspace provider, token or pending job.
+        let link_preview = matches!(action, Action::LinkPreview { .. });
         let transfer = if let Action::Transfer {
             token,
             operation,
@@ -192,7 +199,9 @@ impl HeadlessServer {
         {
             Some(client.files.transfer.admit(token, operation, step))
         } else {
-            client.files.cancel();
+            if !link_preview {
+                client.files.cancel();
+            }
             if matches!(action, Action::Cancel) {
                 return;
             }
@@ -202,7 +211,11 @@ impl HeadlessServer {
             return;
         };
         let cancelled = Arc::new(AtomicBool::new(false));
-        if transfer.is_none() {
+        if link_preview {
+            if let Some(previous) = client.files.link_preview.replace(cancelled.clone()) {
+                previous.store(true, Ordering::Release);
+            }
+        } else if transfer.is_none() {
             client.files.running = Some(cancelled.clone());
         }
         let staged = client.files.transfer.staging.clone();
@@ -242,6 +255,29 @@ impl HeadlessServer {
                 let _ = writer.send(frame);
             }
         };
+        if let Action::LinkPreview { params, url } = action {
+            if self.handoff_in_progress || self.app.state.popup_pane.is_some() {
+                send(Err("Pane unavailable".into()));
+                return;
+            }
+            let Some(path) = self.app.checked_file_link_path(&params, &url) else {
+                send(Err("File link is invalid or has changed".into()));
+                return;
+            };
+            let Ok(permit) = READERS.try_acquire() else {
+                send(Err("File reader busy".into()));
+                return;
+            };
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let result =
+                    crate::remote_files::preview_link(&path, &cancelled).map(Payload::Data);
+                if !cancelled.load(Ordering::Acquire) {
+                    send(result);
+                }
+            });
+            return;
+        }
         if let Action::Command {
             token,
             text,

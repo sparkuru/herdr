@@ -9,6 +9,7 @@ pub(super) enum Button {
     Menu,
     SearchOption(usize),
     ClearSearch,
+    Diff(u16, u16),
 }
 
 /// Geometry in zero-based terminal cells, shared by drawing and mouse input.
@@ -72,7 +73,7 @@ impl RemoteBrowser {
         } else if y == 1 && self.mode == Mode::Files && size.rows >= 4 && x >= size.cols - 3 {
             Some(Button::Menu)
         } else {
-            None
+            self.mark_at(x, y).map(|_| Button::Diff(x, y))
         };
         self.hover_dirty |= self.hover != hover;
         self.hover = hover;
@@ -139,7 +140,19 @@ impl RemoteBrowser {
             };
             if self.mode == Mode::Files {
                 let end = buffer.area.width - 3;
-                if self.refreshing() {
+                let hint = match self.hover {
+                    Some(Button::Diff(x, y)) => self.mark_at(x, y).map(|(_, staged)| {
+                        if staged {
+                            "View diff · Staged"
+                        } else {
+                            "View diff · Changes"
+                        }
+                    }),
+                    _ => None,
+                };
+                if let Some(label) = hint {
+                    buffer.set_stringn(0, 1, label, usize::from(end), accent);
+                } else if self.refreshing() {
                     let status = "Refreshing…";
                     let start = end.saturating_sub(status.chars().count() as u16);
                     buffer.set_stringn(

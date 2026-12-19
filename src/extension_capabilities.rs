@@ -72,8 +72,7 @@ impl Workspace {
         Self {
             files: feature(|f| f.files, "server does not support browsing"),
             plain_text: feature(|f| f.preview, "server does not support text preview"),
-            // Both local and remote text use the same plain Reader.
-            highlight: Unavailable("client does not support syntax highlighting"),
+            highlight: feature(|f| f.preview, "server does not support text preview"),
             image: if remote {
                 Unavailable("remote image transfer unsupported")
             } else if !graphics_enabled {

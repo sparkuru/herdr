@@ -9,6 +9,10 @@ Apply this contract to new desktop client controls and to native Workspace on lo
 | Role | Appearance and behavior |
 | --- | --- |
 | Selected tab or open activity | Fill the padded hit area with `palette.accent`, use `accent_foreground()` and bold text. Omit decorative brackets. HERDR can remain open alongside WORKSPACE or SEARCH. |
+| Terminal links | Ctrl-hover and Ctrl-click use the same path boundaries. Standalone preview must work with the dock hidden, retain source syntax coloring and mark the requested line and column. Consume preview input and return to the terminal on Esc. |
+| Code preview | Cache source byte ranges once per text selection. Map colors through tab expansion and grapheme wrapping, retaining search anchors and plain text fallback. |
+| Git preview | Keep the staged flag with the path. Use green for additions and red for deletions. Keep the current view on unchanged refreshes. Support both bracket keys and the corresponding footer clicks for hunk navigation. |
+| Files Git marks | Hover highlights the status cell and shows View diff without changing the list geometry. With files.git.diff.v1, use the two porcelain columns for staged and unstaged previews and both question marks for the untracked file. Clicking the filename still opens the file. |
 | Native Workspace | Share the sidebar background and retain the divider. Show Git and enable its hit area only for a confirmed work tree. Recheck on directory changes and manual refresh. |
 | Ordinary control | Use readable theme text on the host surface. Keep borders for panels and prominent standalone actions. |
 | Hover | Give transient feedback within the hit area. Preserve selection and restore it on exit. Do not activate on hover. |

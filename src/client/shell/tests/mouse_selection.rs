@@ -1230,3 +1230,59 @@ fn context_menu_keyboard_and_outside_click_are_client_owned() {
     assert!(outside.repaint);
     assert!(state.overlay.is_none());
 }
+
+#[test]
+fn terminal_link_preview_requires_capability_and_unclaimed_target() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).unwrap();
+    let pane = state.hits.panes[0].clone();
+    let down = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: pane.inner_rect.x,
+        row: pane.inner_rect.y,
+        modifiers: KeyModifiers::CONTROL,
+    };
+    for (supported, handled) in [(false, false), (true, true), (true, false)] {
+        let click = state.handle_raw_events(vec![RawInputEvent::Mouse(down)]);
+        let [ClientShellAction::Endpoint { request, .. }] = &click.actions[..] else {
+            panic!("missing activation")
+        };
+        state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            ..down
+        })]);
+        let (_, actions) = state.handle_negotiated_result(
+            "boot-1",
+            &request.id,
+            Ok(crate::api::schema::ResponseResult::PaneLinkActivated {
+                url: Some("file:///tmp/hello.rs:3".into()),
+                handled,
+            }),
+            supported,
+        );
+        if handled {
+            assert!(actions.is_empty());
+        } else if supported {
+            assert!(
+                matches!(&actions[..],[ClientShellAction::PreviewFileLink{url,..}] if url.ends_with("hello.rs:3"))
+            );
+        } else {
+            assert!(matches!(&actions[..], [ClientShellAction::ReplayMouse(_)]));
+        }
+    }
+    state.show_link_text("hello.rs".into(), "fn main() {}".into(), None, None);
+    assert!(!state.dock_is_focused());
+    assert!(state.handle_input_bytes(b"x").requests.is_empty());
+    assert!(state
+        .handle_raw_events(vec![RawInputEvent::Paste("hidden".into())])
+        .requests
+        .is_empty());
+    let close = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::Esc,
+        KeyModifiers::empty(),
+    ))]);
+    assert!(close.repaint && close.requests.is_empty() && !state.link_preview_visible());
+    assert!(!state.handle_input_bytes(b"x").requests.is_empty());
+}

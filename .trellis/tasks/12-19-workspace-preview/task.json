@@ -1,0 +1,32 @@
+{
+  "id": "workspace-preview",
+  "name": "workspace-preview",
+  "title": "Workspace 代码预览与 Git 实时差异",
+  "description": "先实现代码高亮，再从 Git 状态直接查看实时 diff，覆盖本地与 SSH。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P2",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-19",
+  "completedAt": null,
+  "branch": "master",
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-19-workspace-code-highlight",
+    "12-19-workspace-git-diff",
+    "12-19-terminal-file-preview"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "user_acceptance": "2026-12-19 用户验收通过"
+  }
+}

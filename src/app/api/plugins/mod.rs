@@ -320,11 +320,31 @@ impl App {
         params: PaneLinkActivateParams,
     ) -> String {
         match self.read_checked_pane_link(&id, &params, "resolution", |runtime, col, row| {
-            runtime.link_regions_at(col, row, crate::app::actions::url_byte_range)
+            runtime.link_regions_at(col, row, crate::app::actions::link_byte_range)
         }) {
             Ok((_, regions)) => encode_success(id, ResponseResult::PaneLinkResolved { regions }),
             Err(error) => error,
         }
+    }
+
+    // Check the exact displayed link again without dispatching its plugin twice.
+    pub(crate) fn checked_file_link_path(
+        &self,
+        params: &PaneLinkActivateParams,
+        url: &str,
+    ) -> Option<String> {
+        params.content_revision?;
+        let (_, current) = self
+            .read_checked_pane_link("preview", params, "preview", |runtime, col, row| {
+                runtime
+                    .link_target_at(col, row)
+                    .and_then(crate::app::actions::url_from_link_target)
+            })
+            .ok()?;
+        if current.as_deref() != Some(url) {
+            return None;
+        }
+        Some(crate::app::actions::file_link::parse(url)?.path)
     }
 
     pub(super) fn handle_pane_link_activate(
@@ -813,6 +833,40 @@ mod tests {
         Method, PluginSourceInfo, PluginSourceKind, Request, SuccessResponse,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[tokio::test]
+    async fn terminal_link_preview_rejects_substituted_or_stale_targets() {
+        let mut app = test_app();
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("preview")];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 4);
+        let url = "file:///tmp/a%20b.rs:12:3";
+        runtime.test_process_pty_bytes(url.as_bytes());
+        let mut params = PaneLinkActivateParams {
+            pane_id: app.public_pane_id(0, pane_id).unwrap(),
+            viewport_row: 0,
+            col: 5,
+            content_revision: Some(runtime.content_seq()),
+            offset_from_bottom: Some(0),
+        };
+        app.terminal_runtimes.insert(terminal_id, runtime);
+        assert_eq!(
+            app.checked_file_link_path(&params, url).as_deref(),
+            Some("/tmp/a b.rs")
+        );
+        assert!(app
+            .checked_file_link_path(&params, "file:///tmp/other")
+            .is_none());
+        params.content_revision = None;
+        assert!(app.checked_file_link_path(&params, url).is_none());
+        params.content_revision = Some(u64::MAX);
+        assert!(app.checked_file_link_path(&params, url).is_none());
+    }
 
     #[tokio::test]
     async fn pane_link_resolve_checks_staleness_without_side_effects() {

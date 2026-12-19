@@ -534,6 +534,16 @@ impl ClientShellState {
         request_id: &str,
         result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
     ) -> (bool, Vec<ClientShellAction>) {
+        self.handle_negotiated_result(boot_id, request_id, result, false)
+    }
+
+    pub(crate) fn handle_negotiated_result(
+        &mut self,
+        boot_id: &str,
+        request_id: &str,
+        result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
+        file_links: bool,
+    ) -> (bool, Vec<ClientShellAction>) {
         let Some(pending) = self.pending_requests.remove(request_id) else {
             return (false, Vec::new());
         };
@@ -693,7 +703,7 @@ impl ClientShellState {
                 return self.complete_word_selection_row(pane_id, absolute_row, generation, result);
             }
             PendingEndpointKind::PaneLinkActivate {
-                pane_id,
+                params,
                 inner_rect,
                 fallback_events,
             } => {
@@ -701,15 +711,14 @@ impl ClientShellState {
                     event.kind
                         == crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)
                 });
-                let replay = (self.config.mouse_capture
-                    && self.mode == ClientShellMode::Terminal
-                    && self.overlay.is_none()
-                    && self
-                        .hits
-                        .panes
-                        .iter()
-                        .any(|hit| hit.pane_id == pane_id && hit.inner_rect == inner_rect))
-                .then_some(fallback_events);
+                let replay =
+                    (self.config.mouse_capture
+                        && self.mode == ClientShellMode::Terminal
+                        && self.overlay.is_none()
+                        && self.hits.panes.iter().any(|hit| {
+                            hit.pane_id == params.pane_id && hit.inner_rect == inner_rect
+                        }))
+                    .then_some(fallback_events);
                 if replay.is_none() {
                     self.url_click_consumes_until_up = completed_before_release;
                 }
@@ -733,6 +742,20 @@ impl ClientShellState {
                     }) if crate::app::actions::safe_web_url(&url).is_some() && replay.is_some() => {
                         self.url_click_consumes_until_up = completed_before_release;
                         (false, vec![ClientShellAction::OpenSafeWebUrl(url)])
+                    }
+                    Ok(crate::api::schema::ResponseResult::PaneLinkActivated {
+                        url: Some(url),
+                        handled: false,
+                    }) if file_links
+                        && replay.is_some()
+                        && params.content_revision.is_some()
+                        && crate::app::actions::file_link::parse(&url).is_some() =>
+                    {
+                        self.url_click_consumes_until_up = completed_before_release;
+                        (
+                            false,
+                            vec![ClientShellAction::PreviewFileLink { params, url }],
+                        )
                     }
                     Ok(crate::api::schema::ResponseResult::PaneLinkActivated { .. }) => {
                         (false, replay_action(replay))

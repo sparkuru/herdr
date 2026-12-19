@@ -2100,10 +2100,17 @@ async fn run_client_loop(
                                 if completed.generation == generation
                                     && shell.endpoint_is_active(&completed.endpoint_id)
                                 {
-                                    shell.handle_endpoint_result(
+                                    let links =
+                                        write_stream.connection(&endpoint_id).is_some_and(|c| {
+                                            c.negotiation.supports_capability(
+                                                crate::protocol::files::LINK_PREVIEW,
+                                            )
+                                        });
+                                    shell.handle_negotiated_result(
                                         &completed.boot_id,
                                         &completed.request_id,
                                         completed.result,
+                                        links,
                                     )
                                 } else {
                                     (
@@ -2275,10 +2282,30 @@ async fn run_client_loop(
                             continue;
                         }
                         if kind == crate::protocol::files::RESPONSE {
-                            if data.len() <= crate::protocol::files::LIMIT && endpoint_id.is_local()
+                            if data.len() <= crate::protocol::files::LIMIT
+                                && write_stream.accepts(&endpoint_id, generation)
                             {
-                                if let (Some(files), Ok(reply)) =
-                                    (&mut state.terminal_host.remote, serde_json::from_str(&data))
+                                let Ok(reply) =
+                                    serde_json::from_str::<crate::protocol::files::Reply>(&data)
+                                else {
+                                    continue;
+                                };
+                                if let Some(shell) = state.shell.as_mut().filter(|s| {
+                                    s.expects_terminal_link(&endpoint_id, generation, reply.id)
+                                }) {
+                                    shell.finish_terminal_link(reply.result);
+                                    if let Some(frame) =
+                                        shell.compose(state.reported_size.0, state.reported_size.1)
+                                    {
+                                        state.present_frame(frame);
+                                    }
+                                    continue;
+                                }
+                                if let Some(files) = state
+                                    .terminal_host
+                                    .remote
+                                    .as_mut()
+                                    .filter(|_| endpoint_id.is_local())
                                 {
                                     files.receive(generation, reply);
                                     reconcile_terminal_host(
@@ -2602,6 +2629,7 @@ async fn run_client_loop(
                         }
                         let (effects, notification_repaint) = shell.tick_notifications(now);
                         outcome.repaint |= notification_repaint
+                            | shell.expire_terminal_link(now)
                             | shell.poll_file_preview()
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)

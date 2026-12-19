@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod diff;
 mod literal;
 
 const PAGE: usize = 128;
@@ -56,7 +57,10 @@ pub(crate) fn execute(root: &Path, query: Query, cancelled: &AtomicBool) -> Resu
                     Data::Tools { git, search }
                 }
             }
-            Query::Git => changes(&root, &budget)?,
+            Query::Git => Data::Git {
+                changes: changes(&root, &budget, None)?.rows,
+            },
+            Query::Diff { path, staged } => diff::preview(&root, &path, staged, &budget)?,
             Query::Search { query } => search(&root, &query, SearchOptions::default(), &budget)?,
             Query::SearchOptions {
                 query,
@@ -159,6 +163,23 @@ fn list(root: &Path, path: &str, offset: usize, budget: &Budget<'_>) -> io::Resu
     }
     items.sort_unstable_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.path.cmp(&b.path)));
     Ok(Data::List { items, more })
+}
+
+// Start at the filesystem root, not the parent directory. This makes the
+// existing workspace reader check every ancestor for symlinks.
+pub(crate) fn preview_link(path: &str, cancelled: &AtomicBool) -> Result<Data, String> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err("Expected an absolute file path on this host".into());
+    }
+    let root = path.ancestors().last().ok_or("Missing filesystem root")?;
+    let relative = path
+        .strip_prefix(root)
+        .ok()
+        .and_then(Path::to_str)
+        .ok_or("Invalid file path")?;
+    let relative = relative.replace(std::path::MAIN_SEPARATOR, "/");
+    execute(root, Query::Read { path: relative }, cancelled)
 }
 
 fn text(root: &Path, path: &str) -> io::Result<Data> {
@@ -283,7 +304,13 @@ fn git(root: &Path, args: &[&str], budget: &Budget<'_>) -> io::Result<String> {
     String::from_utf8(bytes).map_err(io::Error::other)
 }
 
-fn changes(root: &Path, budget: &Budget<'_>) -> io::Result<Data> {
+struct Changes {
+    rows: Vec<(String, String)>,
+    source: Option<String>,
+}
+
+fn changes(root: &Path, budget: &Budget<'_>, selected: Option<&str>) -> io::Result<Changes> {
+    let mut source = None;
     // Porcelain always uses repository-relative names even from a subdirectory.
     let prefix = git(root, &["rev-parse", "--show-prefix"], budget)?;
     let prefix = prefix.trim_end_matches(['\r', '\n']);
@@ -308,19 +335,26 @@ fn changes(root: &Path, budget: &Budget<'_>) -> io::Result<Data> {
             continue;
         };
         // For a rename or copy -z puts the source in the following field.
-        if xy.contains(['R', 'C']) {
-            rows.next();
-        }
+        let old = xy.contains(['R', 'C']).then(|| rows.next()).flatten();
         let Some(path) = name.strip_prefix(prefix).filter(|p| valid(p)) else {
             continue;
         };
+        if selected == Some(path) {
+            source = old
+                .and_then(|p| p.strip_prefix(prefix))
+                .filter(|p| valid(p))
+                .map(str::to_owned);
+        }
         bytes += path.len();
         if bytes > MAX_BYTES || changes.len() == 2048 {
             return Err(io::Error::other("Too many Git changes"));
         }
         changes.push((path.to_owned(), xy.to_owned()));
     }
-    Ok(Data::Git { changes })
+    Ok(Changes {
+        rows: changes,
+        source,
+    })
 }
 
 #[derive(Default)]
@@ -449,6 +483,29 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn terminal_link_preview_checks_ancestors_and_preserves_text_limits() {
+        let tmp = Fixture::new("terminal-link");
+        let root = tmp.0.canonicalize().unwrap();
+        let preview = |path: &Path| preview_link(path.to_str().unwrap(), &AtomicBool::new(false));
+        let source = root.join("code.rs");
+        fs::write(&source, "x".repeat(MAX_BYTES + 1)).unwrap();
+        assert!(matches!(
+            preview(&source),
+            Ok(Data::Text {
+                truncated: true,
+                ..
+            })
+        ));
+        assert!(preview(Path::new("code.rs")).is_err());
+        assert!(preview(&root).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&root, root.join("alias")).unwrap();
+            assert!(preview(&root.join("alias/code.rs")).is_err());
         }
     }
 

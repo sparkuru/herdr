@@ -941,6 +941,12 @@ impl ClientShellState {
                 return;
             }
         }
+        if self.link_preview_visible()
+            && self.overlay.is_none()
+            && self.preview_mouse(mouse, outcome)
+        {
+            return;
+        }
         if let Some(gesture) = self.pane_mouse_gesture.as_ref() {
             let gesture_event = matches!(
                 mouse.kind,
@@ -1049,21 +1055,17 @@ impl ClientShellState {
                     })
                     .map(|pane| pane.content_revision);
                 self.last_pane_click = None;
-                let pane_id = hit.pane_id.clone();
+                let params = crate::api::schema::PaneLinkActivateParams {
+                    pane_id: hit.pane_id.clone(),
+                    viewport_row,
+                    col,
+                    content_revision,
+                    offset_from_bottom: hit.scroll.map(|metrics| metrics.offset_from_bottom as u64),
+                };
                 self.push_endpoint_method_with_kind(
-                    crate::api::schema::Method::PaneLinkActivate(
-                        crate::api::schema::PaneLinkActivateParams {
-                            pane_id: pane_id.clone(),
-                            viewport_row,
-                            col,
-                            content_revision,
-                            offset_from_bottom: hit
-                                .scroll
-                                .map(|metrics| metrics.offset_from_bottom as u64),
-                        },
-                    ),
+                    crate::api::schema::Method::PaneLinkActivate(params.clone()),
                     PendingEndpointKind::PaneLinkActivate {
-                        pane_id,
+                        params,
                         inner_rect: hit.inner_rect,
                         fallback_events: vec![mouse],
                     },

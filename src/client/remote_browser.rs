@@ -16,6 +16,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 mod actions;
+mod diff;
 mod menu;
 mod refresh;
 mod search;
@@ -56,7 +57,7 @@ enum Row {
         offset: usize,
     },
     Section(String),
-    Change(String, String),
+    Change(String, String, bool),
     Group {
         path: String,
         count: usize,
@@ -87,6 +88,10 @@ pub(super) struct RemoteBrowser {
     pin_path: Option<String>,
     git_marks: std::collections::HashMap<String, String>,
     fetch_git: bool,
+    diff_supported: bool,
+    loading_diff: bool,
+    watch: Option<diff::Watch>,
+    diff_preview: Option<(String, String, bool)>,
     tree: Option<(Vec<Row>, usize, usize)>,
     paths: bool,
     menu: Option<menu::Menu>,
@@ -306,6 +311,9 @@ impl RemoteBrowser {
             self.receive_upload_refresh(Err(message));
             return;
         }
+        if self.watch.is_some() || self.loading_diff {
+            self.replace(None);
+        }
         self.pending = None;
         self.reading = false;
         self.message = Some(clean(&message));
@@ -327,7 +335,10 @@ impl RemoteBrowser {
         // A replacement can cancel an in-flight tool probe. Probe again
         // after the user's action if no capability result has arrived yet.
         self.check_tools |= self.tools.is_none();
-        self.reading = matches!(query, Some(Query::Read { .. }));
+        self.watch = None;
+        self.diff_preview = None;
+        self.loading_diff = matches!(query, Some(Query::Diff { .. }));
+        self.reading = self.loading_diff || matches!(query, Some(Query::Read { .. }));
         self.pending = query;
         self.preview = None;
         self.local_image = None;
@@ -454,24 +465,16 @@ impl RemoteBrowser {
                 text.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
                 self.preview = Some((title, text, line.unwrap_or(1)));
             }
-            (Query::Git, Ok(Data::Git { changes })) => {
-                self.git_marks = changes.iter().cloned().collect();
-                if self.mode == Mode::Git {
-                    self.rows.clear();
-                    for (column, title) in ["Staged", "Changes"].into_iter().enumerate() {
-                        let group = changes
-                            .iter()
-                            .filter_map(|(path, xy)| {
-                                let mark = xy.chars().nth(column)?;
-                                (mark != ' ' && !(column == 0 && xy == "??"))
-                                    .then(|| Row::Change(path.clone(), mark.to_string()))
-                            })
-                            .collect::<Vec<_>>();
-                        self.rows
-                            .push(Row::Section(format!("{title} ({})", group.len())));
-                        self.rows.extend(group);
-                    }
-                }
+            (Query::Git, Ok(Data::Git { changes })) => self.update_git(changes),
+            (
+                Query::Diff { path, staged },
+                Ok(Data::Diff {
+                    lines,
+                    truncated,
+                    changes,
+                }),
+            ) => {
+                self.receive_diff(path, staged, lines, truncated, changes);
             }
             (
                 Query::Search { .. } | Query::SearchOptions { .. } | Query::SearchLiteral { .. },
@@ -558,7 +561,11 @@ impl RemoteBrowser {
                     offset: 0,
                 }
             }
-            Row::File(Item { path, .. }) | Row::Change(path, _) | Row::Match(path, ..)
+            Row::Change(path, _, staged) if self.diff_supported => Query::Diff {
+                path: path.clone(),
+                staged: *staged,
+            },
+            Row::File(Item { path, .. }) | Row::Change(path, ..) | Row::Match(path, ..)
                 if self.read =>
             {
                 let image = std::path::Path::new(path)
@@ -725,7 +732,9 @@ impl RemoteBrowser {
         } else if y == 1 && size.rows >= 4 && !self.pinned {
             self.open_pin_prompt();
         } else if body.contains(&y) {
-            self.click_row(y - body.start);
+            if !self.open_mark(x, y) {
+                self.click_row(y - body.start);
+            }
         } else if y + 1 == size.rows && self.has_transfer_bar(size) {
             self.transfer_bar_click(x, size.cols);
         } else if y == body.end && !self.transfers.panel_open() {
@@ -945,7 +954,11 @@ impl RemoteBrowser {
             self.pin_path = None;
             self.local_image = None;
         }
-        if self.reading && !shell.dock_is_focused() {
+        if (self.reading || self.watch.is_some()) && !shell.dock_is_focused()
+            || self.watch.is_some()
+                && !shell.git_diff_visible()
+                && !matches!(self.diff_preview, Some((_, _, false)))
+        {
             self.replace(None);
         }
         if std::mem::take(&mut self.clear_preview) {
@@ -954,6 +967,10 @@ impl RemoteBrowser {
         }
         if let Some(path) = self.local_image.take().filter(|_| self.local) {
             shell.show_workspace_image(&self.root, path);
+            outcome.repaint = true;
+        }
+        if let Some((title, text, preserve)) = self.diff_preview.take() {
+            shell.show_git_diff(title, text, preserve);
             outcome.repaint = true;
         }
         if let Some((title, text, line)) = self.preview.take() {
@@ -1081,12 +1098,22 @@ impl RemoteBrowser {
                             2,
                             style.fg(palette.yellow),
                         );
+                        if let Some(toolbar::Button::Diff(x, row)) = self.hover {
+                            if row == y && self.mark_at(x, y).is_some() {
+                                buffer[(x, y)].set_style(
+                                    style
+                                        .bg(palette.accent)
+                                        .fg(palette.accent_foreground())
+                                        .add_modifier(Modifier::BOLD),
+                                );
+                            }
+                        }
                     }
                 }
                 Row::More { .. } => {
                     buffer.set_stringn(indent, y, "   Load more…", width, dim);
                 }
-                Row::Change(path, status) => {
+                Row::Change(path, status, _) => {
                     let prefix = format!(" {} ", clean(status));
                     let x = prefix.width();
                     buffer.set_stringn(0, y, prefix, width, style.fg(palette.yellow));
@@ -1675,10 +1702,63 @@ mod tests {
             }),
         );
         assert!(matches!(&b.rows[0], Row::Section(s) if s == "Staged (1)"));
-        assert!(matches!(&b.rows[1], Row::Change(p, mark) if p == "both" && mark == "A"));
+        assert!(matches!(&b.rows[1], Row::Change(p, mark, _) if p == "both" && mark == "A"));
         assert!(matches!(&b.rows[2], Row::Section(s) if s == "Changes (2)"));
-        assert!(matches!(&b.rows[3], Row::Change(p, mark) if p == "both" && mark == "M"));
-        assert!(matches!(&b.rows[4], Row::Change(p, mark) if p == "new" && mark == "?"));
+        assert!(matches!(&b.rows[3], Row::Change(p, mark, _) if p == "both" && mark == "M"));
+        assert!(matches!(&b.rows[4], Row::Change(p, mark, _) if p == "new" && mark == "?"));
+    }
+
+    #[test]
+    fn remote_workspace_diff_tracks_group_and_stops_after_replacement() {
+        use std::time::{Duration, Instant};
+
+        let mut b = browser();
+        b.mode = Mode::Git;
+        b.set_diff_support(true);
+        let changes = vec![("both".into(), "MM".into())];
+        b.update_git(changes.clone());
+        for (index, staged) in [(1, true), (3, false)] {
+            b.selected = index;
+            b.activate();
+            let query = b.next_query().unwrap();
+            assert_eq!(
+                query,
+                Query::Diff {
+                    path: "both".into(),
+                    staged
+                }
+            );
+            let reply = |value: &str| {
+                Ok(Data::Diff {
+                    lines: vec![value.into()],
+                    truncated: false,
+                    changes: changes.clone(),
+                })
+            };
+            b.receive(query.clone(), reply("+first"));
+            assert!(!b.diff_preview.take().unwrap().2);
+            let later = Instant::now() + Duration::from_secs(2);
+            assert_eq!(b.diff_refresh(later), Some(query.clone()));
+            b.receive(query.clone(), reply("+first"));
+            assert!(b.diff_preview.is_none());
+            b.receive(query.clone(), reply("+second"));
+            assert!(b.diff_preview.take().unwrap().2);
+            assert_eq!(b.selected, index);
+            b.receive(
+                query,
+                Ok(Data::Diff {
+                    lines: vec![],
+                    truncated: false,
+                    changes: vec![],
+                }),
+            );
+            assert!(b.clear_preview && !b.diff_due(later));
+            b.update_git(changes.clone());
+        }
+        b.set_diff_support(false);
+        b.selected = 1;
+        b.activate();
+        assert!(matches!(b.next_query(), Some(Query::Read { .. })));
     }
 
     #[cfg(unix)]

@@ -9,6 +9,8 @@ pub(crate) const CAPABILITIES: [&str; 4] = [
 ];
 pub(crate) const LOCAL_CAPABILITY: &str = "files.local.v1";
 pub(crate) const SEARCH_OPTIONS: &str = "files.search.options.v1";
+pub(crate) const LINK_PREVIEW: &str = "files.link.preview.v1";
+pub(crate) const GIT_DIFF: &str = "files.git.diff.v1";
 pub(crate) const SEARCH_LITERAL: &str = "files.search.literal.v1";
 pub(crate) const PATH_CAPABILITY: &str = "files.path.v1";
 pub(crate) const REQUEST: &str = "endpoint.files.request.v1";
@@ -36,6 +38,10 @@ pub(crate) enum Query {
         path: String,
     },
     Git,
+    Diff {
+        path: String,
+        staged: bool,
+    },
     Search {
         query: String,
     },
@@ -66,6 +72,11 @@ pub(crate) enum Data {
         lines: Vec<String>,
         truncated: bool,
     },
+    Diff {
+        lines: Vec<String>,
+        truncated: bool,
+        changes: Vec<(String, String)>,
+    },
     Git {
         changes: Vec<(String, String)>,
     },
@@ -83,6 +94,10 @@ pub(crate) struct Request {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Action {
+    LinkPreview {
+        params: crate::api::schema::PaneLinkActivateParams,
+        url: String,
+    },
     Command {
         token: u64,
         text: String,

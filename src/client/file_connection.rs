@@ -4,7 +4,7 @@ mod transfer;
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-fn next_id() -> u64 {
+pub(super) fn next_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -80,7 +80,9 @@ impl FileConnection {
     }
 
     pub(super) fn due(&self, now: Instant) -> bool {
-        self.transfer.as_ref().is_some_and(|t| now >= t.deadline) || self.browser_due(now)
+        self.transfer.as_ref().is_some_and(|t| now >= t.deadline)
+            || self.browser_due(now)
+            || (self.pending.is_none() && self.browser.diff_due(now))
     }
 
     fn browser_due(&self, now: Instant) -> bool {
@@ -275,6 +277,7 @@ impl FileConnection {
         let mut commands = false;
         let mut options = false;
         let mut literal = false;
+        let mut diff = false;
         let mut download = false;
         let mut upload = false;
         let mut stage = false;
@@ -286,6 +289,7 @@ impl FileConnection {
             options = connection
                 .negotiation
                 .supports_capability(files::SEARCH_OPTIONS);
+            diff = connection.negotiation.supports_capability(files::GIT_DIFF);
             literal = connection
                 .negotiation
                 .supports_capability(files::SEARCH_LITERAL);
@@ -352,6 +356,7 @@ impl FileConnection {
         let mut result = ClientShellInput::default();
         let files = flags[0];
         self.browser.set_paths_available(paths);
+        self.browser.set_diff_support(diff);
         self.browser
             .command_support(commands, self.focus.as_deref());
         self.browser.set_transfer_support(download, upload);
@@ -520,6 +525,10 @@ impl FileConnection {
                     return result;
                 }
                 Action::Fetch { token, query }
+            } else if let Some(query) = self.browser.diff_refresh(now) {
+                // Keep the independent cwd poll on schedule for unpinned roots.
+                self.send(endpoints, Action::Fetch { token, query });
+                return result;
             } else if (!self.pinned || self.browser.local) && self.browser_due(now) {
                 Action::Context
             } else {
