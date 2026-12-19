@@ -9,6 +9,7 @@ use super::{
     shell_quote,
 };
 use base64::Engine as _;
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read as _, Write as _};
@@ -28,6 +29,9 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[path = "attach/packages.rs"]
+mod packages;
+
 const BRIDGE_ACCEPT_POLL: Duration = Duration::from_millis(50);
 const BRIDGE_IO_POLL: Duration = Duration::from_millis(1);
 const BRIDGE_SOCKET_PERMISSION_MODE: u32 = 0o600;
@@ -42,9 +46,8 @@ const SSH_DIAGNOSTIC_OUTPUT_LIMIT: usize = 256 * 1024;
 const NONINTERACTIVE_SSH_STDERR_LIMIT: usize = 16 * 1024;
 const BRIDGE_FAILURE_REPORT_TIMEOUT: Duration = Duration::from_secs(1);
 const REMOTE_SERVER_SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(100);
+#[cfg(test)]
 const CURRENT_PROTOCOL: u32 = crate::protocol::PROTOCOL_VERSION;
-const STABLE_UPDATE_MANIFEST_URL: &str = "https://herdr.dev/latest.json";
-const PREVIEW_UPDATE_MANIFEST_URL: &str = "https://herdr.dev/preview.json";
 const REMOTE_BINARY_ENV_VAR: &str = "HERDR_REMOTE_BINARY";
 const REMOTE_OUTPUT_READY_MARKER: &str = "herdr-remote-output-ready:1";
 const WINDOWS_REMOTE_PATH_MARKER: &str = "herdr-remote-path:1:";
@@ -674,6 +677,7 @@ fn windows_powershell_encoded_script(script: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(utf16)
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 enum RemoteAssetRef {
@@ -681,6 +685,7 @@ enum RemoteAssetRef {
     Object { url: String, sha256: Option<String> },
 }
 
+#[cfg(test)]
 impl RemoteAssetRef {
     fn url(&self) -> &str {
         match self {
@@ -699,6 +704,7 @@ impl RemoteAssetRef {
     }
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct RemoteUpdateManifest {
     version: String,
@@ -710,6 +716,7 @@ struct RemoteUpdateManifest {
     releases: BTreeMap<String, RemoteReleaseMetadata>,
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct RemoteReleaseMetadata {
     protocol: Option<u32>,
@@ -719,6 +726,7 @@ struct RemoteReleaseMetadata {
     sha256: BTreeMap<String, String>,
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct RemotePreviewManifest {
     build_id: String,
@@ -728,12 +736,14 @@ struct RemotePreviewManifest {
     builds: BTreeMap<String, RemotePreviewBuildMetadata>,
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct RemotePreviewBuildMetadata {
     protocol: u32,
     assets: BTreeMap<String, RemoteAssetRef>,
 }
 
+#[cfg(test)]
 fn deserialize_remote_manifest_releases<'de, D>(
     deserializer: D,
 ) -> Result<BTreeMap<String, RemoteReleaseMetadata>, D::Error>
@@ -754,6 +764,7 @@ where
     })
 }
 
+#[cfg(test)]
 impl RemoteUpdateManifest {
     fn release_for_version(&self, version: &str) -> Option<RemoteManifestReleaseRef<'_>> {
         if self.version.trim_start_matches('v') == version {
@@ -774,6 +785,7 @@ impl RemoteUpdateManifest {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct RemoteManifestReleaseRef<'a> {
     protocol: Option<u32>,
@@ -801,11 +813,6 @@ fn installer_channel(channel: &str) -> &'static str {
 struct InstallSource {
     path: PathBuf,
     temporary_dir: Option<PathBuf>,
-}
-
-struct RemoteReleaseAsset {
-    url: String,
-    sha256: Option<String>,
 }
 
 pub(super) struct PreparedRemoteHerdr {
@@ -1747,10 +1754,7 @@ fn prepare_windows_remote_herdr(
         )?;
     }
     // Windows needs the complete package, including its app-local ConPTY runtime.
-    let source = match override_package {
-        Some(path) => InstallSource::persistent(path),
-        None => download_release_asset(&remote_herdr.platform)?,
-    };
+    let source = resolve_install_source(&remote_herdr.platform, override_package)?;
     let install_result = (|| {
         let sha256 = crate::checksum::file_sha256(&source.path)?;
         ssh.install_windows_herdr(
@@ -2191,6 +2195,18 @@ fn remote_binary_override_path() -> io::Result<Option<PathBuf>> {
 }
 
 fn install_source_description(platform: &RemotePlatform, override_binary: Option<&Path>) -> String {
+    if override_binary.is_none() {
+        return format!(
+            "sparkuru/herdr fork {} for {} (cache: {})",
+            current_version(),
+            platform.asset_key(),
+            crate::home::layout()
+                .packages
+                .join("remote")
+                .join(current_version())
+                .display()
+        );
+    }
     install_source_description_for(
         platform,
         override_binary,
@@ -2218,7 +2234,7 @@ fn install_source_description_for(
 }
 
 fn remote_release_download_enabled() -> bool {
-    false
+    true
 }
 
 fn missing_fork_install_source(platform: &RemotePlatform) -> io::Error {
@@ -2240,21 +2256,7 @@ fn resolve_install_source(
     platform: &RemotePlatform,
     override_binary: Option<PathBuf>,
 ) -> io::Result<InstallSource> {
-    if let Some(path) = override_binary {
-        return Ok(InstallSource::persistent(path));
-    }
-
-    if !platform.is_windows() && *platform == RemotePlatform::local() {
-        let path = std::env::current_exe()?;
-        if !crate::update::is_package_manager_managed_exe_path(&path) {
-            return Ok(InstallSource::persistent(path));
-        }
-    }
-
-    if !remote_release_download_enabled() {
-        return Err(missing_fork_install_source(platform));
-    }
-    download_release_asset(platform)
+    packages::resolve_install_source(platform, override_binary)
 }
 
 fn local_binary_can_seed_remote(platform: &RemotePlatform) -> bool {
@@ -2801,65 +2803,7 @@ fn remote_shell_resolves_managed_install(stdout: &str) -> bool {
         .is_some_and(|path| path.ends_with("/.local/bin/herdr"))
 }
 
-fn download_release_asset(platform: &RemotePlatform) -> io::Result<InstallSource> {
-    if !remote_release_download_enabled() {
-        return Err(missing_fork_install_source(platform));
-    }
-    let asset_key = platform.asset_key();
-    let asset = remote_release_asset(&asset_key)?;
-
-    let dir = private_download_dir(&asset_key)?;
-    let path = dir.join("herdr.tmp");
-    let status = crate::noninteractive_process::curl_command()
-        .args(["-sfL", "--max-time", "120", "-o"])
-        .arg(&path)
-        .arg(&asset.url)
-        .status()
-        .map_err(|err| io::Error::new(err.kind(), format!("download failed: {err}")))?;
-    if !status.success() {
-        let _ = fs::remove_dir_all(&dir);
-        return Err(io::Error::other("download failed"));
-    }
-    if let Some(expected) = &asset.sha256 {
-        if let Err(err) = crate::checksum::verify_sha256(&path, expected) {
-            let _ = fs::remove_dir_all(&dir);
-            return Err(io::Error::new(
-                err.kind(),
-                format!("downloaded remote asset checksum verification failed: {err}"),
-            ));
-        }
-    }
-
-    Ok(InstallSource::temporary(path, dir))
-}
-
-fn fetch_remote_manifest(url: &str) -> io::Result<Vec<u8>> {
-    let output = crate::noninteractive_process::curl_command()
-        .args([
-            "-sfL",
-            "--retry",
-            "3",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "20",
-            url,
-        ])
-        .output()
-        .map_err(|err| io::Error::new(err.kind(), format!("curl failed: {err}")))?;
-    if !output.status.success() {
-        return Err(command_failed("failed to fetch update manifest", &output));
-    }
-    Ok(output.stdout)
-}
-
-fn remote_asset_info(asset: &RemoteAssetRef) -> RemoteReleaseAsset {
-    RemoteReleaseAsset {
-        url: asset.url().to_string(),
-        sha256: asset.sha256().map(str::to_string),
-    }
-}
-
+#[cfg(test)]
 fn preview_assets_for_build<'a>(
     manifest: &'a RemotePreviewManifest,
     build_id: &str,
@@ -2873,63 +2817,6 @@ fn preview_assets_for_build<'a>(
         ))
     })?;
     Ok((build.protocol, &build.assets))
-}
-
-fn remote_release_asset(asset_key: &str) -> io::Result<RemoteReleaseAsset> {
-    if crate::build_info::is_preview() {
-        let build_id = crate::build_info::build_id().ok_or_else(|| {
-            io::Error::other("preview client has no build id; set HERDR_REMOTE_BINARY or install Herdr on the remote manually")
-        })?;
-        let manifest_bytes = fetch_remote_manifest(PREVIEW_UPDATE_MANIFEST_URL)?;
-        let manifest: RemotePreviewManifest =
-            serde_json::from_slice(&manifest_bytes).map_err(|err| {
-                io::Error::other(format!("failed to parse preview manifest JSON: {err}"))
-            })?;
-        let (protocol, assets) = preview_assets_for_build(&manifest, build_id)?;
-        if protocol != CURRENT_PROTOCOL {
-            return Err(io::Error::other(format!(
-                "preview manifest has build {build_id} protocol {protocol}, but this client needs protocol {CURRENT_PROTOCOL}; set {REMOTE_BINARY_ENV_VAR}=target/release/herdr or install a matching Herdr on the remote host manually"
-            )));
-        }
-        return assets.get(asset_key).map(remote_asset_info).ok_or_else(|| {
-            io::Error::other(format!(
-                "no {asset_key} binary in the preview manifest for build {build_id}"
-            ))
-        });
-    }
-
-    let current_version = current_version();
-    let manifest_bytes = fetch_remote_manifest(STABLE_UPDATE_MANIFEST_URL)?;
-    let manifest: RemoteUpdateManifest = serde_json::from_slice(&manifest_bytes)
-        .map_err(|err| io::Error::other(format!("failed to parse update manifest JSON: {err}")))?;
-    let release = manifest.release_for_version(&current_version).ok_or_else(|| {
-        io::Error::other(format!(
-            "release manifest does not include herdr {current_version}; build herdr for {} or install it there manually",
-            asset_key
-        ))
-    })?;
-    if let Some(protocol) = release.protocol {
-        if protocol != CURRENT_PROTOCOL {
-            return Err(io::Error::other(format!(
-                "release manifest has herdr {current_version} protocol {protocol}, but this client needs protocol {CURRENT_PROTOCOL}; set {REMOTE_BINARY_ENV_VAR}=target/release/herdr or install a matching herdr on the remote host manually"
-            )));
-        }
-    }
-    let asset = release.assets.get(asset_key).ok_or_else(|| {
-        io::Error::other(format!(
-            "no {asset_key} binary in the release manifest for herdr {current_version}"
-        ))
-    })?;
-    let mut asset = remote_asset_info(asset);
-    asset.sha256 = asset
-        .sha256
-        .or_else(|| release.sha256.get(asset_key).cloned());
-    if asset.sha256.is_none() {
-        return Err(io::Error::other(format!(
-            "release manifest asset {asset_key} is missing a SHA-256 checksum"
-        )));
-    }
-    Ok(asset)
 }
 
 fn private_download_dir(asset_key: &str) -> io::Result<PathBuf> {
