@@ -17,6 +17,8 @@ use unicode_width::UnicodeWidthStr;
 
 mod actions;
 mod diff;
+mod drag;
+mod image;
 mod menu;
 mod refresh;
 mod search;
@@ -26,9 +28,23 @@ mod transfer;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum TransferAction {
-    Download { remote: String, local: String },
-    Upload { directory: String, local: String },
-    Stage { local: String },
+    Download {
+        remote: String,
+        local: String,
+    },
+    BatchDownload {
+        remote: String,
+        root: String,
+        relative: String,
+        dir: bool,
+    },
+    Upload {
+        directory: String,
+        local: String,
+    },
+    Stage {
+        local: String,
+    },
     Cancel,
 }
 
@@ -85,7 +101,10 @@ pub(super) struct RemoteBrowser {
     command_pane: Option<String>,
     local_image: Option<String>,
     pub(super) images: bool,
-    remote_image: Option<(String, String)>,
+    pub(super) image_chunks: bool,
+    loading_image: Option<image::Loading>,
+    image_status: Option<(String, String)>,
+    remote_image: Option<(String, super::shell::preview::RemoteImage)>,
     pin_prompt: Option<TextEditor>,
     pin_path: Option<String>,
     git_marks: std::collections::HashMap<String, String>,
@@ -120,6 +139,7 @@ pub(super) struct RemoteBrowser {
     highlight: Option<regex::Regex>,
     number_width: usize,
     rows: Vec<Row>,
+    download_marks: std::collections::HashMap<String, bool>,
     selected: usize,
     top: usize,
     pending: Option<Query>,
@@ -131,6 +151,7 @@ pub(super) struct RemoteBrowser {
     dirty: bool,
     hover_dirty: bool,
     split: split::Split,
+    file_drag: Option<drag::FileDrag>,
     empty_folder: Option<String>,
     uploads: refresh::Uploads,
 }
@@ -285,6 +306,10 @@ impl RemoteBrowser {
     pub(super) fn set_root(&mut self, root: String) {
         self.menu = None;
         if self.root != root {
+            self.file_drag = None;
+            self.transfers.pending_downloads.clear();
+            self.transfers.pending_index = 0;
+            self.download_marks.clear();
             self.uploads = Default::default();
         }
         self.root = root;
@@ -310,12 +335,18 @@ impl RemoteBrowser {
     }
 
     pub(super) fn error(&mut self, message: String) {
+        if self.download_error(&message) {
+            return;
+        }
         if self.uploads.active.is_some() {
             self.receive_upload_refresh(Err(message));
             return;
         }
         if self.watch.is_some() || self.loading_diff {
             self.replace(None);
+        }
+        if let Some(load) = self.loading_image.take() {
+            self.image_status = Some((clean(&load.path), clean(&message)));
         }
         self.pending = None;
         self.reading = false;
@@ -324,6 +355,7 @@ impl RemoteBrowser {
     }
 
     fn replace(&mut self, query: Option<Query>) {
+        self.file_drag = None;
         self.uploads.interrupt();
         self.actions.dismiss();
         self.hover = None;
@@ -341,8 +373,13 @@ impl RemoteBrowser {
         self.watch = None;
         self.diff_preview = None;
         self.loading_diff = matches!(query, Some(Query::Diff { .. }));
-        self.reading =
-            self.loading_diff || matches!(query, Some(Query::Read { .. } | Query::Image { .. }));
+        self.reading = self.loading_diff
+            || matches!(
+                query,
+                Some(Query::Read { .. } | Query::Image { .. } | Query::ImageChunk { .. })
+            );
+        self.loading_image = None;
+        self.image_status = None;
         self.pending = query;
         self.preview = None;
         self.local_image = None;
@@ -354,6 +391,7 @@ impl RemoteBrowser {
     }
 
     fn reload(&mut self) {
+        self.download_marks.clear();
         self.selected = 0;
         self.top = 0;
         self.rows.clear();
@@ -392,6 +430,10 @@ impl RemoteBrowser {
     }
 
     pub(super) fn receive(&mut self, query: Query, result: Result<Data, String>) {
+        if let Query::DownloadManifest { paths } = &query {
+            self.receive_download(paths, result);
+            return;
+        }
         if matches!(query, Query::Tools | Query::SearchTools) {
             let (git, rg, literal) = match (query, result) {
                 (Query::Tools, Ok(Data::Tools { git, search })) => (git, search, false),
@@ -450,7 +492,27 @@ impl RemoteBrowser {
                 self.insert_page(path, offset, items, more);
             }
             (Query::Image { path }, Ok(Data::Image { base64 })) if self.images && !self.local => {
-                self.remote_image = Some((clean(&path), base64));
+                self.loading_image = None;
+                self.image_status = None;
+                self.remote_image = Some((
+                    clean(&path),
+                    super::shell::preview::RemoteImage::Encoded(base64),
+                ));
+            }
+            (
+                Query::ImageChunk { path, offset },
+                Ok(Data::ImageChunk {
+                    modified,
+                    base64,
+                    total,
+                    offset: received,
+                }),
+            ) if self.image_chunks && !self.local => {
+                if let Err(error) =
+                    self.receive_image_chunk(path, offset, received, total, modified, base64)
+                {
+                    self.error(error.into());
+                }
             }
             (Query::Read { path }, Ok(Data::Text { lines, truncated })) => {
                 let line = self.match_line.take();
@@ -559,6 +621,7 @@ impl RemoteBrowser {
                         .take_while(|r| r.depth() > row.depth())
                         .count();
                     self.rows.drain(start..start + count);
+                    self.prune_download_marks();
                     let panel = self.transfers.panel;
                     self.replace(None);
                     self.transfers.panel = panel;
@@ -582,8 +645,8 @@ impl RemoteBrowser {
                     if self.local {
                         self.replace(None);
                         self.local_image = Some(path);
-                    } else if self.images {
-                        self.replace(Some(Query::Image { path }));
+                    } else if self.images || self.image_chunks {
+                        self.start_remote_image(path);
                     } else {
                         self.replace(None);
                         self.error("Image preview unsupported".into());
@@ -688,6 +751,7 @@ impl RemoteBrowser {
                 "A" if self.mode == Mode::Files => self.open_actions(),
                 "a" if self.mode == Mode::Files => self.show_paths(),
                 "t" => self.transfer_shortcut('t'),
+                "m" if self.can_mark_downloads() => self.toggle_download_mark(self.selected),
                 "d" => self.transfer_shortcut('d'),
                 "u" => self.transfer_shortcut('u'),
                 "U" => self.transfer_shortcut('U'),
@@ -700,6 +764,58 @@ impl RemoteBrowser {
                 "k" => self.move_by(-1),
                 _ => {}
             }
+        }
+    }
+
+    fn can_mark_downloads(&self) -> bool {
+        self.mode == Mode::Files
+            && !self.local
+            && self.transfers.download
+            && self.transfers.manifest
+    }
+
+    fn toggle_download_mark(&mut self, index: usize) {
+        let Some(Row::File(item)) = self.rows.get(index) else {
+            return;
+        };
+        self.selected = index;
+        if self.download_marks.remove(&item.path).is_none() {
+            self.download_marks.insert(item.path.clone(), item.dir);
+        }
+        self.dirty = true;
+    }
+
+    fn prune_download_marks(&mut self) {
+        if !self.download_marks.is_empty() {
+            self.download_marks = self
+                .rows
+                .iter()
+                .filter_map(|row| match row {
+                    Row::File(item) if self.download_marks.get(&item.path) == Some(&item.dir) => {
+                        Some((item.path.clone(), item.dir))
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+    }
+
+    fn download_selection(&self) -> Vec<Item> {
+        if self.can_mark_downloads() && !self.download_marks.is_empty() {
+            return self
+                .rows
+                .iter()
+                .filter_map(|row| match row {
+                    Row::File(item) if self.download_marks.get(&item.path) == Some(&item.dir) => {
+                        Some(item.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        match self.rows.get(self.selected) {
+            Some(Row::File(item)) => vec![item.clone()],
+            _ => Vec::new(),
         }
     }
 
@@ -739,7 +855,13 @@ impl RemoteBrowser {
         } else if y == 1 && size.rows >= 4 && !self.pinned {
             self.open_pin_prompt();
         } else if body.contains(&y) {
-            if !self.open_mark(x, y) {
+            let index = self.top + usize::from(y - body.start);
+            if self.can_mark_downloads()
+                && x == 0
+                && matches!(self.rows.get(index), Some(Row::File(_)))
+            {
+                self.toggle_download_mark(index);
+            } else if !self.open_mark(x, y) {
                 self.click_row(y - body.start);
             }
         } else if y + 1 == size.rows && self.has_transfer_bar(size) {
@@ -756,6 +878,9 @@ impl RemoteBrowser {
             }
             if self.menu.is_some() {
                 self.menu_input(event);
+                continue;
+            }
+            if self.file_gesture(&event) {
                 continue;
             }
             if self.route_panel(&mut event) {
@@ -804,6 +929,10 @@ impl RemoteBrowser {
                     generated_text,
                     ..
                 } => match code {
+                    Key::Esc if self.can_mark_downloads() && !self.download_marks.is_empty() => {
+                        self.download_marks.clear();
+                        self.dirty = true;
+                    }
                     Key::Esc => self.leave = true,
                     Key::Up => self.move_by(-1),
                     Key::Down => self.move_by(1),
@@ -877,6 +1006,16 @@ impl RemoteBrowser {
         }
     }
 
+    fn hide_workspace(&mut self) {
+        self.replace(None);
+        self.rows.clear();
+        self.download_marks.clear();
+        if !self.downloading_batch() {
+            self.stop_batch();
+        }
+        self.tree = None;
+    }
+
     pub(super) fn reconcile(
         &mut self,
         shell: &mut ClientShellState,
@@ -917,6 +1056,8 @@ impl RemoteBrowser {
         }
         if self.size != surface || !files || !shell.dock_is_focused() {
             self.dismiss_menu();
+            self.dirty |= self.file_drag.take().is_some();
+            self.split.cancel_pointer();
         }
         if self.size != surface {
             self.hover = None;
@@ -924,10 +1065,7 @@ impl RemoteBrowser {
             self.size = surface;
             self.dirty = true;
             if surface.is_none() {
-                self.replace(None);
-                self.rows.clear();
-                self.stop_batch();
-                self.tree = None;
+                self.hide_workspace();
             }
         }
         let Some(dim) = surface else {
@@ -977,8 +1115,12 @@ impl RemoteBrowser {
             shell.show_workspace_image(&self.root, path);
             outcome.repaint = true;
         }
-        if let Some((title, base64)) = self.remote_image.take() {
-            shell.show_remote_image(title, base64);
+        if let Some((title, message)) = self.image_status.take() {
+            shell.show_image_status(title, message);
+            outcome.repaint = true;
+        }
+        if let Some((title, image)) = self.remote_image.take() {
+            shell.show_remote_image(title, image);
             outcome.repaint = true;
         }
         if let Some((title, text, preserve)) = self.diff_preview.take() {
@@ -1075,6 +1217,20 @@ impl RemoteBrowser {
             let emphasis = style.fg(palette.accent).add_modifier(Modifier::BOLD);
             match row {
                 Row::File(item) => {
+                    // A fixed selection column keeps the disclosure arrow and
+                    // its hit area separate at every nesting depth.
+                    let selectable = self.can_mark_downloads();
+                    if selectable {
+                        let checked = self.download_marks.get(&item.path) == Some(&item.dir);
+                        // Geometric squares avoid emoji fallback for the checked ballot box.
+                        let (glyph, color) = if checked {
+                            ("■", style.fg(palette.accent))
+                        } else {
+                            ("□", dim)
+                        };
+                        buffer.set_string(0, y, glyph, color);
+                    }
+                    let prefix = 1 + u16::from(selectable);
                     let icon = if !item.dir {
                         " "
                     } else if self.expanded(i) {
@@ -1083,18 +1239,19 @@ impl RemoteBrowser {
                         "▸"
                     };
                     let mark = self.git_marks.get(&item.path);
-                    let available = width.saturating_sub(if mark.is_some() { 3 } else { 0 });
+                    let available = width
+                        .saturating_sub(usize::from(prefix) + if mark.is_some() { 3 } else { 0 });
                     let name = clean(item.path.rsplit('/').next().unwrap_or_default());
-                    let name = path_tail(&name, available.saturating_sub(3));
+                    let name = path_tail(&name, available.saturating_sub(2));
                     let empty = if item.dir && self.empty_folder.as_ref() == Some(&item.path) {
                         " · empty"
                     } else {
                         ""
                     };
                     buffer.set_stringn(
-                        indent,
+                        indent + prefix,
                         y,
-                        format!(" {icon} {name}{empty}"),
+                        format!("{icon} {name}{empty}"),
                         available,
                         if item.dir {
                             style.fg(palette.blue)
@@ -1182,14 +1339,12 @@ impl RemoteBrowser {
             line(buffer, 2, "Empty directory", muted);
         }
         let bottom = area.height - 1;
-        if let Some(y) = self.divider() {
-            self.draw_split(buffer, y, palette, normal);
-            if self.transfers.editing() {
-                self.draw_transfer_prompt(buffer, palette, normal);
-            }
-        } else if self.transfers.editing() {
+        if self.transfers.editing() {
             self.draw_transfer_prompt(buffer, palette, normal);
             return;
+        } else if let Some(y) = self.divider() {
+            self.draw_split(buffer, y, palette, normal);
+            self.draw_file_drag(buffer, palette, normal);
         } else if let Some(prompt) = &self.pin_prompt {
             let prefix = if area.width > 8 { "Pin: " } else { ">" };
             let (text, cursor) = prompt.viewport(area.width - prefix.len() as u16);
@@ -1336,10 +1491,10 @@ mod tests {
         assert!(row(&buf, 9).contains("Transfers"));
         b.input(vec![
             mouse(click, 2, 2),
-            mouse(ClientMouseKind::Moved, 25, 23),
+            mouse(ClientMouseKind::Moved, 10, 23),
         ]);
         assert_eq!(b.transfers.button_hover, Some("Back"));
-        b.input(vec![mouse(click, 25, 23)]);
+        b.input(vec![mouse(click, 10, 23)]);
         assert!(!b.transfers.panel_open());
     }
 
@@ -1388,6 +1543,39 @@ mod tests {
         b.text("4");
         b.reset(false);
         assert!(b.take_path_action().is_none());
+    }
+
+    #[test]
+    fn remote_workspace_download_marks_follow_tree_and_clear_on_root_change() {
+        let mut b = browser();
+        b.set_transfer_support(true, true);
+        b.transfers.manifest = true;
+        b.insert_page(
+            String::new(),
+            0,
+            vec![file("dir", true), file("other", false)],
+            false,
+        );
+        b.insert_page("dir".into(), 0, vec![file("dir/a", false)], false);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 30, 12));
+        b.draw(&mut buffer, &Palette::catppuccin(), Style::default());
+        assert_eq!(buffer[(0, 2)].symbol(), "□");
+        assert_eq!(buffer[(1, 2)].symbol(), " ");
+        assert_eq!(buffer[(2, 2)].symbol(), "▾");
+        assert_eq!(buffer[(0, 3)].symbol(), "□");
+        b.click(0, 3);
+        assert!(b.pending.is_none());
+        b.move_by(1);
+        b.text("m");
+        assert_eq!(
+            b.download_selection(),
+            vec![file("dir/a", false), file("other", false)]
+        );
+        b.selected = 0;
+        b.activate();
+        assert_eq!(b.download_selection(), vec![file("other", false)]);
+        b.set_root("/changed".into());
+        assert!(b.download_marks.is_empty());
     }
 
     #[test]

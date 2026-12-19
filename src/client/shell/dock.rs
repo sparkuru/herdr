@@ -1,6 +1,11 @@
 use super::*;
 use crossterm::event::{KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 
+const OUTSIDE_DOCK: ClientMousePosition = ClientMousePosition::Cell {
+    column: u16::MAX,
+    row: u16::MAX,
+};
+
 impl ClientShellState {
     pub(crate) fn ensure_remote_instance(&mut self, id: &str, outcome: &mut ClientShellInput) {
         if self.dock_instance_id.as_deref() != Some(id) {
@@ -378,7 +383,12 @@ impl ClientShellState {
                 self.push_dock_mouse_event(
                     &gesture.instance_id,
                     event,
-                    gesture.last_position,
+                    // A synthetic release must not drop files at the last hovered target.
+                    if gesture.native_tree {
+                        OUTSIDE_DOCK
+                    } else {
+                        gesture.last_position
+                    },
                     gesture.geometry,
                     outcome,
                 );
@@ -469,7 +479,14 @@ impl ClientShellState {
             let id = gesture.instance_id.clone();
             let rect = gesture.rect;
             let geometry = gesture.pixel_geometry;
-            let (position, geometry) = self.dock_mouse_position(rect, mouse, geometry);
+            let (position, geometry) = if gesture.native_tree
+                && (self.hits.dock_surface != rect
+                    || !super::contains(rect, (mouse.column, mouse.row)))
+            {
+                (OUTSIDE_DOCK, None)
+            } else {
+                self.dock_mouse_position(rect, mouse, geometry)
+            };
             if let Some(gesture) = self.dock_mouse_gesture.as_mut() {
                 gesture.last_event = mouse;
                 gesture.last_position = position;
@@ -506,16 +523,7 @@ impl ClientShellState {
             let Some(id) = self.dock_instance_id.as_deref() else {
                 return false;
             };
-            self.push_dock_mouse_event(
-                id,
-                mouse,
-                ClientMousePosition::Cell {
-                    column: u16::MAX,
-                    row: u16::MAX,
-                },
-                None,
-                outcome,
-            );
+            self.push_dock_mouse_event(id, mouse, OUTSIDE_DOCK, None, outcome);
             if let MouseEventKind::Down(button) = mouse.kind {
                 self.preview_release = Some(button);
             }
@@ -558,8 +566,8 @@ impl ClientShellState {
         if matches!(mouse.kind, MouseEventKind::Down(_)) {
             self.set_dock_focused(true, outcome);
         }
-        // Native clicks use cells. Only the transfer divider owns the entire
-        // gesture, including a drag or release beyond the original surface.
+        // Capture the tree and divider separately. Only divider drags clamp
+        // to the surface edge. A tree drag may leave and return before release.
         if self.remote_dock.is_some() {
             if matches!(
                 mouse.kind,
@@ -576,9 +584,12 @@ impl ClientShellState {
                 if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                     && !self.dock_menu_open
                     && !outcome.native_menu_press
-                    && self.dock_transfer_divider == Some(mouse.row - rect.y)
+                    && self
+                        .dock_transfer_divider
+                        .is_some_and(|divider| (2..=divider).contains(&(mouse.row - rect.y)))
                 {
                     self.dock_mouse_gesture = Some(ClientDockMouseGesture {
+                        native_tree: self.dock_transfer_divider != Some(mouse.row - rect.y),
                         instance_id,
                         rect,
                         button: MouseButton::Left,
@@ -610,6 +621,7 @@ impl ClientShellState {
                 if mouse_reporting {
                     self.push_dock_mouse_event(&instance_id, mouse, position, geometry, outcome);
                     self.dock_mouse_gesture = Some(ClientDockMouseGesture {
+                        native_tree: false,
                         instance_id,
                         rect,
                         button,

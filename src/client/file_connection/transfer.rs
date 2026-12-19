@@ -107,6 +107,38 @@ impl Worker {
                 directory: String::new(),
                 local,
             },
+            TransferAction::BatchDownload {
+                remote,
+                root,
+                relative,
+                dir,
+            } => {
+                if !crate::remote_files::valid(&relative)
+                    || !crate::remote_files::valid(&remote)
+                    || root.chars().any(char::is_control)
+                {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                let root = Path::new(&root);
+                let relative = Path::new(&relative);
+                let directory = if dir {
+                    relative
+                } else {
+                    relative.parent().ok_or(io::ErrorKind::InvalidInput)?
+                };
+                crate::platform::workspace_files::download_directory(root, directory)?;
+                if dir {
+                    return Ok(());
+                }
+                TransferAction::Download {
+                    remote,
+                    local: root
+                        .join(relative)
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| io::ErrorKind::InvalidInput)?,
+                }
+            }
             other => other,
         };
         let rate = rate_limit();
@@ -213,9 +245,9 @@ impl Worker {
                 }
                 self.finish(size)
             }
-            TransferAction::Cancel | TransferAction::Stage { .. } => {
-                Err(io::Error::other("Transfer stopped"))
-            }
+            TransferAction::Cancel
+            | TransferAction::Stage { .. }
+            | TransferAction::BatchDownload { .. } => Err(io::Error::other("Transfer stopped")),
         }
     }
 }
@@ -420,6 +452,10 @@ impl Active {
                 );
             }
             Ok(Event::Done(Err(e))) => {
+                if !self.upload && e.kind() == io::ErrorKind::AlreadyExists {
+                    self.retry = false;
+                    return Some("Skipped: destination already exists".into());
+                }
                 if !self.upload && self.finishing {
                     return Some(e.to_string());
                 }
@@ -473,7 +509,7 @@ impl FileConnection {
         let Some(mut active) = self.transfer.take() else {
             let Some(action) = action else { return };
             let supported = match action {
-                TransferAction::Download { .. } => download,
+                TransferAction::Download { .. } | TransferAction::BatchDownload { .. } => download,
                 TransferAction::Upload { .. } => upload,
                 TransferAction::Stage { .. } => self.browser.stage_supported(),
                 TransferAction::Cancel => return,
@@ -483,9 +519,11 @@ impl FileConnection {
                 self.browser.path_notice("Folder changed");
                 return;
             };
+            let background_download = self.browser.approved_batch()
+                && matches!(action, TransferAction::BatchDownload { .. });
             if !supported
                 || (!shell.dock_is_focused() && !self.browser.approved_batch())
-                || !self.browser.visible()
+                || (!self.browser.visible() && !background_download)
             {
                 self.browser.stop_batch();
                 self.browser.path_notice("Transfer unavailable");
@@ -644,6 +682,49 @@ mod tests {
             _ => panic!("a bad receipt must stop the upload"),
         }))
         .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_workspace_transfer_batch_download_preserves_empty_dirs_and_rejects_links() {
+        if !crate::platform::workspace_files::CAN_RECEIVE {
+            return;
+        }
+        let tmp = Fixture::new();
+        let action = |relative: &str, dir| TransferAction::BatchDownload {
+            remote: "nested/source".into(),
+            root: tmp.0.to_str().unwrap().into(),
+            relative: relative.into(),
+            dir,
+        };
+        run(action("folder/empty", true), |_| panic!()).unwrap();
+        assert!(tmp.0.join("folder/empty").is_dir());
+        let outside = Fixture::new();
+        std::os::unix::fs::symlink(&outside.0, tmp.0.join("folder/link")).unwrap();
+        for path in ["folder/link/child", "../child", "/child"] {
+            assert!(run(action(path, true), |_| panic!()).is_err());
+        }
+        assert!(!outside.0.join("child").exists());
+        let file = || action("folder/sub/file", false);
+        run(file(), |step| {
+            Some(match step {
+                Transfer::Download { path } if path == "nested/source" => {
+                    Receipt::Ready { size: 1 }
+                }
+                Transfer::Read { offset: 0 } => Receipt::Chunk {
+                    offset: 0,
+                    bytes: STANDARD.encode([42]),
+                },
+                Transfer::Finish { offset: 1 } => Receipt::Finished,
+                _ => panic!("unexpected download step"),
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            run(file(), |_| panic!()).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(tmp.0.join("folder/sub/file")).unwrap(), [42]);
     }
 
     #[test]

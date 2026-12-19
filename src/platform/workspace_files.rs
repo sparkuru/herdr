@@ -38,6 +38,13 @@ pub(crate) fn executable(name: &str) -> Option<PathBuf> {
 // redirect an already approved request.
 #[cfg(target_os = "linux")]
 fn directory(root: &Path, relative: &Path) -> io::Result<(PathBuf, File)> {
+    walk_directory(root, relative, usize::MAX)
+}
+
+// Create only beneath an existing, user-selected download root. Each mkdir
+// uses the same pinned parent as the subsequent no-follow open.
+#[cfg(target_os = "linux")]
+fn walk_directory(root: &Path, relative: &Path, create_from: usize) -> io::Result<(PathBuf, File)> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     let open = |path: &Path| {
@@ -48,8 +55,22 @@ fn directory(root: &Path, relative: &Path) -> io::Result<(PathBuf, File)> {
     };
     let mut handle = open(root)?;
     let mut path = PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()));
-    for part in relative {
-        handle = open(&path.join(part))?;
+    for (index, part) in relative.iter().enumerate() {
+        let child = path.join(part);
+        handle = match open(&child) {
+            Err(err) if index >= create_from && err.kind() == io::ErrorKind::NotFound => {
+                if let Err(err) = staging_directory(&child) {
+                    if err.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(err);
+                    }
+                }
+                open(&child)?
+            }
+            Err(err) if index >= create_from && err.kind() == io::ErrorKind::NotADirectory => {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            result => result?,
+        };
         path = PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()));
     }
     Ok((path, handle))
@@ -68,6 +89,27 @@ fn directory(root: &Path, relative: &Path) -> io::Result<(PathBuf, ())> {
         return Err(io::Error::other("Outside workspace"));
     }
     Ok((path, ()))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn download_directory(root: &Path, relative: &Path) -> io::Result<()> {
+    let base = root
+        .strip_prefix("/")
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
+    if !base
+        .components()
+        .chain(relative.components())
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    walk_directory(Path::new("/"), &base.join(relative), base.iter().count())?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn download_directory(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 pub(crate) fn list(root: &Path, relative: &Path) -> io::Result<ReadDir> {

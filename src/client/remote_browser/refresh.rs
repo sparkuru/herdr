@@ -209,6 +209,7 @@ impl RemoteBrowser {
             replacement.retain(|row| row.depth() == depth);
         }
         self.rows.splice(start..start, replacement);
+        self.prune_download_marks();
         if let Some(index) = selected.and_then(|p| {
             self.rows
                 .iter()

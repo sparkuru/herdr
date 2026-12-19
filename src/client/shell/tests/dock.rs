@@ -290,8 +290,8 @@ fn native_transfer_divider_captures_only_its_own_drag_until_release() {
         )
     };
     let ordinary = state.handle_raw_events(vec![
-        down(7),
-        click(MouseEventKind::Up(MouseButton::Left), area.x, area.y + 7),
+        down(1),
+        click(MouseEventKind::Up(MouseButton::Left), area.x, area.y + 1),
     ]);
     assert_eq!(ordinary.dock_events.len(), 1);
     assert!(state.dock_mouse_gesture.is_none());
@@ -329,6 +329,50 @@ fn native_transfer_divider_captures_only_its_own_drag_until_release() {
         };
         assert_eq!(*actual, kind);
         assert_eq!(*position, ClientMousePosition::Cell { column, row });
+    }
+}
+
+#[test]
+fn native_transfer_tree_drag_only_drops_on_an_explicit_inside_release() {
+    use crate::protocol::{ClientMouseButton, ClientMouseKind};
+
+    let mut state = open_dock();
+    let area = state.hits.dock_surface;
+    let frame = state.dock_frame.take().unwrap().frame;
+    state.set_remote_dock_frame(Some(frame), false, Some(8), false);
+    let left = MouseButton::Left;
+    let up = MouseEventKind::Up(left);
+    for (release, expected) in [
+        (click(up, area.x + 3, area.y + 10), (3, 10)),
+        (click(up, area.right(), area.y + 10), (u16::MAX, u16::MAX)),
+        (RawInputEvent::OuterFocusLost, (u16::MAX, u16::MAX)),
+    ] {
+        let input = state.handle_raw_events(vec![
+            click(MouseEventKind::Down(left), area.x + 1, area.y + 2),
+            click(MouseEventKind::Drag(left), area.x + 3, area.y + 10),
+            release,
+        ]);
+        assert!(state.dock_mouse_gesture.is_none());
+        assert_eq!(input.dock_events.len(), 3);
+        let button = ClientMouseButton::Left;
+        for ((id, event), (kind, (column, row))) in input.dock_events.iter().zip([
+            (ClientMouseKind::Down(button), (1, 2)),
+            (ClientMouseKind::Drag(button), (3, 10)),
+            (ClientMouseKind::Up(button), expected),
+        ]) {
+            assert_eq!(id, "instance-a");
+            let ClientPaneInputEvent::Mouse {
+                kind: actual,
+                position,
+                geometry: None,
+                ..
+            } = event
+            else {
+                panic!("expected native tree input");
+            };
+            assert_eq!(*actual, kind);
+            assert_eq!(*position, ClientMousePosition::Cell { column, row });
+        }
     }
 }
 

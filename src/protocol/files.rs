@@ -10,19 +10,27 @@ pub(crate) const CAPABILITIES: [&str; 4] = [
 pub(crate) const LOCAL_CAPABILITY: &str = "files.local.v1";
 pub(crate) const SEARCH_OPTIONS: &str = "files.search.options.v1";
 pub(crate) const LINK_PREVIEW: &str = "files.link.preview.v1";
+pub(crate) const IMAGE_CHUNK: &str = "files.image.chunk.v1";
 pub(crate) const IMAGE: &str = "files.image.v1";
+pub(crate) const DOWNLOAD_MANIFEST: &str = "files.download.manifest.v1";
 pub(crate) const GIT_DIFF: &str = "files.git.diff.v1";
 pub(crate) const SEARCH_LITERAL: &str = "files.search.literal.v1";
 pub(crate) const PATH_CAPABILITY: &str = "files.path.v1";
 pub(crate) const REQUEST: &str = "endpoint.files.request.v1";
 pub(crate) const RESPONSE: &str = "endpoint.files.response.v1";
+pub(crate) const REQUEST_LIMIT: usize = 16 * 1024;
 pub(crate) const LIMIT: usize = 512 * 1024;
-// Keep room for the JSON reply envelope and always send whole images.
+// Keep room for the JSON reply envelope for both legacy whole images and chunks.
 pub(crate) const IMAGE_BASE64_LIMIT: usize = LIMIT - 4 * 1024;
 pub(crate) const IMAGE_LIMIT: usize = IMAGE_BASE64_LIMIT / 4 * 3;
+pub(crate) const IMAGE_CHUNK_SIZE: usize = IMAGE_LIMIT;
+pub(crate) const IMAGE_TOTAL_LIMIT: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Query {
+    DownloadManifest {
+        paths: Vec<String>,
+    },
     Tools,
     SearchTools,
     SearchOptions {
@@ -40,6 +48,10 @@ pub(crate) enum Query {
     },
     Read {
         path: String,
+    },
+    ImageChunk {
+        path: String,
+        offset: u64,
     },
     Image {
         path: String,
@@ -61,7 +73,17 @@ pub(crate) struct Item {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DownloadItem {
+    pub path: String,
+    pub dir: bool,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Data {
+    DownloadManifest {
+        items: Vec<DownloadItem>,
+    },
     SearchTools {
         git: bool,
         search: bool,
@@ -74,6 +96,12 @@ pub(crate) enum Data {
     List {
         items: Vec<Item>,
         more: bool,
+    },
+    ImageChunk {
+        modified: Option<std::time::Duration>,
+        base64: String,
+        total: u64,
+        offset: u64,
     },
     Image {
         base64: String,

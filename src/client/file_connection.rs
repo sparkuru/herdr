@@ -57,6 +57,9 @@ impl FileConnection {
         if self.snapshot_cwd.as_deref() != cwd {
             self.snapshot_cwd = cwd.map(str::to_owned);
             if !self.browser.visible() {
+                if self.browser.downloading_batch() {
+                    self.folder_changed();
+                }
                 if !self.browser.tools_known() {
                     self.probe_started = false;
                     self.probe_token = None;
@@ -119,6 +122,11 @@ impl FileConnection {
         let Ok(data) = serde_json::to_string(&request) else {
             return;
         };
+        if data.len() > files::REQUEST_LIMIT {
+            self.browser
+                .error("Request too large, select fewer paths".into());
+            return;
+        }
         let cancel = matches!(request.action, Action::Cancel);
         let message = ClientMessage::EndpointControl {
             kind: files::REQUEST.into(),
@@ -279,6 +287,8 @@ impl FileConnection {
         let mut literal = false;
         let mut diff = false;
         let mut images = false;
+        let mut image_chunks = false;
+        let mut manifest = false;
         let mut download = false;
         let mut upload = false;
         let mut stage = false;
@@ -292,6 +302,9 @@ impl FileConnection {
                 .supports_capability(files::SEARCH_OPTIONS);
             diff = connection.negotiation.supports_capability(files::GIT_DIFF);
             images = connection.negotiation.supports_capability(files::IMAGE);
+            image_chunks = connection
+                .negotiation
+                .supports_capability(files::IMAGE_CHUNK);
             literal = connection
                 .negotiation
                 .supports_capability(files::SEARCH_LITERAL);
@@ -305,6 +318,10 @@ impl FileConnection {
             if !self.browser.local {
                 download = crate::platform::workspace_files::CAN_RECEIVE
                     && connection.negotiation.supports_capability(files::DOWNLOAD);
+                manifest = download
+                    && connection
+                        .negotiation
+                        .supports_capability(files::DOWNLOAD_MANIFEST);
                 upload = connection.negotiation.supports_capability(files::UPLOAD);
                 stage = connection.negotiation.supports_capability(files::STAGE);
             }
@@ -360,8 +377,10 @@ impl FileConnection {
         self.browser.set_paths_available(paths);
         self.browser.set_diff_support(diff);
         self.browser.images = images;
+        self.browser.image_chunks = image_chunks;
         self.browser
             .command_support(commands, self.focus.as_deref());
+        self.browser.set_manifest_support(manifest);
         self.browser.set_transfer_support(download, upload);
         self.browser.set_stage_support(stage);
         self.drive_transfer(endpoints, shell, download, upload, now);
@@ -393,6 +412,13 @@ impl FileConnection {
         if !files || !self.browser.visible() {
             self.search = None;
             self.poll = None;
+            // Keep the approved transfer bound to its original server context.
+            // A hidden tools probe must never replace that token.
+            if files && self.browser.downloading_batch() {
+                self.cancel(endpoints);
+                self.hidden_token = self.token;
+                return result;
+            }
             if files && (flags[3] || literal) && !self.browser.tools_known() {
                 if self.pending.as_ref().is_some_and(|(request, revision, _)| {
                     *revision == self.browser.revision()
@@ -443,6 +469,15 @@ impl FileConnection {
             self.cancel(endpoints);
         }
         self.probe_token = None;
+        // Reopen the tree through Context even when the transfer still owns
+        // a live token. resume_root compares it before retaining the queue.
+        if self.hidden_token.is_some() && self.token.is_some() {
+            if self.pending.is_none() {
+                self.send(endpoints, Action::Context);
+                self.poll = Some(now + Duration::from_secs(1));
+            }
+            return result;
+        }
         if let Some((text, execute)) = self.browser.take_command() {
             if let Some(token) = self
                 .token

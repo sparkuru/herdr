@@ -10,7 +10,7 @@ pub(super) enum Task<'a> {
     Finished(&'a Entry),
 }
 
-fn middle(s: &str, width: usize) -> String {
+pub(in crate::client::remote_browser::transfer) fn middle(s: &str, width: usize) -> String {
     if s.width() <= width {
         return s.to_owned();
     }
@@ -55,7 +55,7 @@ impl Transfers {
     fn failure(&self) -> Option<&Entry> {
         self.history
             .get(self.history_index()?)
-            .filter(|entry| !entry.saved && entry.result != "Cancelled")
+            .filter(|entry| entry.failed())
     }
 
     pub(super) fn has_details(&self) -> bool {
@@ -167,6 +167,10 @@ fn destination(action: &TransferAction, root: &str) -> String {
             }
         }
         TransferAction::Download { .. } => directory(target).into(),
+        TransferAction::BatchDownload { root, relative, .. } => {
+            let path = std::path::Path::new(root).join(relative);
+            directory(&path.to_string_lossy()).into()
+        }
         _ => target.into(),
     }
 }
@@ -206,7 +210,7 @@ fn amount(value: f64, unit: &str) -> String {
     }
 }
 
-fn size(bytes: f64) -> String {
+pub(in crate::client::remote_browser::transfer) fn size(bytes: f64) -> String {
     let (value, unit) = units(bytes);
     format!("{} {unit}", amount(value, unit))
 }
@@ -264,7 +268,10 @@ pub(super) fn draw_task(
     let width = usize::from(area.width);
     let (action, icon, status) = match task {
         Task::Active(action, p, cancelling) => {
-            let icon = if matches!(action, TransferAction::Download { .. }) {
+            let icon = if matches!(
+                action,
+                TransferAction::Download { .. } | TransferAction::BatchDownload { .. }
+            ) {
                 "↓"
             } else {
                 "↑"
@@ -289,6 +296,8 @@ pub(super) fn draw_task(
                         "Complete"
                     },
                 )
+            } else if entry.result.starts_with("Skipped:") {
+                ("–", "Skipped")
             } else if entry.result == "Cancelled" {
                 ("–", "Cancelled")
             } else if entry.result.contains("Result unknown") {
@@ -314,7 +323,11 @@ pub(super) fn draw_task(
     let (source, target) = labels(action);
     let displayed = match task {
         Task::Finished(entry)
-            if entry.saved && matches!(action, TransferAction::Download { .. }) =>
+            if entry.saved
+                && matches!(
+                    action,
+                    TransferAction::Download { .. } | TransferAction::BatchDownload { .. }
+                ) =>
         {
             target
         }
@@ -355,7 +368,7 @@ pub(super) fn draw_task(
                 middle(&dest, inner)
             }
         }
-        Task::Finished(entry) if area.height == 2 && entry.result != "Cancelled" => {
+        Task::Finished(entry) if area.height == 2 && entry.failed() => {
             middle(short_error(&entry.result), inner)
         }
         Task::Finished(_) => middle(&dest, inner),
@@ -383,9 +396,7 @@ pub(super) fn draw_task(
                 buffer.set_stringn(x + 2, y + 3, text, inner, style);
             }
         }
-        Task::Finished(entry)
-            if area.height >= 3 && !entry.saved && entry.result != "Cancelled" =>
-        {
+        Task::Finished(entry) if area.height >= 3 && entry.failed() => {
             buffer.set_stringn(
                 x + 2,
                 y + 2,
@@ -401,6 +412,9 @@ pub(super) fn draw_task(
 fn labels(action: &TransferAction) -> (&str, &str) {
     match action {
         TransferAction::Download { remote, local } => (remote, local),
+        TransferAction::BatchDownload {
+            remote, relative, ..
+        } => (remote, relative),
         TransferAction::Upload { directory, local } => (
             local,
             if directory.is_empty() {

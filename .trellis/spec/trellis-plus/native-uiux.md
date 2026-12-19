@@ -56,7 +56,7 @@ Center spaces and agents. Hovering the agent heading reveals the current order, 
 
 - Keep empty-folder feedback next to the directory. Place empty-root feedback in the tree. Notices must leave the Transfers control usable.
 - Label menu actions consistently without numeric prefixes. Preserve keyboard access. Right-click an item for direct actions or use the root menu's Paths submenu with an explicit target. Reject stale selections.
-- Start with Transfers collapsed. Expand below Files, drag the horizontal divider, and keep both surfaces interactive. Fall back to a single view when space is insufficient. Capture only divider drags and translate pointer coordinates into the lower panel.
+- Start with Transfers collapsed. Expand below Files, drag the horizontal divider, and keep both surfaces interactive. Fall back to a single view when space is insufficient. Capture tree presses separately from divider presses. A divider drag resizes. A tree drag highlights the Transfers body, excluding footer controls. Outside, synthetic or resized releases cannot add items. Only release inside the visible target adds marked files or the dragged row to the pending list. Keep that list separate from approved jobs and task history. Download opens review. Back preserves the list, Clear discards it, and a changed root invalidates it. Verify remote_workspace_drag, native_transfer and remote_workspace_transfer_pending_downloads.
 - Share button geometry between rendering, hover and activation. Hover changes presentation only and must never authorize or invalidate a confirmation.
 - When Transfers is the only footer action, center the label on one row like the Spaces add control. Use overlay1 at rest and bold theme text on active_row_bg across the whole row on hover. Both edges must open the same panel. Use Tasks or List when space is tight. During a transfer, restrict Cancel to its visible label and keep progress text passive.
 
@@ -69,7 +69,7 @@ Center spaces and agents. Hovering the agent heading reveals the current order, 
 
 ## Transfer paste targets
 
-Terminal paste events carry text without drop coordinates. Route a paste according to focus. A focused Files tree targets its selected directory. Focused Transfers offers a reviewed upload to Workspace root. In focused Review, append subsequent valid path drops in order to the original destination. Reject invalid or over-limit additions without replacing the pending list (16 files per batch). Require fresh confirmation before reading any local file. Show Review in the draggable divider, label the 256 MiB batch limit explicitly and use the same separated mouse action bar as Transfers. Omit pagination controls. Stage drop remains an explicit one-shot pane action.
+Terminal paste events carry text without drop coordinates. Route a paste over the reported Transfers area to upload review. Without coordinates, use focus. A focused Files tree targets its selected directory, falling back to the expanded Transfers panel when no folder is selected. Focused Transfers offers a reviewed upload to Workspace root. In focused Review, append subsequent valid path drops in order to the original destination. Reject invalid or over-limit additions without replacing the pending list (16 files per batch). Require fresh confirmation before reading any local file. Show Review in the draggable divider, label the 256 MiB batch limit explicitly and use the same separated mouse action bar as Transfers. Omit pagination controls. Stage drop remains an explicit one-shot pane action.
 
 For an empty single-file upload prompt, remove terminal separator whitespace and handle quoted or space-escaped paths. Preserve literal apostrophes and backslashes in plain clipboard names, and leave typed input and download destinations literal. A multi-file drop or a second dropped file in Upload opens Review for the same destination. Never concatenate separate dropped paths or start the batch before confirmation. Distinguish local missing sources from remote failures. Exercise remote_workspace_transfer_panel_drop_reviews_root_and_keeps_original_selection.
 
@@ -85,7 +85,30 @@ Show Clear only when transfer history exists. Clear removes finished records fro
 ## Inline paths and mouse-first actions
 
 - Prefer visible English action names and context menus. Do not add shortcut hints to the transfer surface. New actions must be usable by mouse, including narrow wrapped rows. Share geometry for rendering, hover and activation. Keep the title on the draggable separator.
-- Keep the tree and history above the inline editor when space permits. Only the editor owns input while focused. Render the destination as read-only, scroll local paths by display column and keep validation beside the input. On cancellation restore the previous view. Do not read files in rendering or input code.
+- Keep the file tree above Transfers when space permits. Offer Upload and Download in the same footer. A prompt replaces the task list in that panel. Never draw a second panel below the old list. Only the editor owns input while focused. Render the destination as read-only, scroll local paths by display column and keep validation beside the input. On cancellation restore the previous view. Do not read files in rendering or input code.
 - Click Refresh to re-list the root and expanded directories using the existing asynchronous request lane. Keep rows visible until all previously loaded pages of a directory arrive. Reject duplicate refreshes, preserve path anchors, and keep transfer state independent of refresh failures.
 - Fold consecutive matching failures by captured root, action and reason. Keep the full error scrollable in Details. Preserve selection when inspecting older entries. Never offer retry for ambiguous completion.
 - Exercise transfer_footer_mouse_opens_inline_input_and_refresh_without_losing_history, native_transfer_path_input_owns_prefix_until_dismissed and remote_workspace_transfer_manual_refresh_survives_errors_and_active_uploads.
+
+## Scenario: SSH download review and background transfer
+
+### Scope / trigger
+On Linux with download support, Files uses the marked selection or the focused item. Keep checkboxes in column zero, leave a gap, then indent disclosure arrows and names. Avoid duplicating Download beside Pin. Right-clicking outside the selection targets only that row.
+
+### Signatures
+Negotiate files.download.manifest.v1 alongside files.download.v1. Query::DownloadManifest { paths } returns Data::DownloadManifest { items } with workspace-relative path, dir and size in bytes. Older servers keep the literal single-file destination prompt.
+
+### Contracts
+Freeze roots and request revision before review. Display top-level sizes and the editable client cwd. Only approval queues BatchDownload { remote, root, relative, dir }. Preserve the common-parent hierarchy, empty directories and non-overwriting writes. Keep the transfer token while hidden and recheck context on reopen.
+
+### Validation and errors
+Reject over 128 roots, requests over 16 KiB, manifests over 4096 entries or the endpoint reply budget, links, invalid names and incomplete scans. Surface timeouts in review. Ignore stale replies. Report conflicting names as skipped and retain batch counts beyond history eviction.
+
+### Cases
+A folder plus its child counts once. Two selected names a/x and b/x stay distinct. Cancel before approval creates nothing. A changed server context invalidates the queue.
+
+### Required tests
+Run remote_workspace_download and remote_workspace_transfer filters for selection, sizes, cancellation, stale replies, safe creation, hidden queues and summaries. Exercise the full server-lab probe for SSH transfer hashes and reconnect.
+
+### Wrong vs correct
+Enumerating only expanded rows loses hidden descendants. Request a bounded server manifest and validate it against the original roots before enabling confirmation.

@@ -137,7 +137,8 @@ impl RemoteBrowser {
             if !paths_only && idle {
                 if item.dir && self.transfers.upload {
                     entries.push(("Upload here", Action::Transfer('u')));
-                } else if !item.dir && self.transfers.download {
+                }
+                if self.transfers.download && (!item.dir || self.transfers.manifest) {
                     entries.push(("Download", Action::Transfer('d')));
                 }
             }
@@ -238,7 +239,21 @@ impl RemoteBrowser {
             }
             Action::Path(i) if self.paths => self.choose_path(i),
             Action::Path(_) | Action::Paths => self.path_notice("Path unavailable"),
-            Action::Transfer(key) => self.transfer_shortcut(key),
+            Action::Transfer(key) => {
+                if key == 'd'
+                    && menu
+                        .target
+                        .as_ref()
+                        .is_some_and(|item| self.download_marks.get(&item.path) != Some(&item.dir))
+                {
+                    self.download_marks.clear();
+                }
+                if key == 'd' && self.transfers.manifest {
+                    self.review_download(false);
+                } else {
+                    self.transfer_shortcut(key);
+                }
+            }
             Action::Commands => self.open_actions(),
             Action::Pin => self.toggle_pin(),
             Action::SetRoot => self.open_pin_prompt(),
@@ -321,6 +336,38 @@ impl RemoteBrowser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_workspace_download_menu_distinguishes_marked_and_unmarked_targets() {
+        let mut b = RemoteBrowser {
+            files: true,
+            size: Some(ClientSurfaceSize { cols: 30, rows: 12 }),
+            ..Default::default()
+        };
+        b.set_transfer_support(true, false);
+        b.transfers.manifest = true;
+        for path in ["a", "b", "dir"] {
+            b.rows.push(Row::File(Item {
+                path: path.into(),
+                dir: path == "dir",
+            }));
+        }
+        b.toggle_download_mark(0);
+        b.toggle_download_mark(1);
+        b.open_menu(3, 2, false);
+        b.choose_menu(0);
+        assert_eq!(b.download_selection().len(), 2);
+        b.open_menu(3, 4, false);
+        assert_eq!(b.menu.as_ref().unwrap().popup.labels[0], "Download");
+        b.choose_menu(0);
+        assert_eq!(
+            b.download_selection(),
+            vec![Item {
+                path: "dir".into(),
+                dir: true
+            }]
+        );
+    }
 
     #[test]
     fn remote_workspace_context_menu_blank_paths_require_explicit_selection_and_stable_target() {

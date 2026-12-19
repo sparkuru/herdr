@@ -54,6 +54,11 @@ pub(super) fn load_workspace(root: &Path, relative: &Path) -> Result<Content, St
     decode(bytes)
 }
 
+pub(crate) enum RemoteImage {
+    Encoded(String),
+    Bytes(Vec<u8>),
+}
+
 pub(super) fn decode_remote(encoded: &str) -> Result<Content, String> {
     use crate::protocol::files::{IMAGE_BASE64_LIMIT, IMAGE_LIMIT};
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -65,6 +70,13 @@ pub(super) fn decode_remote(encoded: &str) -> Result<Content, String> {
         .map_err(|_| "Invalid image encoding")?;
     if bytes.len() > IMAGE_LIMIT {
         return Err("Remote image exceeds preview limit".into());
+    }
+    decode_remote_bytes(bytes)
+}
+
+pub(super) fn decode_remote_bytes(bytes: Vec<u8>) -> Result<Content, String> {
+    if bytes.len() > crate::protocol::files::IMAGE_TOTAL_LIMIT {
+        return Err("Remote image exceeds the 10 MiB preview limit".into());
     }
     match decode(bytes)? {
         Content::Text(_) => Err("Expected a PNG or JPEG image".into()),

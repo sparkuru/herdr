@@ -30,6 +30,8 @@ def probe(folder, device, client):
     run("chown", "root:root", "/root/.ssh/config", str(folder / "key"))
     run("chmod", "600", "/root/.ssh/config", str(folder / "key"))
     run("sh", "-ec", "echo 'onboarding = false' > /root/.herdr/config/config.toml")
+    run("mkdir", "-p", "/root/.herdr-dev/config")
+    run("cp", "/root/.herdr/config/config.toml", "/root/.herdr-dev/config/config.toml")
     require(run("ssh", alias, "hostname") == alias, "Client identity mismatch")
 
     def status(name):
@@ -75,6 +77,8 @@ def probe(folder, device, client):
 
     def attach(name):
         command = f"herdr --remote {alias}"
+        if name == "reconnect" and profile == "full":
+            command = "HERDR_TRANSFER_KIB_PER_SECOND=16 " + command
         if name == "first" and profile == "empty":
             command = "HERDR_REMOTE_BINARY=/usr/local/bin/herdr " + command
         run("tmux", "new-session", "-d", "-s", "lab", "-x", "130", "-y", "40")
@@ -115,10 +119,10 @@ def probe(folder, device, client):
         before = inventory("before-upload")
         run("truncate", "-s", "2M", "/tmp/constrained.bin")
         click(3, 12)
-        screen("files", "README.md")
+        screen("files", "README.md", "Transfers")
         click(31, 2)
         send("U")
-        screen("upload", "Destination", "Local path", "Upload  Cancel")
+        screen("upload", "Transfers · Upload", "Destination", "Local path", "Upload  Cancel")
         send("/tmp/constrained.bin", "Enter")
         reason = "Remote permission denied" if profile == "readonly" else "No space left"
         try:
@@ -127,13 +131,21 @@ def probe(folder, device, client):
             require(inventory("after-upload") == before, "Upload left changed or partial files")
     elif profile in ("full", "alpine", "arm64"):
         click(3, 12)
-        screen("files", "README.md")
+        screen("files", "README.md", "Transfers")
         click(33, 5)
         screen("preview", "RemoteDemo edited")
+        send("t")
+        screen("transfer-actions", "Upload", "Download", "Stage")
+        if profile == "full":
+            send("-l", "\033[200~/tmp/drop-example.txt\033[201~")
+            screen("local-drop-review", "Transfers · Upload", "drop-example.txt", "Confirm all")
+            send("Escape")
+            screen("transfer-return", "Drag from Files", "Drop local files")
         send("d")
-        screen("download", "Source", "Local path", "Download  Cancel")
-        send("/tmp/download.md", "Enter")
-        run("timeout", "8", "sh", "-c", "until test -f /tmp/download.md; do sleep .1; done")
+        screen("download", "Transfers · Download", "README.md", "Save to", "Download  Cancel", "1 item")
+        send("/tmp", "Enter")
+        run("timeout", "8", "sh", "-c", "until test -f /tmp/README.md; do sleep .1; done")
+        run("mv", "/tmp/README.md", "/tmp/download.md")
         digest = run("sha256sum", "/tmp/download.md").split()[0]
         require(digest == device["samples"]["repo/README.md"], "Download mismatch")
         click(39, 2)
@@ -145,7 +157,7 @@ def probe(folder, device, client):
         click(3, 12)
         click(31, 2)
         send("U")
-        screen("upload", "Destination", "Local path", "Upload  Cancel")
+        screen("upload", "Transfers · Upload", "Destination", "Local path", "Upload  Cancel")
         send("/tmp/download.md", "Enter")
         uploaded = run("ssh", alias, "timeout 8 sh -c 'until test -f repo/download.md; "
                        "do sleep .1; done' && sha256sum repo/download.md").split()[0]
@@ -153,6 +165,58 @@ def probe(folder, device, client):
         (report / "roundtrip.sha256").write_text(uploaded + "\n")
     run("tmux", "kill-session", "-t", "lab")
     attach("reconnect")
+    if profile == "full":
+        send("mkdir -p ~/batch/tree/empty && cd ~/batch && cp ~/repo/README.md tree/nested && "
+             "cp ~/repo/staged.txt first && cp ~/repo/untracked.txt second && truncate -s 64K tree/large && echo BATCH-$(pwd)", "Enter")
+        frame = screen("batch-terminal", "BATCH-/home/tester/batch")
+        if " Files " not in frame:
+            click(3, 12)
+        screen("batch-files", "/home/tester/batch", "Transfers", "tree", "first", "second")
+        click(31, 2)
+        send("Home", "m", "Down", "m", "Down", "m", "t")
+        screen("drag-target", "Drag from Files", "Drop local files")
+        send("-l", "\033[<0;34;4M\033[<32;34;30M")
+        screen("drag-hover", "Release to add")
+        send("-l", "\033[<0;34;30m")
+        queued = screen("drag-queued", "↓ tree/", "↓ first", "↓ second", "Remove", "Download")
+        require("Save to" not in queued, "Drag bypassed the pending list")
+        click(31, 38)
+        screen("batch-review", "tree/", "first", "second", "6 items", "Save to")
+        send("Escape")
+        run("mkdir", "/tmp/batch")
+        send("d")
+        screen("batch-confirm", "6 items")
+        send("/tmp/batch", "Enter")
+        screen("batch-running", "active")
+        click(3, 12)
+        send("echo ACTIVE-$(hostname)", "Enter")
+        screen("batch-background", "ACTIVE-" + alias)
+        run("timeout", "10", "sh", "-c", "until test -d /tmp/batch/tree/empty && "
+            "test -f /tmp/batch/tree/large && test -f /tmp/batch/tree/nested && test -f /tmp/batch/first && "
+            "test -f /tmp/batch/second; do sleep .1; done")
+        for local, original in (("tree/nested", "README.md"), ("first", "staged.txt"),
+                                ("second", "untracked.txt")):
+            digest = run("sha256sum", "/tmp/batch/" + local).split()[0]
+            require(digest == device["samples"]["repo/" + original], "Batch download mismatch")
+        click(3, 12)
+        screen("batch-reopened", "Transfers", "tree", "first", "second")
+        click(31, 2)
+        send("t")
+        screen("batch-results", "✓6", "–0", "×0")
+
+        # Exercise a real PNG larger than the legacy single-reply budget.
+        copy(Path(__file__).resolve().parents[2] / "assets/screenshot.png", "/tmp/sample.png")
+        run("ssh", alias, "mkdir ~/images && truncate -s 10485761 ~/images/too-large.png")
+        run("scp", "/tmp/sample.png", alias + ":images/sample.png")
+        click(3, 12)
+        send("cd ~/images && echo IMAGES-$(pwd)", "Enter")
+        screen("image-terminal", "IMAGES-/home/tester/images")
+        click(3, 12)
+        screen("image-files", "sample.png", "too-large.png")
+        click(33, 4)
+        screen("chunked-image", "sample.png", "▀▀")
+        click(33, 5)
+        screen("oversize-image", "too-large.png", "10 MiB preview limit")
 
 
 def main():

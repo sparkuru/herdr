@@ -1617,7 +1617,7 @@ fn client_read_loop_with_endpoint_controls(
             ClientMessage::EndpointControl { kind, data }
                 if kind == crate::protocol::files::REQUEST =>
             {
-                if data.len() > 16 * 1024 {
+                if data.len() > crate::protocol::files::REQUEST_LIMIT {
                     continue;
                 }
                 ServerEvent::FileRequest { client_id, data }

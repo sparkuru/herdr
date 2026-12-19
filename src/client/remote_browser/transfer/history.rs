@@ -1,7 +1,8 @@
 use super::*;
 mod footer;
-mod format;
+pub(super) mod format;
 mod list;
+mod pending;
 use std::time::{Duration, Instant};
 
 pub(super) const MAX_BATCH: usize = 16;
@@ -22,6 +23,16 @@ pub(super) struct Entry {
     retry: bool,
     saved: bool,
     staged: Option<(u64, String, Instant)>,
+}
+
+impl Entry {
+    fn failed(&self) -> bool {
+        !self.saved && self.result != "Cancelled" && !self.result.starts_with("Skipped:")
+    }
+}
+
+fn download_summary([done, skipped, failed]: [usize; 3]) -> String {
+    format!("{done} done · {skipped} skipped · {failed} failed")
 }
 
 // Parse terminal path lists, never evaluate shell text. Only explicit
@@ -103,7 +114,9 @@ impl Transfers {
                 {
                     labels.extend([COPY, INSERT])
                 }
-                TransferAction::Download { .. } => labels.push(COPY),
+                TransferAction::Download { .. } | TransferAction::BatchDownload { .. } => {
+                    labels.push(COPY)
+                }
                 _ => {}
             }
         }
@@ -188,7 +201,9 @@ impl Transfers {
         self.current = None;
         self.queue.clear();
         self.batch_limit = None;
+        self.summary = None;
         self.history.clear();
+        self.clear_pending_downloads();
         self.list_top = 0;
         self.progress = None;
         self.staged.clear();
@@ -274,7 +289,9 @@ impl RemoteBrowser {
             self.dirty = true;
             return;
         }
+        let panel = self.transfers.panel;
         self.replace(None);
+        self.transfers.panel = panel;
         self.transfers.details_offset = None;
         self.transfers.review = Some(Review { directory, paths });
         self.transfers.selected = 0;
@@ -289,6 +306,7 @@ impl RemoteBrowser {
         let t = &mut self.transfers;
         t.queue.clear();
         t.batch_limit = None;
+        t.summary = None;
         t.staged.clear();
         t.staged_action = None;
         t.armed = false;
@@ -328,6 +346,9 @@ impl RemoteBrowser {
             t.selected += 1;
             t.list_top += 1;
         }
+        if t.batch_limit.is_none() || !matches!(action, TransferAction::BatchDownload { .. }) {
+            t.summary = None;
+        }
         t.current = Some(action);
         t.progress = None;
         self.message = None;
@@ -363,6 +384,16 @@ impl RemoteBrowser {
                 (id, path, Instant::now())
             });
             let result = clean(&result);
+            if let Some(counts) = &mut t.summary {
+                let index = if saved {
+                    0
+                } else if result.starts_with("Skipped:") {
+                    1
+                } else {
+                    2
+                };
+                counts[index] += 1;
+            }
             let duplicate = !saved
                 && result != "Cancelled"
                 && !result.contains("unknown")
@@ -414,7 +445,12 @@ impl RemoteBrowser {
             }
         }
         if !t.panel {
-            self.path_notice(&result);
+            let notice = if more {
+                result
+            } else {
+                t.summary.map(download_summary).unwrap_or(result)
+            };
+            self.path_notice(&notice);
         } else {
             self.message = None;
             self.dirty = true;
@@ -499,7 +535,25 @@ impl RemoteBrowser {
                             }
                         }
                     }
-                    if t.review.is_none() && !t.details_open() && !self.dirty {
+                    if t.show_pending_downloads() {
+                        let area = t
+                            .footer_layout(size, self.paths)
+                            .content(size.cols, self.message.is_some());
+                        if button == ClientMouseButton::Left
+                            && !self.dirty
+                            && area.contains((column, row).into())
+                        {
+                            let index = t.pending_top(area.height) + usize::from(row - area.y);
+                            if index >= t.pending_downloads.len() {
+                                return;
+                            }
+                            t.pending_index = index;
+                            t.footer_focus = None;
+                            t.button_hover = None;
+                            self.dirty = true;
+                            return;
+                        }
+                    } else if t.review.is_none() && !t.details_open() && !self.dirty {
                         let hit = t
                             .visible_tasks(size, self.message.is_some(), self.paths)
                             .find(|(_, rect)| (rect.y..rect.bottom()).contains(&row))
@@ -559,9 +613,21 @@ impl RemoteBrowser {
             if clicked.is_some() {
                 t.footer_focus = None;
             }
+            if t.show_pending_downloads() {
+                if activation == Some("Clear") {
+                    t.clear_pending_downloads();
+                    self.message = None;
+                } else if let Some(key) = footer.navigate(t, key) {
+                    self.pending_download_key(key);
+                }
+                return;
+            }
             match activation {
                 Some("Clear") if !t.reviewing() && !t.details_open() => {
                     t.history.clear();
+                    if t.batch_limit.is_none() {
+                        t.summary = None;
+                    }
                     t.selected = t.selected.min(t.task_count().saturating_sub(1));
                     t.list_top = t.list_top.min(t.selected);
                     t.footer_focus = None;
@@ -601,6 +667,13 @@ impl RemoteBrowser {
             .as_ref()
             .map_or_else(|| t.task_count(), |r| r.paths.len());
         match key {
+            Key::Esc if t.review.is_some() && t.panel => {
+                t.review = None;
+                t.selected = 0;
+                t.footer_focus = None;
+                t.button_hover = None;
+                self.message = None;
+            }
             Key::Esc | Key::Char('t') => {
                 t.dismiss();
                 self.message = None;
@@ -634,7 +707,9 @@ impl RemoteBrowser {
             _ if t.review.is_some() => {}
             Key::Char('x') => self.transfer_shortcut('x'),
             _ if t.current.is_some() || !t.queue.is_empty() || t.staged_action.is_some() => {}
+            Key::Char('d') if t.download => self.transfer_shortcut('d'),
             Key::Char('U') if t.upload => self.transfer_shortcut('U'),
+            Key::Char('u') if t.upload => self.transfer_shortcut('u'),
             Key::Char('s') if t.stage => {
                 t.armed = true;
                 t.panel = false;
@@ -690,17 +765,28 @@ impl RemoteBrowser {
                     }
                     TransferAction::Download { local, .. } if !insert => {
                         let copied = crate::selection::write_osc52_bytes(local.as_bytes());
-                        self.path_notice(if copied {
-                            "Clipboard write sent"
-                        } else {
-                            "Clipboard unavailable"
-                        });
+                        self.report_download_copy(copied);
+                    }
+                    TransferAction::BatchDownload { root, relative, .. } if !insert => {
+                        let local = std::path::Path::new(root).join(relative);
+                        let copied = crate::selection::write_osc52_bytes(
+                            local.as_os_str().as_encoded_bytes(),
+                        );
+                        self.report_download_copy(copied);
                     }
                     _ => self.path_notice("Path action unavailable"),
                 }
             }
             _ => {}
         }
+    }
+
+    fn report_download_copy(&mut self, copied: bool) {
+        self.path_notice(if copied {
+            "Clipboard write sent"
+        } else {
+            "Clipboard unavailable"
+        });
     }
 
     pub(in crate::client::remote_browser) fn draw_transfers(
@@ -713,7 +799,7 @@ impl RemoteBrowser {
         let h = buffer.area.height;
         let width = buffer.area.width;
         let accent = normal.fg(palette.accent).add_modifier(Modifier::BOLD);
-        if !t.editing() && (h < 6 || width < 12 || (t.reviewing() && width < 18)) {
+        if h < 6 || width < 12 || (t.reviewing() && width < 18) {
             line(buffer, 0, "Resize workspace", accent);
             return;
         }
@@ -749,6 +835,64 @@ fn path_label(text: &str, width: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_workspace_transfer_background_download_survives_hide_until_root_changes() {
+        let mut b = RemoteBrowser::default();
+        b.set_root("/remote".into());
+        b.transfers.summary = Some([0; 3]);
+        b.transfers.batch_limit = Some(u64::MAX);
+        for name in ["one", "two"] {
+            b.transfers.queue.push_back(TransferAction::BatchDownload {
+                remote: name.into(),
+                root: "/local".into(),
+                relative: name.into(),
+                dir: false,
+            });
+        }
+        let first = b.take_transfer_action().expect("first file");
+        b.begin_transfer(first);
+        b.hide_workspace();
+        assert!(b.end_transfer("Download complete".into(), true, false, None));
+        b.hide_workspace();
+        b.resume_root(false, "/remote".into(), false);
+        assert!(b.downloading_batch());
+        assert_eq!(b.transfers.queue.len(), 1);
+        b.resume_root(false, "/other".into(), true);
+        assert!(!b.downloading_batch());
+        assert!(b.take_transfer_action().is_none());
+    }
+
+    #[test]
+    fn remote_workspace_transfer_download_summary_survives_history_eviction() {
+        let mut b = RemoteBrowser::default();
+        b.transfers.summary = Some([0; 3]);
+        b.transfers.batch_limit = Some(u64::MAX);
+        for i in 0..MAX_HISTORY + 2 {
+            b.transfers.queue.push_back(TransferAction::BatchDownload {
+                remote: format!("folder/{i}"),
+                root: "/tmp".into(),
+                relative: format!("folder/{i}"),
+                dir: false,
+            });
+        }
+        let mut n = 0;
+        while let Some(action) = b.transfers.queue.pop_front() {
+            b.begin_transfer(action);
+            let result = match n {
+                0 => "Skipped: destination already exists",
+                1 => "Remote error",
+                _ => "Download complete",
+            };
+            b.end_transfer(result.into(), n >= 2, false, None);
+            n += 1;
+        }
+        assert_eq!(b.transfers.history.len(), MAX_HISTORY);
+        assert_eq!(b.transfers.summary, Some([MAX_HISTORY, 1, 1]));
+        assert!(!b.approved_batch());
+        b.stop_batch();
+        assert!(b.transfers.summary.is_none());
+    }
 
     #[test]
     fn remote_workspace_transfer_list_scroll_and_pointer_select_same_retry_target() {
@@ -857,6 +1001,48 @@ mod tests {
         b.input(vec![paste(&"/tmp/c ".repeat(15))]);
         assert_eq!(b.transfers.review.as_ref().unwrap().paths.len(), 2);
         assert!(b.take_transfer_action().is_none());
+    }
+
+    #[test]
+    fn remote_workspace_transfer_drop_respects_pointer_and_folder_focus() {
+        for (dir, over_panel, expected) in [
+            (true, false, "folder"),
+            (true, true, ""),
+            (false, false, ""),
+        ] {
+            let mut b = RemoteBrowser {
+                size: Some(ClientSurfaceSize { cols: 28, rows: 30 }),
+                files: true,
+                root: "/repo".into(),
+                ..Default::default()
+            };
+            b.set_transfer_support(true, true);
+            b.rows.push(Row::File(Item {
+                path: "folder".into(),
+                dir,
+            }));
+            b.text("t");
+            b.split.focus_files();
+            if over_panel {
+                let row = b.divider().unwrap() + 2;
+                b.input(vec![(
+                    INSTANCE.into(),
+                    Event::Mouse {
+                        kind: ClientMouseKind::Moved,
+                        position: ClientMousePosition::Cell { column: 4, row },
+                        geometry: None,
+                        modifiers: 0,
+                        lines: 1,
+                    },
+                )]);
+            }
+            b.input(vec![(INSTANCE.into(), Event::Paste("/tmp/local".into()))]);
+            assert_eq!(
+                b.transfers.review.as_ref().unwrap().directory.as_deref(),
+                Some(expected)
+            );
+            assert!(b.take_transfer_action().is_none());
+        }
     }
 
     #[test]

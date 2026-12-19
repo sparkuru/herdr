@@ -34,21 +34,16 @@ impl Transfers {
         paths: bool,
     ) -> impl Iterator<Item = (usize, Rect)> + '_ {
         let first = 1;
-        let end = if self.editing() {
-            size.rows
-        } else {
-            self.footer_layout(size, paths)
-                .content(size.cols, notice)
-                .bottom()
-        };
+        let end = self
+            .footer_layout(size, paths)
+            .content(size.cols, notice)
+            .bottom();
         let capacity = end.saturating_sub(first);
         let count = self.task_count();
         let selected = self.selected.min(count.saturating_sub(1));
         let height = move |index: usize| match self.task(index) {
             Some(Task::Active(..)) => 4.min(capacity),
-            Some(Task::Finished(entry)) if !entry.saved && entry.result != "Cancelled" => {
-                3.min(capacity)
-            }
+            Some(Task::Finished(entry)) if entry.failed() => 3.min(capacity),
             _ if size.cols < 30 && count > 1 && index != selected => 1,
             _ => 2.min(capacity),
         };
@@ -82,7 +77,13 @@ impl RemoteBrowser {
             palette.overlay0
         };
         line(buffer, 0, &"─".repeat(w as usize), normal.fg(rule));
-        let title = if t.reviewing() {
+        if t.show_pending_downloads() {
+            self.draw_pending_downloads(buffer, size, palette, normal);
+            return;
+        }
+        let title = if w >= 24 && t.review.as_ref().is_some_and(|r| r.directory.is_some()) {
+            " Transfers · Upload "
+        } else if t.reviewing() {
             " Review "
         } else if t.details_open() {
             " Error "
@@ -106,9 +107,12 @@ impl RemoteBrowser {
                 (true, n) if n > 0 && w >= 36 => format!("1 active · {n} queued"),
                 (true, _) => "1 active".into(),
                 (_, n) if n > 0 => format!("{n} queued"),
-                _ => String::new(),
+                _ => t.summary.map(download_summary).unwrap_or_default(),
             }
         };
+        let compact = t.summary.filter(|_| {
+            !active && queued == 0 && !t.reviewing() && !t.details_open() && !self.refreshing()
+        });
         let sw = unicode_width::UnicodeWidthStr::width(summary.as_str()) as u16;
         let tx = if w >= 16 { 2 } else { 0 };
         buffer.set_string(
@@ -117,20 +121,22 @@ impl RemoteBrowser {
             title,
             normal.fg(palette.accent).add_modifier(Modifier::BOLD),
         );
-        if sw > 0 && w >= tx + title.len() as u16 + sw + 2 {
+        if sw > 0 && w >= tx + title.width() as u16 + sw + 2 {
             let x = w
                 - sw
-                - if w >= tx + title.len() as u16 + sw + 6 {
+                - if w >= tx + title.width() as u16 + sw + 6 {
                     3
                 } else {
                     1
                 };
             buffer.set_string(x - 1, 0, format!(" {summary} "), normal);
+        } else if let Some([done, skipped, failed]) = compact {
+            let abbreviated = format!("✓{done} –{skipped} ×{failed}");
+            line(buffer, 0, &"─".repeat(w as usize), normal.fg(rule));
+            buffer.set_stringn(0, 0, abbreviated, w as usize, normal);
         }
         let footer = t.footer_layout(size, self.paths);
-        if !t.editing() {
-            footer.draw(buffer, palette, normal, t);
-        }
+        footer.draw(buffer, palette, normal, t);
         if let Some(review) = &t.review {
             let target = match review.directory.as_deref() {
                 None if w < 26 => "Stage + insert".into(),
@@ -164,18 +170,28 @@ impl RemoteBrowser {
             t.draw_details(buffer, footer.content(w, false), palette, normal);
             return;
         }
-        let notice = self
-            .message
-            .as_deref()
-            .filter(|_| !t.editing() && footer.rule >= 3);
+        let notice = self.message.as_deref().filter(|_| footer.rule >= 3);
         if t.task_count() == 0 {
-            if !t.editing() {
-                let center = |buf: &mut Buffer, y, text: &str| {
-                    let x = w.saturating_sub(text.len() as u16) / 2;
-                    buf.set_stringn(x, y, text, w as usize, muted);
-                };
-                let available = footer.content(w, notice.is_some()).height;
-                if available > 0 {
+            let center = |buf: &mut Buffer, y, text: &str| {
+                let x = w.saturating_sub(text.len() as u16) / 2;
+                buf.set_stringn(x, y, text, w as usize, muted);
+            };
+            let available = footer.content(w, notice.is_some()).height;
+            if available > 0 {
+                let drag = t.download && t.manifest;
+                if drag {
+                    center(
+                        buffer,
+                        1,
+                        if w >= 27 {
+                            "Drag from Files to download"
+                        } else if w >= 16 {
+                            "Drag to download"
+                        } else {
+                            "Drag files"
+                        },
+                    );
+                } else if !t.upload || available >= 2 {
                     center(
                         buffer,
                         1,
@@ -186,12 +202,12 @@ impl RemoteBrowser {
                         },
                     );
                 }
-                if t.upload && available >= 2 {
+                if t.upload && (available >= 2 || !drag) {
                     center(
                         buffer,
-                        2,
-                        if w >= 25 {
-                            "Drop files here to upload"
+                        available.min(2),
+                        if w >= 26 {
+                            "Drop local files to upload"
                         } else if w >= 14 {
                             "Drop to upload"
                         } else {

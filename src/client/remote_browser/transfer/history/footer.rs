@@ -22,6 +22,11 @@ impl Transfers {
         if self.reviewing() {
             push("Confirm all", Key::Enter);
             push("Back", Key::Esc);
+        } else if self.show_pending_downloads() {
+            push("Download", Key::Char('d'));
+            push("Remove", Key::Delete);
+            push("Clear", Key::Enter);
+            push("Back", Key::Esc);
         } else if self.details_open() {
             push("Back", Key::Esc);
         } else {
@@ -50,6 +55,9 @@ impl Transfers {
                 }
                 if self.upload {
                     push("Upload", Key::Char('U'));
+                }
+                if self.download {
+                    push("Download", Key::Char('d'));
                 }
                 if self.stage {
                     push("Stage", Key::Char('s'));
@@ -234,12 +242,29 @@ mod tests {
                     .map(|cell| cell.symbol())
                     .collect::<String>();
                 assert!(
-                    text.contains("tree") && text.contains("test") && text.contains("rsut"),
+                    text.contains("tree") && !text.contains("test") && text.contains("rsut"),
                     "{text}"
                 );
                 assert!(!b.refreshing() && !b.transfers.armed);
                 b.transfer_key(Key::Esc, 0, None);
                 assert!(b.transfers.panel && !b.transfers.editing());
+                assert_eq!(b.transfers.history.len(), 1);
+                click(&mut b, "Download");
+                assert!(b.transfers.editing());
+                let buf = paint(&mut b);
+                let text = buf
+                    .content
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>();
+                if cols >= 24 {
+                    assert!(text.contains("Transfers · Download"));
+                    assert_eq!(text.matches("Transfers").count(), 1);
+                }
+                assert!(!text.contains("test"));
+                b.transfer_key(Key::Esc, 0, None);
+                assert!(b.transfers.panel && !b.transfers.editing());
+                assert_eq!(b.transfers.history.len(), 1);
             }
             let next = TransferAction::Upload {
                 local: "/tmp/next".into(),

@@ -1,6 +1,7 @@
 //! Client-owned transfer prompts. Never interpret endpoint names as local paths.
 use super::*;
 use std::collections::VecDeque;
+mod download;
 mod history;
 mod prompt;
 use super::menu::Popup;
@@ -63,6 +64,10 @@ impl Progress {
 #[derive(Default)]
 pub(super) struct Transfers {
     pub(super) download: bool,
+    pub(super) manifest: bool,
+    pub(super) pending_downloads: Vec<Item>,
+    pub(super) pending_index: usize,
+    pub(super) summary: Option<[usize; 3]>,
     pub(super) upload: bool,
     prompt: Option<Prompt>,
     pub(in crate::client::remote_browser) footer_focus: Option<&'static str>,
@@ -89,6 +94,7 @@ pub(super) struct Transfers {
 }
 
 struct Prompt {
+    plan: Option<download::Plan>,
     upload: bool,
     remote: String,
     local: TextEditor,
@@ -149,6 +155,10 @@ impl RemoteBrowser {
         let t = &mut self.transfers;
         if (t.download, t.upload) != (download, upload) {
             t.dismiss();
+            if !download {
+                t.pending_downloads.clear();
+                t.pending_index = 0;
+            }
             t.download = download;
             t.upload = upload;
             self.dirty = true;
@@ -179,7 +189,7 @@ impl RemoteBrowser {
         self.transfers.progress = Some(progress);
         let arrow = if matches!(
             self.transfers.current,
-            Some(TransferAction::Download { .. })
+            Some(TransferAction::Download { .. } | TransferAction::BatchDownload { .. })
         ) {
             "↓"
         } else {
@@ -222,6 +232,13 @@ impl RemoteBrowser {
             }
             return;
         }
+        if key == 'd' && !self.transfers.download {
+            return self.path_notice("Download unavailable on this client or server");
+        }
+        if key == 'd' && self.transfers.manifest {
+            self.open_download();
+            return;
+        }
         let selected = self.rows.get(self.selected);
         let remote = match key {
             'd' if self.transfers.download => match selected {
@@ -253,6 +270,7 @@ impl RemoteBrowser {
         self.dirty = true;
         self.transfers.button_hover = None;
         self.transfers.prompt = Some(Prompt {
+            plan: None,
             upload: key != 'd',
             remote,
             local: TextEditor::default(),

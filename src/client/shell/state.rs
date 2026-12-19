@@ -210,6 +210,7 @@ pub(super) struct ClientPaneMouseGesture {
 }
 
 pub(super) struct ClientDockMouseGesture {
+    pub(super) native_tree: bool,
     pub(super) instance_id: String,
     pub(super) rect: Rect,
     pub(super) button: crossterm::event::MouseButton,

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 mod diff;
 mod literal;
+mod manifest;
 
 const PAGE: usize = 128;
 const MAX_BYTES: usize = 64 * 1024;
@@ -33,9 +34,11 @@ pub(crate) fn execute(root: &Path, query: Query, cancelled: &AtomicBool) -> Resu
         }
         let root = root.canonicalize()?;
         let data = match query {
+            Query::DownloadManifest { paths } => manifest::collect(&root, paths, &budget)?,
             Query::List { path, offset } => list(&root, &path, offset, &budget)?,
             Query::Read { path } => text(&root, &path)?,
             Query::Image { path } => image(&root, &path)?,
+            Query::ImageChunk { path, offset } => image_chunk(&root, &path, offset)?,
             Query::Tools | Query::SearchTools => {
                 // A slow or broken helper must not consume the other helper's budget.
                 let probe = || Budget {
@@ -184,6 +187,50 @@ pub(crate) fn preview_link(path: &str, cancelled: &AtomicBool) -> Result<Data, S
     execute(root, Query::Read { path: relative }, cancelled)
 }
 
+fn check_image_header(bytes: &[u8]) -> io::Result<()> {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") && !bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Err(io::Error::other("Expected a PNG or JPEG image"));
+    }
+    Ok(())
+}
+
+fn image_chunk(root: &Path, path: &str, offset: u64) -> io::Result<Data> {
+    use crate::protocol::files::{IMAGE_CHUNK_SIZE, IMAGE_TOTAL_LIMIT};
+    use std::io::{Seek, SeekFrom};
+
+    if !valid(path) {
+        return Err(io::Error::other("Invalid file path"));
+    }
+    let mut file = fs::read(root, Path::new(path))?;
+    let metadata = file.metadata()?;
+    let modified = metadata.modified().ok();
+    let total = metadata.len();
+    if total > IMAGE_TOTAL_LIMIT as u64 {
+        return Err(io::Error::other("Over 10 MiB preview limit"));
+    }
+    if offset >= total {
+        return Err(io::Error::other("Invalid image offset"));
+    }
+    // Requests are independent. Validate even a non-initial chunk against
+    // the same open file we use for its bytes.
+    let mut header = [0; 8];
+    file.read_exact(&mut header[..total.min(8) as usize])?;
+    check_image_header(&header)?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = vec![0; (total - offset).min(IMAGE_CHUNK_SIZE as u64) as usize];
+    file.read_exact(&mut bytes)?;
+    let after = file.metadata()?;
+    if after.len() != total || after.modified().ok() != modified {
+        return Err(io::Error::other("Image changed, reopen it"));
+    }
+    Ok(Data::ImageChunk {
+        modified: modified.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()),
+        base64: STANDARD.encode(bytes),
+        total,
+        offset,
+    })
+}
+
 fn image(root: &Path, path: &str) -> io::Result<Data> {
     use crate::protocol::files::IMAGE_LIMIT;
 
@@ -200,9 +247,7 @@ fn image(root: &Path, path: &str) -> io::Result<Data> {
             IMAGE_LIMIT / 1024
         )));
     }
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") && !bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        return Err(io::Error::other("Expected a PNG or JPEG image"));
-    }
+    check_image_header(&bytes)?;
     Ok(Data::Image {
         base64: STANDARD.encode(bytes),
     })
@@ -545,6 +590,54 @@ mod tests {
         assert!(query("preview.png").unwrap_err().contains("PNG"));
         fs::write(tmp.0.join("photo.jpg"), [0xff, 0xd8, 0xff, 0xe0]).unwrap();
         assert!(matches!(query("photo.jpg"), Ok(Data::Image { .. })));
+    }
+
+    #[test]
+    fn remote_workspace_image_chunks_bound_offsets_and_reassemble() {
+        use crate::protocol::files::{Payload, Reply, IMAGE_CHUNK_SIZE, IMAGE_TOTAL_LIMIT, LIMIT};
+        let tmp = Fixture::new("image-chunks");
+        let file = tmp.0.join("image.png");
+        let query = |path: &str, offset| {
+            tmp.query(Query::ImageChunk {
+                path: path.into(),
+                offset,
+            })
+        };
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.resize(IMAGE_CHUNK_SIZE, 1);
+        bytes.extend_from_slice(b"tail");
+        fs::write(&file, &bytes).unwrap();
+        let mut result = Vec::new();
+        for start in [0, IMAGE_CHUNK_SIZE as u64] {
+            let data = query("image.png", start).unwrap();
+            let Data::ImageChunk {
+                modified: _,
+                base64,
+                total,
+                offset,
+            } = &data
+            else {
+                panic!("expected image chunk")
+            };
+            assert_eq!((*offset, *total), (start, bytes.len() as u64));
+            result.extend(STANDARD.decode(base64).unwrap());
+            let reply = Reply {
+                id: u64::MAX,
+                result: Ok(Payload::Data(data)),
+            };
+            assert!(serde_json::to_vec(&reply).unwrap().len() <= LIMIT);
+        }
+        assert_eq!(result, bytes);
+        assert!(query("image.png", bytes.len() as u64).is_err());
+        assert!(query("../image.png", 0).is_err());
+        let handle = fs::OpenOptions::new().write(true).open(&file).unwrap();
+        handle.set_len(IMAGE_TOTAL_LIMIT as u64).unwrap();
+        assert!(query("image.png", IMAGE_TOTAL_LIMIT as u64 - 1).is_ok());
+        handle.set_len(IMAGE_TOTAL_LIMIT as u64 + 1).unwrap();
+        assert!(query("image.png", 0).unwrap_err().contains("limit"));
+        drop(handle);
+        fs::write(&file, b"plain text").unwrap();
+        assert!(query("image.png", 2).unwrap_err().contains("PNG"));
     }
 
     #[test]

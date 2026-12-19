@@ -505,17 +505,24 @@ impl ClientShellState {
             .request_workspace(root.into(), relative.into());
     }
 
-    pub(crate) fn show_remote_image(&mut self, title: String, base64: String) {
+    pub(crate) fn show_image_status(&mut self, title: String, message: String) {
         if !self.dock_is_focused() {
             return;
         }
         self.file_preview = Some(FilePreview {
             standalone: false,
             title,
-            body: Body::Message("Loading…".into()),
+            body: Body::Message(message),
             cached: None,
         });
-        self.preview_worker.request_bytes(base64);
+    }
+
+    pub(crate) fn show_remote_image(&mut self, title: String, image: super::preview::RemoteImage) {
+        if !self.dock_is_focused() {
+            return;
+        }
+        self.show_image_status(title, "Decoding image…".into());
+        self.preview_worker.request_bytes(image);
     }
 
     /// Remote contents are already in memory. Never send an endpoint path

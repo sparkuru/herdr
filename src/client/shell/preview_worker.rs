@@ -1,12 +1,12 @@
 //! One loader per interested client, with at most one queued selection.
-use super::preview::{self, Content};
+use super::preview::{self, Content, RemoteImage};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 
 type Loaded = Result<Content, String>;
 enum Source {
     Workspace(PathBuf, PathBuf),
-    Remote(String),
+    Remote(RemoteImage),
 }
 type Job = (Source, mpsc::Sender<Loaded>);
 
@@ -28,8 +28,8 @@ impl PreviewWorker {
         self.request(Source::Workspace(root, relative));
     }
 
-    pub(super) fn request_bytes(&mut self, base64: String) {
-        self.request(Source::Remote(base64));
+    pub(super) fn request_bytes(&mut self, image: RemoteImage) {
+        self.request(Source::Remote(image));
     }
 
     fn request(&mut self, source: Source) {
@@ -53,7 +53,12 @@ impl PreviewWorker {
                         Source::Workspace(root, relative) => {
                             preview::load_workspace(&root, &relative)
                         }
-                        Source::Remote(base64) => preview::decode_remote(&base64),
+                        Source::Remote(RemoteImage::Encoded(base64)) => {
+                            preview::decode_remote(&base64)
+                        }
+                        Source::Remote(RemoteImage::Bytes(bytes)) => {
+                            preview::decode_remote_bytes(bytes)
+                        }
                     };
                     let _ = reply.send(result);
                 }
@@ -104,7 +109,7 @@ mod tests {
         assert!(worker.poll().is_none());
         third.send(Ok(Content::Text("current".into()))).unwrap();
         assert!(matches!(worker.poll(), Some(Ok(Content::Text(s))) if s == "current"));
-        worker.request_bytes("fourth".into());
+        worker.request_bytes(RemoteImage::Encoded("fourth".into()));
         let (_, fourth) = worker.pending.lock().unwrap().take().unwrap();
         worker.cancel();
         assert!(fourth.send(Err("closed".into())).is_err());

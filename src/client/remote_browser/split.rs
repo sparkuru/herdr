@@ -7,10 +7,23 @@ pub(super) struct Split {
     rows: Option<u16>,
     pub(super) hovered: bool,
     files_focus: bool,
+    resizing: bool,
+    over_panel: bool,
 }
 
 impl Split {
+    pub(super) fn focus_files(&mut self) {
+        self.cancel_pointer();
+        self.files_focus = true;
+        self.hovered = false;
+    }
+    pub(super) fn cancel_pointer(&mut self) {
+        self.resizing = false;
+        self.over_panel = false;
+    }
+
     pub(super) fn reset_focus(&mut self) {
+        self.cancel_pointer();
         self.files_focus = false;
         self.hovered = false;
     }
@@ -20,25 +33,25 @@ impl RemoteBrowser {
     pub(super) fn divider(&self) -> Option<u16> {
         let size = self.size?;
         // The draggable header is the first transfer row. Keep at least one file visible.
-        if !self.transfers.panel_open() || size.cols < 12 {
+        if self.transfers.editing() {
+            let y = size.rows.saturating_sub(self.prompt_height());
+            return (y >= 3).then_some(y);
+        }
+        if !self.transfers.panel_open() || size.cols < 12 || size.rows < 9 {
             return None;
         }
-        let available = size.rows.saturating_sub(self.prompt_height());
-        let min = if self.transfers.editing() { 3 } else { 6 };
-        if available < min + 3 {
-            return None;
-        }
-        let rows = self
-            .split
+        Some(size.rows - self.split_rows(size))
+    }
+
+    pub(super) fn split_rows(&self, size: ClientSurfaceSize) -> u16 {
+        self.split
             .rows
             .unwrap_or((size.rows / 3).max(if size.cols < 30 { 8 } else { 7 }))
-            .clamp(6, size.rows.saturating_sub(3).max(6));
-        Some(available - rows.min(available - 3).max(min))
+            .clamp(6, size.rows.saturating_sub(3).max(6))
     }
 
     pub(super) fn panel_size(&self) -> Option<ClientSurfaceSize> {
         let mut size = self.size?;
-        size.rows = size.rows.saturating_sub(self.prompt_height());
         if let Some(y) = self.divider() {
             size.rows -= y;
         }
@@ -53,7 +66,7 @@ impl RemoteBrowser {
 
     pub(super) fn draw_split(&self, buffer: &mut Buffer, y: u16, palette: &Palette, normal: Style) {
         let w = buffer.area.width;
-        let h = buffer.area.height - y - self.prompt_height();
+        let h = buffer.area.height - y;
         if h == 0 {
             return;
         }
@@ -83,8 +96,15 @@ impl RemoteBrowser {
         let popup = self.transfers.popup_open();
         let divider = self.divider();
         let Event::Mouse { kind, position, .. } = event else {
+            // Terminal file drops arrive as paste with no coordinates. Prefer
+            // a reported pointer over Transfers, otherwise use keyboard focus.
+            let over = std::mem::take(&mut self.split.over_panel);
+            let upload = matches!(event, Event::Paste(_))
+                && (over
+                    || !matches!(self.rows.get(self.selected), Some(Row::File(item)) if item.dir));
             return open
-                && (popup
+                && (upload
+                    || popup
                     || reviewing
                     || divider.is_none()
                     || !self.split.files_focus
@@ -92,6 +112,9 @@ impl RemoteBrowser {
         };
         let (ClientMousePosition::Cell { column, row }
         | ClientMousePosition::Pixels { column, row, .. }) = position;
+        self.split.over_panel = *kind == ClientMouseKind::Moved
+            && divider.is_some_and(|y| *row > y)
+            && self.size.is_some_and(|s| *column < s.cols && *row < s.rows);
         if *kind == ClientMouseKind::Moved {
             let hover = self.draggable_divider() == Some(*row);
             self.hover_dirty |= self.split.hovered != hover;
@@ -99,7 +122,17 @@ impl RemoteBrowser {
         }
         if let Some(y) = divider {
             if !popup && !reviewing {
+                if matches!(kind, ClientMouseKind::Down(_)) {
+                    self.split.resizing =
+                        *row == y && *kind == ClientMouseKind::Down(ClientMouseButton::Left);
+                }
+                if matches!(kind, ClientMouseKind::Up(_)) {
+                    self.split.resizing = false;
+                }
                 if matches!(kind, ClientMouseKind::Drag(ClientMouseButton::Left)) {
+                    if !self.split.resizing {
+                        return false;
+                    }
                     if let Some(size) = self.size {
                         self.split.rows =
                             Some(size.rows.saturating_sub(*row).clamp(6, size.rows - 3));

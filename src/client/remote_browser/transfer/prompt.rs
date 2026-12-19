@@ -77,7 +77,17 @@ impl RemoteBrowser {
             return 0;
         };
         self.size.map_or(0, |size| {
-            size.rows.min(5 + u16::from(prompt.error.is_some()))
+            let minimum = if prompt.plan.is_some() { 6 } else { 5 };
+            let preferred = prompt.plan.as_ref().map_or(5, |plan| plan.height())
+                + u16::from(prompt.error.is_some());
+            if size.rows < minimum + 3 {
+                size.rows
+            } else {
+                self.split_rows(size)
+                    .min(8)
+                    .max(preferred)
+                    .min(size.rows - 3)
+            }
         })
     }
 
@@ -87,6 +97,9 @@ impl RemoteBrowser {
         modifiers: u8,
         text: Option<String>,
     ) {
+        let h = self.size.map_or(0, |s| s.rows);
+        let height = self.prompt_height();
+        let page = usize::from(self.input_row(h, height).saturating_sub(h - height + 2)).max(1);
         let t = &mut self.transfers;
         let Some(p) = t.prompt.as_mut() else { return };
         self.dirty = true;
@@ -98,7 +111,26 @@ impl RemoteBrowser {
             code
         };
         match code {
+            Key::F(2) if p.plan.is_some() => p.toggle_rename(),
+            Key::PageDown | Key::Down | Key::PageUp | Key::Up if p.plan.is_some() => {
+                if let Some(plan) = &mut p.plan {
+                    plan.scroll(
+                        matches!(code, Key::Down | Key::PageDown),
+                        page,
+                        if matches!(code, Key::Down | Key::Up) {
+                            1
+                        } else {
+                            page
+                        },
+                    );
+                }
+            }
+            Key::Enter if p.plan.is_some() => self.confirm_download(),
             Key::Esc => {
+                if p.plan.is_some() {
+                    self.pending = None;
+                    self.revision = self.revision.wrapping_add(1);
+                }
                 self.top = p.original_top;
                 t.prompt = None;
                 t.footer_focus = None;
@@ -194,6 +226,22 @@ impl RemoteBrowser {
     }
 
     pub(in crate::client::remote_browser) fn transfer_prompt_mouse(&mut self, event: Event) {
+        if let Event::Mouse {
+            kind: kind @ (ClientMouseKind::ScrollUp | ClientMouseKind::ScrollDown),
+            ..
+        } = &event
+        {
+            self.transfer_key(
+                if *kind == ClientMouseKind::ScrollUp {
+                    Key::Up
+                } else {
+                    Key::Down
+                },
+                0,
+                None,
+            );
+            return;
+        }
         let Event::Mouse {
             kind: ClientMouseKind::Down(ClientMouseButton::Left),
             position,
@@ -209,7 +257,10 @@ impl RemoteBrowser {
             self.transfer_key(key, 0, None);
         } else if let Some(size) = self.size {
             let height = self.prompt_height();
-            if height >= 5 && size.cols >= 12 && row == size.rows - height + 2 && column < size.cols
+            if height >= 5
+                && size.cols >= 12
+                && row == self.input_row(size.rows, height)
+                && column < size.cols
             {
                 let x = input_x(size.cols);
                 if let Some(p) = &mut self.transfers.prompt {
@@ -219,6 +270,16 @@ impl RemoteBrowser {
                     self.dirty = true;
                 }
             }
+        }
+    }
+
+    fn input_row(&self, h: u16, height: u16) -> u16 {
+        match &self.transfers.prompt {
+            Some(p) if p.plan.is_some() => {
+                h.saturating_sub(3 + u16::from(p.error.is_some() && height >= 7))
+            }
+            Some(p) => h.saturating_sub(3 + u16::from(p.error.is_some() && height >= 6)),
+            None => h,
         }
     }
 
@@ -247,55 +308,76 @@ impl RemoteBrowser {
                 cell.set_style(normal);
             }
         }
-        if height < 5 || w < 12 {
+        if height < 5 || w < 12 || (p.plan.is_some() && height < 6) {
             line(buffer, y, "Resize workspace", normal.fg(palette.yellow));
             return;
         }
         let rule = "─".repeat(usize::from(w));
         line(buffer, y, &rule, muted);
-        buffer.set_string(2, y, format!(" {} ", p.submit()), accent);
-        let target = if p.remote.is_empty() {
-            clean(&self.root)
+        let title = if w >= 24 {
+            format!(" Transfers · {} ", p.submit())
         } else {
-            format!(
-                "{}/{}",
-                clean(self.root.trim_end_matches(['/', '\\'])),
-                clean(&p.remote)
-            )
+            format!(" {} ", p.submit())
         };
-        let label = match (w >= 28, p.upload) {
-            (true, true) => "Destination  ",
-            (true, false) => "Source       ",
-            (false, true) => "To ",
-            (false, false) => "From ",
-        };
-        line(buffer, y + 1, label, muted);
-        let x = label.len() as u16;
-        let editor = TextEditor::new(&target, false);
-        let (tail, _) = editor.viewport(w - x);
-        if tail.len() < target.len() {
-            buffer.set_string(x, y + 1, format!("…{tail}"), normal);
+        buffer.set_string(2, y, title, accent);
+        let input = self.input_row(h, height);
+        if let Some(plan) = &p.plan {
+            plan.draw(buffer, y + 1, input, normal, muted);
         } else {
-            buffer.set_string(x, y + 1, tail, normal);
+            let target = if p.remote.is_empty() {
+                clean(&self.root)
+            } else {
+                format!(
+                    "{}/{}",
+                    clean(self.root.trim_end_matches(['/', '\\'])),
+                    clean(&p.remote)
+                )
+            };
+            let label = match (w >= 28, p.upload) {
+                (true, true) => "Destination  ",
+                (true, false) => "Source       ",
+                (false, true) => "To ",
+                (false, false) => "From ",
+            };
+            let target_row = input - 1;
+            line(buffer, target_row, label, muted);
+            let x = label.len() as u16;
+            let editor = TextEditor::new(&target, false);
+            let (tail, _) = editor.viewport(w - x);
+            if tail.len() < target.len() {
+                buffer.set_string(x, target_row, format!("…{tail}"), normal);
+            } else {
+                buffer.set_string(x, target_row, tail, normal);
+            }
         }
         let x = input_x(w);
         line(
             buffer,
-            y + 2,
-            if w >= 28 { "Local path   " } else { "Local " },
+            input,
+            if let Some(plan) = &p.plan {
+                if w < 28 {
+                    "Local"
+                } else {
+                    plan.label()
+                }
+            } else if w >= 28 {
+                "Local path   "
+            } else {
+                "Local "
+            },
             muted,
         );
-        buffer.set_string(x - 2, y + 2, "›", accent);
+        buffer.set_string(x - 2, input, "›", accent);
         let (visible, cursor) = p.local.viewport(w - x);
-        buffer.set_string(x, y + 2, visible, normal);
+        buffer.set_string(x, input, visible, normal);
         if self.transfers.footer_focus.is_none() {
-            buffer[(x + cursor, y + 2)]
+            buffer[(x + cursor, input)]
                 .set_style(normal.bg(palette.accent).fg(palette.accent_foreground()));
         }
         if let Some(err) = p.error {
-            line(buffer, y + 3, err, normal.fg(palette.yellow));
+            line(buffer, input + 1, err, normal.fg(palette.yellow));
         }
-        if p.error.is_none() || height >= 6 {
+        if p.error.is_none() || input + 1 < h - 2 {
             line(buffer, h - 2, &rule, muted);
         }
         p.buttons(w).draw(
@@ -328,6 +410,12 @@ impl Prompt {
             Buttons(&[("Send", Key::Enter), ("Cancel", Key::Esc)])
         } else if self.upload {
             Buttons(&[("Upload", Key::Enter), ("Cancel", Key::Esc)])
+        } else if width >= 24 && self.plan.as_ref().is_some_and(|plan| plan.single()) {
+            Buttons(&[
+                ("Download", Key::Enter),
+                ("Cancel", Key::Esc),
+                ("Rename", Key::F(2)),
+            ])
         } else if width >= 16 {
             Buttons(&[("Download", Key::Enter), ("Cancel", Key::Esc)])
         } else {
@@ -368,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn transfer_prompt_keeps_tree_and_history_and_restores_scroll_on_cancel() {
+    fn transfer_prompt_replaces_list_and_restores_scroll_on_cancel() {
         let mut b = RemoteBrowser {
             files: true,
             root: "/work".into(),
@@ -383,10 +471,11 @@ mod tests {
         b.transfer_key(Key::Enter, 0, None);
         let mut buf = Buffer::empty(Rect::new(0, 0, 32, 20));
         buf.set_string(0, 1, "file", Style::default());
-        buf.set_string(0, 11, "history", Style::default());
+        buf.set_string(0, 13, "history", Style::default());
         b.draw_transfer_prompt(&mut buf, &Palette::catppuccin(), Style::default());
         let row = |y: u16| (0..32).map(|x| buf[(x, y)].symbol()).collect::<String>();
-        assert!(row(1).starts_with("file") && row(11).starts_with("history"));
+        assert!(row(1).starts_with("file"));
+        assert!(row(13).contains("Transfers · Upload"));
         assert!(row(17).contains("absolute file path"));
         b.top = 6;
         b.transfer_key(Key::Tab, 0, None);
