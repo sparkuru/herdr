@@ -7,11 +7,17 @@ const REMOTE_UNINSTALL_USAGE: &str =
 
 /// Stop all sessions on an already-installed remote Herdr without bootstrapping
 /// or launching the normal remote attach flow.
-pub(crate) fn run_remote_stop_all(target: &str) -> io::Result<i32> {
+pub(crate) fn run_remote_stop_all(
+    target: &str,
+    identity: Option<&std::path::Path>,
+) -> io::Result<i32> {
     crate::remote::validate_remote_target(target)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
 
-    let ssh = RemoteSsh::new_noninteractive(target.to_owned());
+    let ssh = RemoteSsh::new_noninteractive_with_identity(
+        target.to_owned(),
+        identity.map(std::path::Path::to_path_buf),
+    );
     let remote = find_installed_remote_herdr(&ssh)?;
     let command = remote.executable.command(&["server", "stop", "--all"]);
     let output = ssh.shell_output(&remote.platform, &command)?;
@@ -19,7 +25,7 @@ pub(crate) fn run_remote_stop_all(target: &str) -> io::Result<i32> {
     io::stdout().write_all(&output.stdout)?;
     io::stderr().write_all(&output.stderr)?;
     if output.status.code() == Some(255) {
-        return Err(command_failed("remote SSH connection failed", &output));
+        return Err(ssh_command_failed("remote SSH connection failed", &output));
     }
     Ok(i32::from(!output.status.success()))
 }
@@ -34,14 +40,21 @@ struct UninstallOptions {
     help: bool,
 }
 
-pub(crate) fn run_remote_uninstall(target: &str, args: &[String]) -> io::Result<i32> {
+pub(crate) fn run_remote_uninstall(
+    target: &str,
+    args: &[String],
+    identity: Option<&std::path::Path>,
+) -> io::Result<i32> {
     crate::remote::validate_remote_target(target)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let options = parse_uninstall_options(args)?;
     if options.help {
         return Ok(0);
     }
-    let ssh = RemoteSsh::new_noninteractive(target.to_owned());
+    let ssh = RemoteSsh::new_noninteractive_with_identity(
+        target.to_owned(),
+        identity.map(std::path::Path::to_path_buf),
+    );
     let Some((remote, mut inspection)) = discover_remote_uninstall(&ssh, options.purge_data)?
     else {
         if options.json {
@@ -100,7 +113,7 @@ pub(crate) fn run_remote_uninstall(target: &str, args: &[String]) -> io::Result<
         .command(&command_args.iter().map(String::as_str).collect::<Vec<_>>());
     let output = ssh.shell_output(&remote.platform, &command)?;
     if output.status.code() == Some(255) {
-        return Err(command_failed("remote SSH connection failed", &output));
+        return Err(ssh_command_failed("remote SSH connection failed", &output));
     }
     if json_output {
         io::stdout().write_all(&output.stdout)?;
@@ -196,7 +209,7 @@ fn discover_remote_uninstall(
         let command = candidate.executable.command(&inspect_args);
         let output = ssh.shell_output(&candidate.platform, &command)?;
         if output.status.code() == Some(255) {
-            return Err(command_failed("remote SSH connection failed", &output));
+            return Err(ssh_command_failed("remote SSH connection failed", &output));
         }
         if !output.status.success() {
             return Err(command_failed(

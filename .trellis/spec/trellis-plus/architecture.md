@@ -253,3 +253,5 @@ Run the workspace_files, remote_workspace, remote_file_preview, remote_search an
 Direct SSH uses the Local registry slot. Inferring local file access from that slot would read a same-named file on the client. Select the browser by launch mode and supply remote text directly to the reader.
 
 See [Pane Kitty graphics negotiation](pane-graphics.md) for PTY query replies and endpoint capability handling.
+
+See [Direct SSH identity and discovery](remote-ssh.md) for authentication, status and connection reuse.

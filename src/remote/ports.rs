@@ -1,12 +1,17 @@
 //! Foreground loopback forwarding. The listener belongs to this invocation;
 //! no SSH multiplex master or remote Herdr server owns its lifetime.
 use std::io;
+use std::path::Path;
 
 const USAGE: &str = "usage: herdr --remote TARGET ports [LOCAL:REMOTE ...]";
 #[cfg(unix)]
 const COMMANDS: &str = "Commands: add LOCAL:REMOTE | list | open LOCAL | close LOCAL | quit";
 
-pub(crate) fn run_remote_ports(target: &str, args: &[String]) -> io::Result<i32> {
+pub(crate) fn run_remote_ports(
+    target: &str,
+    args: &[String],
+    identity: Option<&Path>,
+) -> io::Result<i32> {
     if matches!(args, [arg] if matches!(arg.as_str(), "--help" | "-h" | "help")) {
         println!("{USAGE}");
         #[cfg(unix)]
@@ -15,11 +20,11 @@ pub(crate) fn run_remote_ports(target: &str, args: &[String]) -> io::Result<i32>
     }
     #[cfg(unix)]
     {
-        manager::run(target, args)
+        manager::run(target, args, identity)
     }
     #[cfg(not(unix))]
     {
-        let _ = target;
+        let _ = (target, identity);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Ports requires a Unix client",
@@ -34,6 +39,7 @@ mod manager {
     use std::collections::BTreeMap;
     use std::io::BufRead;
     use std::net::{Ipv4Addr, TcpListener};
+    use std::path::Path;
     use std::process::{Child, Command};
     use std::sync::{
         atomic::{AtomicBool, Ordering},
@@ -64,28 +70,29 @@ mod manager {
         Ok((port(local)?, port(remote)?))
     }
 
-    fn ssh(target: &str, remote: u16) -> Command {
+    fn ssh(target: &str, remote: u16, identity: Option<&Path>) -> Command {
         let mut command = Command::new("ssh");
-        command
-            .args([
-                "-T",
-                "-oBatchMode=yes",
-                "-oStrictHostKeyChecking=yes",
-                "-oConnectTimeout=10",
-                "-oConnectionAttempts=1",
-                "-oServerAliveInterval=15",
-                "-oServerAliveCountMax=3",
-                "-oControlMaster=no",
-                "-oControlPath=none",
-                "-oControlPersist=no",
-                "-oForkAfterAuthentication=no",
-                "-oStdinNull=no",
-                "-oClearAllForwardings=yes",
-                "-oPermitLocalCommand=no",
-                "-W",
-            ])
-            .arg(format!("127.0.0.1:{remote}"))
-            .arg(target);
+        if let Some(identity) = identity {
+            command.arg("-i").arg(identity);
+        }
+        command.args([
+            "-T",
+            "-oBatchMode=yes",
+            "-oStrictHostKeyChecking=yes",
+            "-oConnectTimeout=10",
+            "-oConnectionAttempts=1",
+            "-oServerAliveInterval=15",
+            "-oServerAliveCountMax=3",
+            "-oControlMaster=no",
+            "-oControlPath=none",
+            "-oControlPersist=no",
+            "-oForkAfterAuthentication=no",
+            "-oStdinNull=no",
+            "-oClearAllForwardings=yes",
+            "-oPermitLocalCommand=no",
+            "-W",
+        ]);
+        command.arg(format!("127.0.0.1:{remote}")).arg(target);
         command
     }
 
@@ -96,7 +103,7 @@ mod manager {
     }
 
     impl Forward {
-        fn tick(&mut self, target: &str) -> io::Result<()> {
+        fn tick(&mut self, target: &str, identity: Option<&Path>) -> io::Result<()> {
             let mut i = 0;
             while i < self.children.len() {
                 if let Some(status) = self.children[i].0.try_wait()? {
@@ -117,7 +124,7 @@ mod manager {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => return Err(e),
                 };
-                let mut command = ssh(target, self.remote);
+                let mut command = ssh(target, self.remote, identity);
                 crate::platform::ssh_forward_stdio(&mut command, stream)?;
                 self.children.push(OwnedSshChild(command.spawn()?));
             }
@@ -206,7 +213,7 @@ mod manager {
             Ok(true)
         }
 
-        fn tick(&mut self, target: &str) {
+        fn tick(&mut self, target: &str, identity: Option<&Path>) {
             self.browsers.retain_mut(|child| match child.try_wait() {
                 Ok(None) => true,
                 Ok(Some(status)) if status.success() => false,
@@ -216,7 +223,7 @@ mod manager {
                 }
             });
             self.forwards.retain(|local, forward| {
-                if let Err(err) = forward.tick(target) {
+                if let Err(err) = forward.tick(target, identity) {
                     eprintln!("Closed 127.0.0.1:{local}: {err}");
                     false
                 } else {
@@ -226,7 +233,7 @@ mod manager {
         }
     }
 
-    pub(super) fn run(target: &str, args: &[String]) -> io::Result<i32> {
+    pub(super) fn run(target: &str, args: &[String], identity: Option<&Path>) -> io::Result<i32> {
         let mut ports = Ports::default();
         let mut requested = BTreeMap::new();
         for arg in args {
@@ -241,7 +248,7 @@ mod manager {
         }
         let session = crate::session::active_name()
             .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned());
-        if !crate::remote::remote_status(target, &session)?.compatible {
+        if !crate::remote::remote_status(target, &session, identity)?.compatible {
             return Err(io::Error::other("incompatible remote Herdr binary"));
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -263,7 +270,7 @@ mod manager {
             }
         });
         while !stop.load(Ordering::Acquire) {
-            ports.tick(target);
+            ports.tick(target, identity);
             match lines.recv_timeout(Duration::from_millis(50)) {
                 Ok(line) => match ports.command(&line?) {
                     Ok(true) => {}
@@ -318,7 +325,7 @@ mod manager {
 
         #[test]
         fn remote_ports_isolate_ssh_child_and_preserve_alias() {
-            let command = ssh("demo", 4000);
+            let command = ssh("demo", 4000, None);
             let args = command
                 .get_args()
                 .map(|s| s.to_str().unwrap())
@@ -332,6 +339,18 @@ mod manager {
             ] {
                 assert!(args.contains(&option));
             }
+
+            let identified = ssh("demo", 4000, Some(Path::new("/keys/id ed25519 密钥")));
+            let identified_args = identified
+                .get_args()
+                .map(|s| s.to_str().unwrap())
+                .collect::<Vec<_>>();
+            let identity_at = identified_args
+                .iter()
+                .position(|arg| *arg == "-i")
+                .expect("identity option");
+            assert_eq!(identified_args[identity_at + 1], "/keys/id ed25519 密钥");
+            assert!(identified_args.ends_with(&["-W", "127.0.0.1:4000", "demo"]));
         }
 
         #[test]
@@ -378,7 +397,7 @@ mod manager {
                 .unwrap()
                 .children
                 .push(child);
-            ports.tick("unused");
+            ports.tick("unused", None);
             assert!(ports.forwards.is_empty());
             let _reclaimed = TcpListener::bind(local).unwrap();
         }

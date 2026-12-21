@@ -81,6 +81,7 @@ pub(super) fn api_client() -> io::Result<ApiClient> {
                     &target.profile.session,
                     true,
                     true,
+                    None,
                 )
                 .map_err(|error| {
                     io::Error::new(
@@ -142,6 +143,7 @@ pub(super) fn server_status(
             &target.profile.session,
             !stale_metadata,
             false,
+            None,
         )?);
         Ok(())
     })?;

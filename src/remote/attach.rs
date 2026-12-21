@@ -18,6 +18,7 @@ use std::process::{Child, Command, Output, Stdio};
 
 #[cfg(unix)]
 use interprocess::local_socket::traits::Listener as _;
+#[cfg(test)]
 use interprocess::local_socket::traits::Stream as _;
 use interprocess::local_socket::ListenerNonblockingMode;
 use interprocess::TryClone as _;
@@ -33,6 +34,8 @@ use std::time::{Duration, Instant};
 mod deploy;
 #[path = "attach/packages.rs"]
 mod packages;
+#[path = "attach/single_ssh.rs"]
+mod single_ssh;
 
 const BRIDGE_ACCEPT_POLL: Duration = Duration::from_millis(50);
 const BRIDGE_IO_POLL: Duration = Duration::from_millis(1);
@@ -69,6 +72,7 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         &session_name,
         remote.keybindings,
         remote.live_handoff,
+        remote.identity.as_deref(),
     );
     let manage_ssh_config = crate::config::Config::load()
         .config
@@ -77,11 +81,18 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
     let require_surface_interest = crate::client::endpoint::EndpointCatalog::load()
         .map(|catalog| catalog.contains_enabled_target_session(&remote.target, &session_name))
         .unwrap_or(false);
-    let remote_ssh = RemoteSsh::new(
+    let mut remote_ssh = RemoteSsh::new_with_identity(
         remote.target.clone(),
         manage_ssh_config,
         session_name.clone(),
+        remote.identity.clone(),
     );
+    if std::env::var_os("HERDR_REMOTE_POSIX_SINGLE_SSH").as_deref()
+        != Some(std::ffi::OsStr::new("0"))
+    {
+        let channel = single_ssh::Session::start(remote_ssh.command())?;
+        remote_ssh.single = Some(std::cell::RefCell::new(channel));
+    }
     let prepared_remote =
         prepare_remote_herdr(&remote_ssh, remote.live_handoff, require_surface_interest)?;
     deploy::handle_remote_migration(&remote_ssh, &prepared_remote.remote_herdr)?;
@@ -93,14 +104,19 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         require_surface_interest,
     )?;
 
-    let _bridge = SshStdioBridge::start(
+    let first_session = remote_ssh.single.take().map(std::cell::RefCell::into_inner);
+    let _bridge = SshStdioBridge::start_with_session(
         remote.target.clone(),
-        prepared_remote.remote_herdr,
+        prepared_remote
+            .remote_herdr
+            .executable
+            .bridge_command(&session_name),
         local_socket.clone(),
-        session_name.clone(),
         remote_ssh.options(),
+        remote_ssh.identity(),
         false,
         Arc::new(AtomicBool::new(false)),
+        first_session,
     )?;
 
     run_client_process(
@@ -114,8 +130,15 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
 
 /// Read the installed binary's status directly. Neither preparation nor a bridge
 /// is safe for this query, since both can change the target session.
-pub(crate) fn remote_status(target: &str, session: &str) -> io::Result<RemoteStatus> {
-    let mut ssh = RemoteSsh::new_noninteractive(target.to_owned());
+pub(crate) fn remote_status(
+    target: &str,
+    session: &str,
+    identity: Option<&Path>,
+) -> io::Result<RemoteStatus> {
+    let mut ssh = RemoteSsh::new_noninteractive_with_identity(
+        target.to_owned(),
+        identity.map(Path::to_path_buf),
+    );
     ssh.session_name = session.to_owned();
     let host = RemoteHerdr::for_platform(detect_remote_platform(&ssh)?.platform);
     let candidates = remote_binary_candidates(&ssh, &host)?;
@@ -141,7 +164,7 @@ pub(crate) fn remote_status(target: &str, session: &str) -> io::Result<RemoteSta
             .session_command(session, &["status", "--json"]);
         let output = ssh.shell_output(&host.platform, &command)?;
         if output.status.code() == Some(255) {
-            return Err(command_failed("remote SSH connection failed", &output));
+            return Err(ssh_command_failed("remote SSH connection failed", &output));
         }
         if !output.status.success() {
             failure = command_failed("remote Herdr status failed", &output);
@@ -275,7 +298,7 @@ impl SavedSshSetup {
                 &candidate.executable.command(&["session", "list", "--json"]),
             )?;
             if output.status.code() == Some(255) {
-                return Err(command_failed("remote SSH connection failed", &output));
+                return Err(ssh_command_failed("remote SSH connection failed", &output));
             }
             if !output.status.success() {
                 failure = command_failed("remote session query failed", &output).to_string();
@@ -331,7 +354,7 @@ impl SavedSshSetup {
             .saved_bridge_command(session_name);
         let output = ssh.shell_output(&prepared.remote_herdr.platform, &command)?;
         if !output.status.success() {
-            return Err(command_failed("remote server startup failed", &output));
+            return Err(ssh_command_failed("remote server startup failed", &output));
         }
         match remote_server_status(&ssh, &prepared.remote_herdr, true)? {
             RemoteServerStatus::Running {
@@ -855,6 +878,9 @@ pub(crate) fn ssh_error_requires_authentication(message: &str) -> bool {
         && ["(publickey", "(keyboard-interactive", "(password"]
             .iter()
             .any(|method| message.contains(method)))
+        || message.contains("(authentication failure")
+        || message.contains("no supported authentication methods")
+        || message.contains("too many authentication failures")
         || (message.contains("signing failed")
             && (message.contains("sign_and_send_pubkey") || message.contains("agent")))
 }
@@ -886,7 +912,7 @@ pub(crate) fn ssh_authentication_command(target: &str) -> io::Result<SshAuthenti
             "interactive SSH recovery requires remote.manage_ssh_config=true",
         ));
     }
-    let config = write_managed_ssh_config(target)?;
+    let config = write_managed_ssh_config(target, None)?;
     Ok(authentication_command_with_config(target, config))
 }
 
@@ -895,7 +921,7 @@ fn authentication_command_with_config(
     config: ManagedSshConfig,
 ) -> SshAuthenticationCommand {
     let mut command = Command::new("ssh");
-    apply_managed_ssh_options(&mut command, Some(&config.options));
+    apply_managed_ssh_options(&mut command, Some(&config.options), false);
     command
         .env("SSH_ASKPASS_REQUIRE", "never")
         .env_remove("SSH_ASKPASS")
@@ -915,8 +941,10 @@ fn authentication_command_with_config(
 }
 
 pub(super) struct RemoteSsh {
+    single: Option<std::cell::RefCell<single_ssh::Session>>,
     target: String,
     session_name: String,
+    identity: Option<PathBuf>,
     managed_config: Option<ManagedSshConfig>,
     noninteractive: bool,
     pub(super) cancelled: Arc<AtomicBool>,
@@ -924,8 +952,17 @@ pub(super) struct RemoteSsh {
 
 impl RemoteSsh {
     fn new(target: String, manage_ssh_config: bool, session_name: String) -> Self {
+        Self::new_with_identity(target, manage_ssh_config, session_name, None)
+    }
+
+    fn new_with_identity(
+        target: String,
+        manage_ssh_config: bool,
+        session_name: String,
+        identity: Option<PathBuf>,
+    ) -> Self {
         let managed_config = if manage_ssh_config {
-            write_managed_ssh_config(&target)
+            write_managed_ssh_config(&target, identity.as_deref())
                 .inspect_err(|err| {
                     tracing::debug!(%err, "could not write managed ssh config; using plain ssh");
                 })
@@ -935,8 +972,10 @@ impl RemoteSsh {
         };
 
         Self {
+            single: None,
             target,
             session_name,
+            identity,
             managed_config,
             noninteractive: false,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -944,18 +983,34 @@ impl RemoteSsh {
     }
 
     pub(super) fn new_noninteractive(target: String) -> Self {
+        Self::new_noninteractive_with_identity(target, None)
+    }
+
+    pub(super) fn new_noninteractive_with_identity(
+        target: String,
+        identity: Option<PathBuf>,
+    ) -> Self {
         let manage = crate::platform::remote_ssh_config_paths().multiplexing
             && crate::config::Config::load()
                 .config
                 .remote
                 .manage_ssh_config;
-        let mut ssh = Self::new(target, manage, crate::session::DEFAULT_SESSION_NAME.into());
+        let mut ssh = Self::new_with_identity(
+            target,
+            manage,
+            crate::session::DEFAULT_SESSION_NAME.into(),
+            identity,
+        );
         ssh.noninteractive = true;
         ssh
     }
 
     fn target(&self) -> &str {
         &self.target
+    }
+
+    pub(super) fn identity(&self) -> Option<&Path> {
+        self.identity.as_deref()
     }
 
     fn destination(&self) -> String {
@@ -991,7 +1046,7 @@ impl RemoteSsh {
             ));
         }
         if !output.status.success() {
-            return Err(command_failed(
+            return Err(ssh_command_failed(
                 "could not resolve managed SSH configuration",
                 &output,
             ));
@@ -1030,7 +1085,7 @@ impl RemoteSsh {
             if output.status.success() {
                 Ok(())
             } else {
-                Err(command_failed("remote SSH connection failed", &output))
+                Err(ssh_command_failed("remote SSH connection failed", &output))
             }
         };
         if probe(&pinned.alias, true).is_ok() {
@@ -1062,7 +1117,7 @@ impl RemoteSsh {
         }
         let output = output?;
         if !output.status.success() {
-            return Err(command_failed(
+            return Err(ssh_command_failed(
                 "could not retire stale managed SSH transport",
                 &output,
             ));
@@ -1083,6 +1138,7 @@ impl RemoteSsh {
             .arg("ControlMaster=no")
             .arg("-o")
             .arg("ControlPersist=no");
+        apply_identity(&mut command, self.identity());
         apply_noninteractive_ssh_options(&mut command);
         command
     }
@@ -1113,19 +1169,26 @@ impl RemoteSsh {
         if self.noninteractive {
             apply_noninteractive_ssh_options(&mut command);
         }
+        apply_identity_control_isolation(&mut command, self.identity(), self.options());
         command.arg("-T").arg(&self.target);
         command
     }
 
     fn base_command(&self) -> Command {
         let mut command = Command::new("ssh");
-        apply_managed_ssh_options(&mut command, self.options());
+        apply_managed_ssh_options(&mut command, self.options(), self.noninteractive);
+        apply_identity(&mut command, self.identity());
         command
     }
 
     fn scp_command(&self) -> Command {
         let mut command = Command::new("scp");
-        apply_managed_scp_options(&mut command, self.options());
+        apply_managed_scp_options(&mut command, self.options(), self.noninteractive);
+        apply_identity(&mut command, self.identity());
+        if self.noninteractive {
+            apply_noninteractive_ssh_options(&mut command);
+        }
+        apply_identity_control_isolation(&mut command, self.identity(), self.options());
         command
     }
 
@@ -1133,24 +1196,32 @@ impl RemoteSsh {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(super::process::cancelled());
         }
+        if let Some(session) = &self.single {
+            return session.borrow_mut().execute(script, None);
+        }
         let script = posix_remote_output_command(script);
-        let child = self
-            .command()
+        // With redirected stdio Windows OpenSSH can hang waiting for stdin
+        // EOF. Supply the framed probe in the command and use ssh -n.
+        #[cfg(windows)]
+        if self.noninteractive && crate::platform::ssh_stdio_redirected() {
+            return self.framed_user_shell_output(&posix_base64_command(&script));
+        }
+        let mut command = self.command();
+        command
             .arg("/bin/sh -s")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
 
         if !self.noninteractive {
             return normalize_remote_output(output_with_forwarded_stderr(
-                child,
+                command.spawn()?,
                 Some(script.as_bytes()),
             )?);
         }
 
         let output = wait_with_output_timeout(
-            child,
+            command.spawn()?,
             Some(script.into_bytes()),
             NONINTERACTIVE_SSH_COMMAND_TIMEOUT,
             Arc::clone(&self.cancelled),
@@ -1162,6 +1233,9 @@ impl RemoteSsh {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(super::process::cancelled());
         }
+        if let Some(session) = &self.single {
+            return normalize_remote_output(session.borrow_mut().execute(remote_command, None)?);
+        }
         let mut command = self.command();
         command
             // Windows OpenSSH can still read the console with stdin redirected to NUL.
@@ -1170,6 +1244,19 @@ impl RemoteSsh {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(windows)]
+        if self.noninteractive && crate::platform::ssh_stdio_redirected() {
+            let output = super::process::run_with_capture(
+                &mut command,
+                NONINTERACTIVE_SSH_COMMAND_TIMEOUT,
+                Arc::clone(&self.cancelled),
+                [
+                    crate::platform::ssh_output_capture()?,
+                    crate::platform::ssh_output_capture()?,
+                ],
+            )?;
+            return normalize_remote_output(output);
+        }
         let output = if self.noninteractive {
             wait_with_output_timeout(
                 command.spawn()?,
@@ -1184,6 +1271,9 @@ impl RemoteSsh {
     }
 
     fn posix_user_shell_output(&self, remote_command: &str) -> io::Result<Output> {
+        if self.single.is_some() {
+            return self.sh_output(remote_command);
+        }
         self.framed_user_shell_output(&posix_remote_output_command(remote_command))
     }
 
@@ -1199,6 +1289,15 @@ impl RemoteSsh {
         let version = current_version();
         let digest = crate::checksum::file_sha256(source_path)?;
         let mut source = File::open(source_path)?;
+        if let Some(session) = &self.single {
+            let output = session
+                .borrow_mut()
+                .execute(&remote_install_script(&version, &digest), Some(&mut source))?;
+            if !output.status.success() {
+                return Err(ssh_command_failed("remote install failed", &output));
+            }
+            return parse_remote_install_result(&output.stdout);
+        }
         let mut child = self
             .command()
             .arg(posix_remote_output_command(&posix_base64_command(
@@ -1228,6 +1327,11 @@ impl RemoteSsh {
         normalize_remote_stdout(&mut output.stdout, status.success())?;
         if status.success() {
             parse_remote_install_result(&output.stdout)
+        } else if status.code() == Some(255) {
+            Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "remote install failed (SSH exit 255): the SSH connection or authentication failed; nothing was installed",
+            ))
         } else {
             Err(io::Error::other(format!(
                 "remote install exited with {status}"
@@ -1236,6 +1340,11 @@ impl RemoteSsh {
     }
 
     fn copy_windows_file(&self, source_path: &Path, remote_path: &str) -> io::Result<()> {
+        if let Some(session) = &self.single {
+            return session
+                .borrow_mut()
+                .upload(remote_path, &mut File::open(source_path)?);
+        }
         let status = self
             .scp_command()
             .arg(source_path)
@@ -1244,6 +1353,11 @@ impl RemoteSsh {
             .map_err(|err| io::Error::new(err.kind(), format!("failed to start scp: {err}")))?;
         if status.success() {
             Ok(())
+        } else if status.code() == Some(255) {
+            Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "remote file transfer failed (SSH exit 255): the SSH connection or authentication failed",
+            ))
         } else {
             Err(io::Error::other(format!("scp exited with {status}")))
         }
@@ -1266,7 +1380,10 @@ impl RemoteSsh {
         let result = (|| {
             let output = self.framed_user_shell_output(&windows_remote_install_prepare_command())?;
             if !output.status.success() {
-                return Err(command_failed("remote install preparation failed", &output));
+                return Err(ssh_command_failed(
+                    "remote install preparation failed",
+                    &output,
+                ));
             }
             let remote_dir = parse_windows_remote_path(
                 &String::from_utf8_lossy(&output.stdout),
@@ -1288,7 +1405,7 @@ impl RemoteSsh {
                     sha256,
                 ))?;
                 if !output.status.success() {
-                    return Err(command_failed("remote Windows install failed", &output));
+                    return Err(ssh_command_failed("remote Windows install failed", &output));
                 }
                 parse_windows_remote_path(
                     &String::from_utf8_lossy(&output.stdout),
@@ -1306,7 +1423,7 @@ impl RemoteSsh {
                     if output.status.success() {
                         Ok(installed)
                     } else {
-                        Err(command_failed("remote install cleanup failed", &output))
+                        Err(ssh_command_failed("remote install cleanup failed", &output))
                     }
                 }
             }
@@ -1521,14 +1638,31 @@ fn decode_windows_remote_path(encoded: &str) -> io::Result<String> {
     Ok(path)
 }
 
+fn apply_identity(command: &mut Command, identity: Option<&Path>) {
+    if let Some(identity) = identity {
+        // Pass the path as one argument. The local shell never parses it, so
+        // spaces, non-ASCII characters and relative paths stay intact.
+        command.arg("-i").arg(identity);
+    }
+}
+
 fn apply_noninteractive_ssh_options(command: &mut Command) {
     command
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env_remove("SSH_ASKPASS")
         .arg("-o")
         .arg("BatchMode=yes")
         .arg("-o")
         .arg("NumberOfPasswordPrompts=0")
         .arg("-o")
         .arg("StrictHostKeyChecking=yes")
+        // Even a known host must not rewrite known_hosts from a read-only check.
+        .arg("-o")
+        .arg("UpdateHostKeys=no")
+        // Reuse an existing master if one is already there, but never create one
+        // from a background or status connection.
+        .arg("-o")
+        .arg("ControlMaster=no")
         .arg("-o")
         .arg("ConnectTimeout=10")
         .arg("-o")
@@ -1539,7 +1673,27 @@ fn apply_noninteractive_ssh_options(command: &mut Command) {
         .arg("ServerAliveCountMax=4");
 }
 
-fn apply_managed_ssh_options(command: &mut Command, options: Option<&ManagedSshOptions>) {
+/// Without a Herdr-scoped control socket, an explicit identity must not attach
+/// to a user master that may have authenticated with a different key.
+fn apply_identity_control_isolation(
+    command: &mut Command,
+    identity: Option<&Path>,
+    ssh_options: Option<&ManagedSshOptions>,
+) {
+    if identity.is_some()
+        && ssh_options
+            .and_then(|options| options.control_path.as_ref())
+            .is_none()
+    {
+        command.arg("-o").arg("ControlPath=none");
+    }
+}
+
+fn apply_managed_ssh_options(
+    command: &mut Command,
+    options: Option<&ManagedSshOptions>,
+    reuse_only: bool,
+) {
     // Compress the first connection too: multiplexed bridges inherit the master's transport.
     command.arg("-C");
     let Some(options) = options else {
@@ -1555,13 +1709,22 @@ fn apply_managed_ssh_options(command: &mut Command, options: Option<&ManagedSshO
             .arg("-S")
             .arg(control_path)
             .arg("-o")
-            .arg("ControlMaster=auto")
-            .arg("-o")
-            .arg("ControlPersist=600");
+            .arg(if reuse_only {
+                "ControlMaster=no"
+            } else {
+                "ControlMaster=auto"
+            });
+        if !reuse_only {
+            command.arg("-o").arg("ControlPersist=600");
+        }
     }
 }
 
-fn apply_managed_scp_options(command: &mut Command, options: Option<&ManagedSshOptions>) {
+fn apply_managed_scp_options(
+    command: &mut Command,
+    options: Option<&ManagedSshOptions>,
+    reuse_only: bool,
+) {
     command.arg("-C");
     let Some(options) = options else {
         return;
@@ -1576,9 +1739,14 @@ fn apply_managed_scp_options(command: &mut Command, options: Option<&ManagedSshO
                 ssh_config_quote(&control_path.to_string_lossy())
             ))
             .arg("-o")
-            .arg("ControlMaster=auto")
-            .arg("-o")
-            .arg("ControlPersist=600");
+            .arg(if reuse_only {
+                "ControlMaster=no"
+            } else {
+                "ControlMaster=auto"
+            });
+        if !reuse_only {
+            command.arg("-o").arg("ControlPersist=600");
+        }
     }
 }
 
@@ -1641,9 +1809,11 @@ fn prepare_discovered_remote_herdr(
 
     if override_binary.is_none() {
         for candidate in candidates {
-            if remote_binary_supports_endpoint_requirement(ssh, candidate, require_surface_interest)
-                .unwrap_or(false)
-            {
+            if remote_binary_supports_endpoint_requirement(
+                ssh,
+                candidate,
+                require_surface_interest,
+            )? {
                 return Ok(PreparedRemoteHerdr {
                     remote_herdr: candidate.clone(),
                     stop_after_install_approved: false,
@@ -1666,11 +1836,12 @@ fn prepare_discovered_remote_herdr(
     }
 
     let mut stop_after_install_approved = false;
-    if let Some(status_probe_herdr) = candidates.first().or_else(|| {
-        remote_binary_exists(ssh, &remote_herdr)
-            .ok()
-            .and_then(|exists| exists.then_some(&remote_herdr))
-    }) {
+    let status_probe_herdr = match candidates.first() {
+        Some(candidate) => Some(candidate),
+        None if remote_binary_exists(ssh, &remote_herdr)? => Some(&remote_herdr),
+        None => None,
+    };
+    if let Some(status_probe_herdr) = status_probe_herdr {
         stop_after_install_approved = confirm_remote_install_with_running_server(
             ssh,
             status_probe_herdr,
@@ -1800,14 +1971,14 @@ pub(super) fn discover_remote_api_metadata(
 ) -> io::Result<crate::client::endpoint::SshMachineMetadata> {
     let platform = detect_remote_platform(ssh)?.platform;
     if !platform.is_windows() {
-        // Deliver the discovery script on stdin (`/bin/sh -s`). OpenSSH for
-        // Windows hands the SSH command argument to the login shell wrapped in
-        // double quotes, which would expand the `$` and `$(...)` this script
-        // needs before the intended `/bin/sh` parses it. Stdin is not
-        // re-expanded, so a WSL-backed Windows host is discovered correctly.
+        // sh_output uses stdin or base64 so the login shell cannot expand
+        // the discovery script before the intended /bin/sh parses it.
         let output = ssh.sh_output(&posix_remote_api_discovery_script(&platform, session))?;
         if !output.status.success() {
-            return Err(command_failed("remote binary discovery failed", &output));
+            return Err(ssh_command_failed(
+                "remote binary discovery failed",
+                &output,
+            ));
         }
         let metadata = crate::client::endpoint::SshMachineMetadata {
             os: platform.os.to_owned(),
@@ -1827,7 +1998,7 @@ pub(super) fn discover_remote_api_metadata(
         let probe =
             ssh.framed_user_shell_output(&remote_api_bridge_command(&candidate, session, true))?;
         if probe.status.code() == Some(255) {
-            return Err(command_failed("remote SSH connection failed", &probe));
+            return Err(ssh_command_failed("remote SSH connection failed", &probe));
         }
         if probe.status.success()
             && String::from_utf8_lossy(&probe.stdout).trim() == "herdr-api-bridge-v1"
@@ -1845,13 +2016,20 @@ pub(super) fn discover_remote_api_metadata(
 }
 
 fn detect_remote_platform(ssh: &RemoteSsh) -> io::Result<DetectedRemotePlatform> {
+    if let Some(session) = &ssh.single {
+        if let Some(arch) = &session.borrow().windows_arch {
+            return parse_windows_platform_probe(&format!("herdr-windows:{arch}"))
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("missing Windows architecture"));
+        }
+    }
     // Interactive setup forwards SSH stderr to the terminal, so a Windows host
     // whose default shell is PowerShell would print a raw
     // `CommandNotFoundException` for the POSIX `/bin/sh` probe below. Probe for
     // Windows first there so such hosts never receive a `/bin/sh` command.
     // Background bridges capture stderr instead, so they keep the POSIX-first
     // probe to avoid an extra round trip on Unix hosts.
-    if !ssh.noninteractive {
+    if ssh.single.is_none() && !ssh.noninteractive {
         if let Some(platform) = detect_windows_remote_platform(ssh, true)? {
             return Ok(platform);
         }
@@ -1877,18 +2055,20 @@ fn detect_remote_platform(ssh: &RemoteSsh) -> io::Result<DetectedRemotePlatform>
             arch.trim()
         ))
     } else {
-        command_failed("remote platform detection failed", &output)
+        ssh_command_failed("remote platform detection failed", &output)
     };
 
     // A POSIX-compatible shell on Windows (MINGW/MSYS/Cygwin) reports a Windows
     // `uname`; retry the direct probe for hosts the first attempt could not
     // confirm so the hint is not lost.
-    if should_try_windows_probe(
-        output.status.success(),
-        output.status.code(),
-        windows_uname_hint,
-        ssh.noninteractive,
-    ) {
+    if ssh.single.is_none()
+        && should_try_windows_probe(
+            output.status.success(),
+            output.status.code(),
+            windows_uname_hint,
+            ssh.noninteractive,
+        )
+    {
         if let Some(platform) = detect_windows_remote_platform(ssh, !windows_uname_hint)? {
             return Ok(platform);
         }
@@ -1908,7 +2088,10 @@ fn detect_windows_remote_platform(
     // an authentication failure. An ordinary command failure means "not Windows".
     let output = ssh.framed_user_shell_output(&command)?;
     if output.status.code() == Some(255) {
-        return Err(command_failed("remote platform detection failed", &output));
+        return Err(ssh_command_failed(
+            "remote platform detection failed",
+            &output,
+        ));
     }
     if !output.status.success() {
         return Ok(None);
@@ -1977,7 +2160,10 @@ fn remote_binary_candidates(
     if remote_herdr.platform.is_windows() {
         let output = ssh.framed_user_shell_output(&windows_remote_binary_candidate_command())?;
         if !output.status.success() {
-            return Err(command_failed("remote binary discovery failed", &output));
+            return Err(ssh_command_failed(
+                "remote binary discovery failed",
+                &output,
+            ));
         }
         return Ok(windows_remote_binary_candidates(
             remote_herdr,
@@ -1995,7 +2181,10 @@ fn remote_binary_candidates(
         &remote_herdr.platform,
     ))?;
     if !output.status.success() {
-        return Err(command_failed("remote binary discovery failed", &output));
+        return Err(ssh_command_failed(
+            "remote binary discovery failed",
+            &output,
+        ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     for candidate in remote_herdrs_from_path_discovery(remote_herdr, &stdout) {
@@ -2100,12 +2289,25 @@ fn remote_binary_on_path_any(
         if let Some(candidate) = remote_herdr_from_path_discovery(remote_herdr, &stdout) {
             return Ok(Some(candidate));
         }
+    } else if output.status.code() == Some(255) {
+        // Do not retry a failed SSH transport: it would prompt for the same
+        // credentials again and could hide the real connection failure.
+        return Err(ssh_command_failed(
+            "remote binary discovery failed",
+            &output,
+        ));
     }
 
     // Non-POSIX login shells such as xonsh reject `command -v`; retry through
     // /bin/sh while retaining the login-shell probe for shell-initialized PATHs.
     let output = ssh.sh_output("command -v herdr\n")?;
     if !output.status.success() {
+        if output.status.code() == Some(255) {
+            return Err(ssh_command_failed(
+                "remote binary discovery failed",
+                &output,
+            ));
+        }
         return Ok(None);
     }
 
@@ -2152,7 +2354,7 @@ fn remote_client_status(
     let output = ssh.shell_output(&remote_herdr.platform, &command)?;
     if !output.status.success() {
         if output.status.code() == Some(255) {
-            return Err(command_failed("remote SSH connection failed", &output));
+            return Err(ssh_command_failed("remote SSH connection failed", &output));
         }
         return Ok(None);
     }
@@ -2175,10 +2377,11 @@ fn remote_binary_supports_endpoint_requirement(
 
 fn remote_binary_exists(ssh: &RemoteSsh, remote_herdr: &RemoteHerdr) -> io::Result<bool> {
     let command = remote_herdr.executable.exists_command();
-    Ok(ssh
-        .shell_output(&remote_herdr.platform, &command)?
-        .status
-        .success())
+    let output = ssh.shell_output(&remote_herdr.platform, &command)?;
+    if output.status.code() == Some(255) {
+        return Err(ssh_command_failed("remote binary check failed", &output));
+    }
+    Ok(output.status.success())
 }
 
 fn remote_binary_override_path() -> io::Result<Option<PathBuf>> {
@@ -2386,6 +2589,14 @@ fn confirm_remote_install_with_running_server(
     let status = match remote_server_status(ssh, remote_herdr, require_surface_interest) {
         Ok(status) => status,
         Err(err) => {
+            // A failed SSH transport, host-key or authentication check cannot be
+            // fixed by installing, so do not offer an install after it.
+            if is_ssh_connection_failure(&err) {
+                return Err(io::Error::new(
+                    err.kind(),
+                    format!("cannot install on {target}: {err}"),
+                ));
+            }
             if !io::stdin().is_terminal() {
                 return Err(io::Error::other(format!(
                     "could not inspect the running remote herdr server on {target} before installing: {err}; run from an interactive terminal to approve updating the remote binary"
@@ -2501,7 +2712,7 @@ fn remote_server_status(
         .session_command(&ssh.session_name, &["status", "server", "--json"]);
     let output = ssh.shell_output(&remote_herdr.platform, &command)?;
     if !output.status.success() {
-        return Err(command_failed("remote server status failed", &output));
+        return Err(ssh_command_failed("remote server status failed", &output));
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -2538,6 +2749,7 @@ fn probe_remote_endpoint(
         path.clone(),
         ssh.session_name.clone(),
         ssh.options(),
+        ssh.identity(),
         true,
         Arc::new(AtomicBool::new(false)),
     )?;
@@ -2747,7 +2959,10 @@ fn live_handoff_remote_server(ssh: &RemoteSsh, remote_herdr: &RemoteHerdr) -> io
             .live_handoff_command(&ssh.session_name, protocol, &version);
     let output = ssh.shell_output(&remote_herdr.platform, &command)?;
     if !output.status.success() {
-        return Err(command_failed("remote server live handoff failed", &output));
+        return Err(ssh_command_failed(
+            "remote server live handoff failed",
+            &output,
+        ));
     }
 
     eprintln!(
@@ -2763,7 +2978,7 @@ fn stop_remote_server(ssh: &RemoteSsh, remote_herdr: &RemoteHerdr) -> io::Result
         .session_command(&ssh.session_name, &["server", "stop"]);
     let output = ssh.shell_output(&remote_herdr.platform, &command)?;
     if !output.status.success() {
-        return Err(command_failed("remote server stop failed", &output));
+        return Err(ssh_command_failed("remote server stop failed", &output));
     }
 
     wait_for_remote_server_shutdown(ssh, remote_herdr)?;
@@ -2800,6 +3015,9 @@ fn version_label(version: Option<&str>) -> &str {
 
 fn warn_if_remote_bin_not_on_path(ssh: &RemoteSsh) -> io::Result<()> {
     let output = ssh.posix_user_shell_output("command -v herdr")?;
+    if output.status.code() == Some(255) {
+        return Err(ssh_command_failed("remote SSH connection failed", &output));
+    }
     if output.status.success()
         && remote_shell_resolves_managed_install(&String::from_utf8_lossy(&output.stdout))
     {
@@ -2903,7 +3121,10 @@ fn confirm_remote_install(
             shell_quote(&current_version())
         ))?;
         if !preview.status.success() {
-            return Err(command_failed("remote install preview failed", &preview));
+            return Err(ssh_command_failed(
+                "remote install preview failed",
+                &preview,
+            ));
         }
         let preview_text = String::from_utf8_lossy(&preview.stdout);
         let mut fields = preview_text.split('\0');
@@ -3027,10 +3248,17 @@ fn reattach_command(
     session_name: &str,
     keybindings: RemoteKeybindings,
     live_handoff: bool,
+    identity: Option<&Path>,
 ) -> String {
     let program = crate::platform::remote_reattach_program(program);
     let target = crate::platform::remote_reattach_argument(target);
     let mut command = format!("{program} --remote {target}");
+    if let Some(identity) = identity {
+        command.push_str(" -i ");
+        command.push_str(&crate::platform::remote_reattach_argument(
+            &identity.to_string_lossy(),
+        ));
+    }
     if keybindings != RemoteKeybindings::Local {
         command.push_str(" --remote-keybindings ");
         command.push_str(keybindings.as_str());
@@ -3055,6 +3283,124 @@ fn command_failed(context: &str, output: &Output) -> io::Error {
     }
 }
 
+/// OpenSSH exits 255 for its own connection/authentication failures, before or
+/// instead of running the remote command. Keep that distinct from a remote
+/// command's ordinary exit code so a transport failure is never read as
+/// "program missing" and never triggers an install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SshFailureClass {
+    HostKey,
+    Authentication,
+    Network,
+    Transport,
+}
+
+impl SshFailureClass {
+    fn label(self) -> &'static str {
+        match self {
+            Self::HostKey => "host key",
+            Self::Authentication => "authentication",
+            Self::Network => "network",
+            Self::Transport => "SSH transport",
+        }
+    }
+
+    fn error_kind(self) -> io::ErrorKind {
+        match self {
+            Self::HostKey | Self::Authentication => io::ErrorKind::PermissionDenied,
+            Self::Network | Self::Transport => io::ErrorKind::ConnectionAborted,
+        }
+    }
+}
+
+fn classify_ssh_stderr(stderr: &str) -> SshFailureClass {
+    let stderr = stderr.to_ascii_lowercase();
+    if [
+        "host key verification failed",
+        "remote host identification has changed",
+        "no matching host key",
+        "host key for",
+    ]
+    .iter()
+    .any(|needle| stderr.contains(needle))
+    {
+        return SshFailureClass::HostKey;
+    }
+    if [
+        "permission denied",
+        "no supported authentication methods",
+        "signing failed",
+        "too many authentication failures",
+        "authentication failed",
+    ]
+    .iter()
+    .any(|needle| stderr.contains(needle))
+    {
+        return SshFailureClass::Authentication;
+    }
+    if [
+        "could not resolve hostname",
+        "temporary failure in name resolution",
+        "name or service not known",
+        "connection refused",
+        "connection timed out",
+        "operation timed out",
+        "no route to host",
+        "network is unreachable",
+        "connection reset",
+        "broken pipe",
+        "kex_exchange_identification",
+        "ssh_exchange_identification",
+        "connection closed by",
+    ]
+    .iter()
+    .any(|needle| stderr.contains(needle))
+    {
+        return SshFailureClass::Network;
+    }
+    SshFailureClass::Transport
+}
+
+fn sanitized_ssh_stderr(stderr: &[u8]) -> String {
+    // Keep one line: SSH diagnostics can mix banners, prompts and the real
+    // failure. Collapsing whitespace preserves the reason without letting
+    // remote text break the surrounding error or notice layout.
+    String::from_utf8_lossy(stderr)
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn ssh_command_failed(context: &str, output: &Output) -> io::Error {
+    if output.status.code() != Some(255) {
+        return command_failed(context, output);
+    }
+    let stderr = sanitized_ssh_stderr(&output.stderr);
+    let class = classify_ssh_stderr(&stderr);
+    let detail = if stderr.is_empty() {
+        "no SSH diagnostic output".to_string()
+    } else {
+        stderr
+    };
+    io::Error::new(
+        class.error_kind(),
+        format!(
+            "{context} ({} failure, SSH exit 255): {detail}",
+            class.label()
+        ),
+    )
+}
+
+fn is_ssh_connection_failure(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ConnectionAborted
+    )
+}
+
 pub(super) struct SshStdioBridge {
     local_socket: PathBuf,
     socket_identity: crate::ipc::SocketFileIdentity,
@@ -3070,6 +3416,7 @@ impl SshStdioBridge {
         local_socket: PathBuf,
         session_name: String,
         ssh_options: Option<&ManagedSshOptions>,
+        identity: Option<&Path>,
         noninteractive: bool,
         should_stop: Arc<AtomicBool>,
     ) -> io::Result<Self> {
@@ -3084,6 +3431,7 @@ impl SshStdioBridge {
             },
             local_socket,
             ssh_options,
+            identity,
             noninteractive,
             should_stop,
         )
@@ -3094,9 +3442,33 @@ impl SshStdioBridge {
         remote_command: String,
         local_socket: PathBuf,
         ssh_options: Option<&ManagedSshOptions>,
+        identity: Option<&Path>,
         noninteractive: bool,
         should_stop: Arc<AtomicBool>,
     ) -> io::Result<Self> {
+        Self::start_with_session(
+            target,
+            remote_command,
+            local_socket,
+            ssh_options,
+            identity,
+            noninteractive,
+            should_stop,
+            None,
+        )
+    }
+
+    fn start_with_session(
+        target: String,
+        remote_command: String,
+        local_socket: PathBuf,
+        ssh_options: Option<&ManagedSshOptions>,
+        identity: Option<&Path>,
+        noninteractive: bool,
+        should_stop: Arc<AtomicBool>,
+        mut first_session: Option<single_ssh::Session>,
+    ) -> io::Result<Self> {
+        let single_mode = first_session.is_some();
         crate::ipc::prepare_socket_path(&local_socket, |path| {
             format!("remote bridge is already listening at {}", path.display())
         })?;
@@ -3108,26 +3480,40 @@ impl SshStdioBridge {
             let _ = crate::ipc::remove_socket_file_if_owned(&local_socket, &socket_identity);
             return Err(err);
         }
-        if let Err(err) = listener.set_nonblocking(ListenerNonblockingMode::Accept) {
+        // Keep the accepted pipe nonblocking from the start. The client may
+        // already have queued its handshake by the time SSH setup finishes.
+        if let Err(err) = listener.set_nonblocking(ListenerNonblockingMode::Both) {
             let _ = crate::ipc::remove_socket_file_if_owned(&local_socket, &socket_identity);
             return Err(err);
         }
 
         let thread_stop = Arc::clone(&should_stop);
         let thread_ssh_options = ssh_options.cloned();
+        let thread_identity = identity.map(Path::to_path_buf);
         let (failure_tx, failure_rx) = mpsc::sync_channel(1);
         let thread = thread::spawn(move || {
             while !thread_stop.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok(stream) => {
-                        if let Err(err) = bridge_connection(
-                            stream,
-                            &target,
-                            &remote_command,
-                            thread_ssh_options.as_ref(),
-                            noninteractive,
-                            &thread_stop,
-                        ) {
+                        let result = if let Some(session) = first_session.take() {
+                            session
+                                .into_bridge(&remote_command)
+                                .and_then(|child| bridge_owned_child(stream, child, &thread_stop))
+                        } else {
+                            if single_mode {
+                                eprintln!("herdr: opening a new SSH connection after disconnect; authentication may be required again");
+                            }
+                            bridge_connection(
+                                stream,
+                                &target,
+                                &remote_command,
+                                thread_ssh_options.as_ref(),
+                                thread_identity.as_deref(),
+                                noninteractive,
+                                &thread_stop,
+                            )
+                        };
+                        if let Err(err) = result {
                             let _ =
                                 failure_tx.try_send(io::Error::new(err.kind(), err.to_string()));
                             if noninteractive {
@@ -3215,13 +3601,25 @@ fn ssh_user_config_include(path: Option<&Path>) -> Option<String> {
         .map(ssh_config_include_path)
 }
 
+/// Scope connection reuse to the selected identity. Two keys must never share
+/// one authenticated OpenSSH master just because they name the same host.
+fn ssh_control_namespace(identity: Option<&Path>) -> PathBuf {
+    let mut namespace = crate::config::config_path().into_os_string();
+    if let Some(identity) = identity {
+        let identity = std::path::absolute(identity).unwrap_or_else(|_| identity.to_owned());
+        namespace.push("\0");
+        namespace.push(identity.as_os_str());
+    }
+    PathBuf::from(namespace)
+}
+
 /// Builds a temporary ssh config that includes the user's settings first, so
 /// OpenSSH's first-value-wins behavior preserves explicit user keepalives.
-fn write_managed_ssh_config(target: &str) -> io::Result<ManagedSshConfig> {
+fn write_managed_ssh_config(target: &str, identity: Option<&Path>) -> io::Result<ManagedSshConfig> {
     let paths = crate::platform::remote_ssh_config_paths();
     let control_path = if paths.multiplexing {
         Some(crate::platform::shared_ssh_control_path(
-            &crate::config::config_path(),
+            &ssh_control_namespace(identity),
             target,
         )?)
     } else {
@@ -3323,14 +3721,34 @@ fn bridge_connection(
     target: &str,
     remote_command: &str,
     ssh_options: Option<&ManagedSshOptions>,
+    identity: Option<&Path>,
     noninteractive: bool,
     bridge_stop: &Arc<AtomicBool>,
 ) -> io::Result<()> {
+    let command = bridge_ssh_command(
+        target,
+        remote_command,
+        ssh_options,
+        identity,
+        noninteractive,
+    );
+    bridge_child(stream, command, bridge_stop)
+}
+
+fn bridge_ssh_command(
+    target: &str,
+    remote_command: &str,
+    ssh_options: Option<&ManagedSshOptions>,
+    identity: Option<&Path>,
+    noninteractive: bool,
+) -> Command {
     let mut command = Command::new("ssh");
-    apply_managed_ssh_options(&mut command, ssh_options);
+    apply_managed_ssh_options(&mut command, ssh_options, noninteractive);
     if noninteractive {
         apply_noninteractive_ssh_options(&mut command);
     }
+    apply_identity(&mut command, identity);
+    apply_identity_control_isolation(&mut command, identity, ssh_options);
     command
         .arg("-T")
         .arg(target)
@@ -3342,8 +3760,7 @@ fn bridge_connection(
         } else {
             Stdio::inherit()
         });
-
-    bridge_child(stream, command, bridge_stop)
+    command
 }
 
 fn bridge_child(
@@ -3351,12 +3768,19 @@ fn bridge_child(
     mut command: Command,
     bridge_stop: &Arc<AtomicBool>,
 ) -> io::Result<()> {
-    let upload_stop = Arc::new(BridgeUploadStop::new()?);
-
-    let mut child =
+    let child =
         OwnedSshChild(command.spawn().map_err(|err| {
             io::Error::new(err.kind(), format!("failed to start ssh bridge: {err}"))
         })?);
+    bridge_owned_child(stream, child, bridge_stop)
+}
+
+fn bridge_owned_child(
+    stream: crate::ipc::LocalStream,
+    mut child: OwnedSshChild,
+    bridge_stop: &Arc<AtomicBool>,
+) -> io::Result<()> {
+    let upload_stop = Arc::new(BridgeUploadStop::new()?);
     let pipe_control = PipeControl::new(Arc::clone(bridge_stop));
     let stdin = child
         .0
@@ -3384,8 +3808,6 @@ fn bridge_child(
         .transpose()?
         .map(|pipe| CancellablePipe::new(pipe, &pipe_control));
     let stream_to_child = stream.try_clone()?;
-    // Both directions poll their own reads; writes must also remain cancellable on Windows.
-    stream.set_nonblocking(true)?;
     let stderr_reader = stderr.map(|stderr| thread::spawn(move || capture_ssh_stderr(stderr)));
     let mut child_to_stream = stream;
 
@@ -3495,8 +3917,22 @@ fn bridge_child(
 }
 
 fn ssh_bridge_exit_error(status: std::process::ExitStatus, stderr: &[u8]) -> io::Error {
-    let stderr = String::from_utf8_lossy(stderr);
-    let stderr = stderr.trim();
+    let stderr = sanitized_ssh_stderr(stderr);
+    if status.code() == Some(255) {
+        let class = classify_ssh_stderr(&stderr);
+        let detail = if stderr.is_empty() {
+            "no SSH diagnostic output".to_string()
+        } else {
+            stderr
+        };
+        return io::Error::new(
+            class.error_kind(),
+            format!(
+                "remote SSH connection failed ({} failure, SSH exit 255): {detail}",
+                class.label()
+            ),
+        );
+    }
     let message = if stderr.is_empty() {
         format!("ssh bridge exited with {status}")
     } else {
@@ -3760,8 +4196,10 @@ mod tests {
         let config_path = directory.join("config");
         fs::copy(config, &config_path).unwrap();
         let ssh = RemoteSsh {
+            single: None,
             target: "fixture".into(),
             session_name: "fixture".into(),
+            identity: None,
             managed_config: Some(ManagedSshConfig {
                 options: ManagedSshOptions {
                     config_path,
@@ -3800,6 +4238,9 @@ mod tests {
             let socket =
                 std::env::temp_dir().join(format!("hbridge-{}-{mode}.sock", std::process::id()));
             let listener = crate::ipc::bind_private_local_listener(&socket).unwrap();
+            listener
+                .set_nonblocking(ListenerNonblockingMode::Stream)
+                .unwrap();
             let mut client = crate::ipc::connect_local_stream(&socket).unwrap();
             let server = listener.accept().unwrap();
             drop(listener);
@@ -3846,6 +4287,9 @@ mod tests {
         let socket =
             std::env::temp_dir().join(format!("hbridge-{}-final.sock", std::process::id()));
         let listener = crate::ipc::bind_private_local_listener(&socket).unwrap();
+        listener
+            .set_nonblocking(ListenerNonblockingMode::Stream)
+            .unwrap();
         let mut client = crate::ipc::connect_local_stream(&socket).unwrap();
         let server = listener.accept().unwrap();
         drop(listener);
@@ -4087,6 +4531,7 @@ mod tests {
             socket.clone(),
             "default".to_string(),
             None,
+            None,
             false,
             Arc::new(AtomicBool::new(false)),
         )
@@ -4190,6 +4635,7 @@ mod tests {
             socket.clone(),
             "default".to_string(),
             None,
+            None,
             false,
             Arc::new(AtomicBool::new(false)),
         )
@@ -4207,7 +4653,8 @@ mod tests {
     fn managed_ssh_config_includes_user_config_then_fallback() {
         use std::os::unix::fs::PermissionsExt;
 
-        let managed_config = write_managed_ssh_config("example").expect("write managed config");
+        let managed_config =
+            write_managed_ssh_config("example", None).expect("write managed config");
         let path = managed_config.options.config_path.clone();
         let control_path = managed_config
             .options
@@ -4270,11 +4717,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn shared_ssh_transport_survives_helper_config_drop() {
-        let first = write_managed_ssh_config("example").unwrap();
-        let second = write_managed_ssh_config("example").unwrap();
+        let first = write_managed_ssh_config("example", None).unwrap();
+        let second = write_managed_ssh_config("example", None).unwrap();
         let socket = first.options.control_path.clone().unwrap();
         assert_eq!(Some(&socket), second.options.control_path.as_ref());
         assert_ne!(socket.parent(), first.options.config_path.parent());
+        let other_identity =
+            write_managed_ssh_config("example", Some(Path::new("/keys/other"))).unwrap();
+        assert_ne!(
+            Some(&socket),
+            other_identity.options.control_path.as_ref(),
+            "a different identity must not reuse an authenticated master"
+        );
         let config_path = first.options.config_path.clone();
         drop(first);
         assert!(!config_path.exists());
@@ -4288,6 +4742,9 @@ mod tests {
             "Permission denied (keyboard-interactive,password).",
             "Permission denied (password).",
             "sign_and_send_pubkey: signing failed for ED25519 from agent: agent refused operation",
+            "remote platform detection failed (authentication failure, SSH exit 255): Permission denied (password).",
+            "No supported authentication methods available (server sent: publickey)",
+            "Too many authentication failures",
         ] {
             assert!(ssh_error_requires_authentication(message), "{message}");
         }
@@ -4305,7 +4762,7 @@ mod tests {
 
     #[test]
     fn bridge_options_keep_temporary_config_alive_after_helper_drop() {
-        let config = write_managed_ssh_config("example").unwrap();
+        let config = write_managed_ssh_config("example", None).unwrap();
         let path = config.options.config_path.clone();
         let worker_options = config.options.clone();
         drop(config);
@@ -4317,7 +4774,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn authentication_command_uses_shared_transport_without_askpass_or_host_key_relaxation() {
-        let config = write_managed_ssh_config("example").unwrap();
+        let config = write_managed_ssh_config("example", None).unwrap();
         let setup = RemoteSsh::new("example".into(), true, "other-session".into());
         assert_eq!(
             config.options.control_path,
@@ -4378,12 +4835,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn remote_ssh_command_uses_managed_config_when_present() {
-        let managed_config = write_managed_ssh_config("example").expect("write managed config");
+        let managed_config =
+            write_managed_ssh_config("example", None).expect("write managed config");
         let config_path = managed_config.options.config_path.clone();
         let control_path = managed_config.options.control_path.clone().unwrap();
         let ssh = RemoteSsh {
+            single: None,
             target: "example".to_string(),
             session_name: crate::session::DEFAULT_SESSION_NAME.into(),
+            identity: None,
             managed_config: Some(managed_config),
             noninteractive: false,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -4436,7 +4896,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_managed_ssh_config_uses_keepalives_without_control_socket() {
-        let managed_config = write_managed_ssh_config("example").expect("write managed config");
+        let managed_config =
+            write_managed_ssh_config("example", None).expect("write managed config");
         let config_path = managed_config.options.config_path.clone();
         assert!(managed_config.options.control_path.is_none());
         let contents = std::fs::read_to_string(&config_path).expect("read managed config");
@@ -4454,8 +4915,10 @@ mod tests {
         );
 
         let ssh = RemoteSsh {
+            single: None,
             target: "example".to_string(),
             session_name: crate::session::DEFAULT_SESSION_NAME.into(),
+            identity: None,
             managed_config: Some(managed_config),
             noninteractive: false,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -4517,7 +4980,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn endpoint_probe_preserves_setup_ssh_options() {
-        let managed_config = write_managed_ssh_config("example").expect("write managed config");
+        let managed_config =
+            write_managed_ssh_config("example", None).expect("write managed config");
         let marker = managed_config
             .options
             .config_path
@@ -4534,8 +4998,10 @@ mod tests {
         )
         .expect("write isolated probe config");
         let ssh = RemoteSsh {
+            single: None,
             target: "herdr-probe.invalid".into(),
             session_name: "probe-options".into(),
+            identity: None,
             managed_config: Some(managed_config),
             noninteractive: false,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -4582,6 +5048,8 @@ mod tests {
             "BatchMode=yes",
             "NumberOfPasswordPrompts=0",
             "StrictHostKeyChecking=yes",
+            "UpdateHostKeys=no",
+            "ControlMaster=no",
             "ConnectTimeout=10",
             "ConnectionAttempts=1",
             "ServerAliveInterval=15",
@@ -4590,6 +5058,9 @@ mod tests {
             assert!(args.iter().any(|arg| arg == required), "missing {required}");
         }
         assert_eq!(args.iter().any(|arg| arg == "-F"), ssh.options().is_some());
+        // Read-only status may reuse a live master but must never start one.
+        assert!(!args.iter().any(|arg| arg == "ControlMaster=auto"));
+        assert!(!args.iter().any(|arg| arg == "ControlPersist=600"));
     }
 
     #[test]
@@ -4824,8 +5295,10 @@ mod tests {
     #[test]
     fn remote_ssh_commands_compress_without_managed_config() {
         let ssh = RemoteSsh {
+            single: None,
             target: "example".to_string(),
             session_name: crate::session::DEFAULT_SESSION_NAME.into(),
+            identity: None,
             managed_config: None,
             noninteractive: false,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -4842,6 +5315,216 @@ mod tests {
     }
 
     #[test]
+    fn identity_is_passed_as_one_argument_to_ssh_scp_and_bridge() {
+        let identity = PathBuf::from("/keys/id ed25519 密钥");
+        let ssh = RemoteSsh {
+            single: None,
+            target: "example".to_string(),
+            session_name: crate::session::DEFAULT_SESSION_NAME.into(),
+            identity: Some(identity.clone()),
+            managed_config: None,
+            noninteractive: false,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+
+        let args = ssh
+            .command()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            args,
+            vec![
+                "-C",
+                "-i",
+                identity.to_string_lossy().as_ref(),
+                "-o",
+                "ControlPath=none",
+                "-T",
+                "example"
+            ]
+        );
+
+        let scp_args = ssh
+            .scp_command()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            scp_args,
+            vec![
+                "-C",
+                "-i",
+                identity.to_string_lossy().as_ref(),
+                "-o",
+                "ControlPath=none"
+            ]
+        );
+
+        let bridge = bridge_ssh_command(
+            "example",
+            "remote-client-bridge",
+            None,
+            Some(&identity),
+            false,
+        );
+        let bridge_args = bridge
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            bridge_args,
+            vec![
+                "-C",
+                "-i",
+                identity.to_string_lossy().as_ref(),
+                "-o",
+                "ControlPath=none",
+                "-T",
+                "example",
+                "remote-client-bridge"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn noninteractive_identity_reuses_without_starting_a_master() {
+        let ssh = RemoteSsh::new_noninteractive_with_identity(
+            "example".into(),
+            Some(PathBuf::from("/keys/id")),
+        );
+        let args = ssh
+            .command()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "-i" && pair[1] == "/keys/id"));
+        assert!(args.iter().any(|arg| arg == "ControlMaster=no"));
+        assert!(!args.iter().any(|arg| arg == "ControlMaster=auto"));
+        assert!(!args.iter().any(|arg| arg == "ControlPersist=600"));
+        assert!(!args.iter().any(|arg| arg == "ControlPath=none"));
+    }
+
+    #[test]
+    fn noninteractive_identity_isolates_unmanaged_control_path() {
+        let identity = PathBuf::from("/keys/id ed25519 密钥");
+        let ssh = RemoteSsh {
+            single: None,
+            target: "example".to_string(),
+            session_name: crate::session::DEFAULT_SESSION_NAME.into(),
+            identity: Some(identity.clone()),
+            managed_config: None,
+            noninteractive: true,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+
+        for args in [
+            ssh.command()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            ssh.scp_command()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            bridge_ssh_command(
+                "example",
+                "remote-client-bridge",
+                None,
+                Some(&identity),
+                true,
+            )
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+        ] {
+            assert!(args.iter().any(|arg| arg == "ControlMaster=no"));
+            assert!(args.iter().any(|arg| arg == "ControlPath=none"));
+        }
+    }
+
+    fn exit_status(code: i32) -> std::process::ExitStatus {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code << 8)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code as u32)
+        }
+    }
+
+    fn output_with_stderr(code: i32, stderr: &str) -> Output {
+        Output {
+            status: exit_status(code),
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn ssh_exit_255_is_classified_instead_of_reported_as_a_missing_program() {
+        assert_eq!(
+            classify_ssh_stderr("Host key verification failed."),
+            SshFailureClass::HostKey
+        );
+        assert_eq!(
+            classify_ssh_stderr("user@host: Permission denied (password)."),
+            SshFailureClass::Authentication
+        );
+        assert_eq!(
+            classify_ssh_stderr("ssh: connect to host example port 22: Connection refused"),
+            SshFailureClass::Network
+        );
+        assert_eq!(
+            classify_ssh_stderr("kex_exchange_identification: Connection closed by remote host"),
+            SshFailureClass::Network
+        );
+        assert_eq!(
+            classify_ssh_stderr("some unexpected transport message"),
+            SshFailureClass::Transport
+        );
+
+        let auth = ssh_command_failed(
+            "remote platform detection failed",
+            &output_with_stderr(255, "user@host: Permission denied (password)."),
+        );
+        assert_eq!(auth.kind(), io::ErrorKind::PermissionDenied);
+        assert!(auth.to_string().contains("authentication failure"));
+        assert!(auth.to_string().contains("Permission denied"));
+        assert!(!auth.to_string().contains("not found"));
+        assert!(is_ssh_connection_failure(&auth));
+
+        let host_key = ssh_command_failed(
+            "remote binary discovery failed",
+            &output_with_stderr(255, "Host key verification failed."),
+        );
+        assert!(host_key.to_string().contains("host key failure"));
+
+        let network = ssh_command_failed(
+            "remote binary discovery failed",
+            &output_with_stderr(
+                255,
+                "ssh: connect to host example port 22: Connection refused",
+            ),
+        );
+        assert!(network.to_string().contains("network failure"));
+
+        let ordinary = ssh_command_failed(
+            "remote Herdr status failed",
+            &output_with_stderr(1, "unsupported status flag"),
+        );
+        assert_eq!(ordinary.kind(), io::ErrorKind::Other);
+        assert!(!ordinary.to_string().contains("failure, SSH exit 255"));
+        assert!(!is_ssh_connection_failure(&ordinary));
+    }
+
+    #[test]
     fn extract_remote_args_removes_space_form() {
         let args = vec![
             "herdr".into(),
@@ -4854,6 +5537,116 @@ mod tests {
         let remote = remote.unwrap();
         assert_eq!(remote.target, "dev");
         assert_eq!(remote.keybindings, RemoteKeybindings::Local);
+    }
+
+    #[test]
+    fn extract_remote_args_accepts_identity_before_and_after_remote() {
+        for args in [
+            vec!["herdr", "-i", "/keys/id ed25519 密钥", "--remote", "dev"],
+            vec!["herdr", "--remote", "dev", "-i", "/keys/id ed25519 密钥"],
+            vec![
+                "herdr",
+                "--remote",
+                "dev",
+                "status",
+                "-i",
+                "/keys/id ed25519 密钥",
+            ],
+        ] {
+            let args = args.into_iter().map(String::from).collect::<Vec<_>>();
+            let (cleaned, remote) = extract_remote_args(&args).unwrap();
+            assert_eq!(cleaned[0], "herdr");
+            assert!(!cleaned.iter().any(|arg| arg == "-i"));
+            let remote = remote.unwrap();
+            assert_eq!(remote.target, "dev");
+            assert_eq!(
+                remote.identity.as_deref(),
+                Some(Path::new("/keys/id ed25519 密钥"))
+            );
+        }
+    }
+
+    #[test]
+    fn extract_remote_args_keeps_identity_after_separator_or_without_remote() {
+        let child = vec![
+            "herdr".to_string(),
+            "agent".to_string(),
+            "start".to_string(),
+            "repro".to_string(),
+            "--".to_string(),
+            "child".to_string(),
+            "-i".to_string(),
+            "child-key".to_string(),
+        ];
+        let (cleaned, remote) = extract_remote_args(&child).unwrap();
+        assert_eq!(cleaned, child);
+        assert!(remote.is_none());
+
+        let local = vec!["herdr".to_string(), "update".to_string(), "-i".to_string()];
+        let (cleaned, remote) = extract_remote_args(&local).unwrap();
+        assert_eq!(cleaned, local);
+        assert!(remote.is_none());
+    }
+
+    #[test]
+    fn extract_remote_args_rejects_invalid_identity_options() {
+        let duplicate = vec![
+            "herdr".to_string(),
+            "--remote".to_string(),
+            "dev".to_string(),
+            "-i".to_string(),
+            "one".to_string(),
+            "-i".to_string(),
+            "two".to_string(),
+        ];
+        assert_eq!(
+            extract_remote_args(&duplicate).unwrap_err(),
+            "-i can only be specified once"
+        );
+
+        let missing = vec![
+            "herdr".to_string(),
+            "--remote".to_string(),
+            "dev".to_string(),
+            "-i".to_string(),
+        ];
+        assert_eq!(
+            extract_remote_args(&missing).unwrap_err(),
+            "missing value for -i"
+        );
+
+        for option_like in [
+            vec![
+                "herdr".to_string(),
+                "-i".to_string(),
+                "--remote".to_string(),
+                "dev".to_string(),
+            ],
+            vec![
+                "herdr".to_string(),
+                "--remote".to_string(),
+                "dev".to_string(),
+                "-i".to_string(),
+                "--handoff".to_string(),
+            ],
+        ] {
+            assert_eq!(
+                extract_remote_args(&option_like).unwrap_err(),
+                "missing value for -i"
+            );
+        }
+
+        let control = vec![
+            "herdr".to_string(),
+            "--remote".to_string(),
+            "dev".to_string(),
+            "-i".to_string(),
+            "bad\nkey".to_string(),
+        ];
+        assert_eq!(
+            extract_remote_args(&control).unwrap_err(),
+            "-i identity path must not contain control characters"
+        );
     }
 
     #[test]
@@ -5632,6 +6425,7 @@ function Get-Process {
                 "work",
                 RemoteKeybindings::Local,
                 false,
+                None,
             ),
             "target/release/herdr --remote user@host --session work"
         );
@@ -5642,6 +6436,7 @@ function Get-Process {
                 crate::session::DEFAULT_SESSION_NAME,
                 RemoteKeybindings::Local,
                 false,
+                None,
             ),
             "herdr --remote 'host name'"
         );
@@ -5652,6 +6447,7 @@ function Get-Process {
                 crate::session::DEFAULT_SESSION_NAME,
                 RemoteKeybindings::Server,
                 false,
+                None,
             ),
             "herdr --remote host --remote-keybindings server"
         );
@@ -5662,8 +6458,20 @@ function Get-Process {
                 crate::session::DEFAULT_SESSION_NAME,
                 RemoteKeybindings::Local,
                 true,
+                None,
             ),
             "herdr --remote host --handoff"
+        );
+        assert_eq!(
+            reattach_command(
+                "herdr",
+                "host",
+                crate::session::DEFAULT_SESSION_NAME,
+                RemoteKeybindings::Local,
+                false,
+                Some(Path::new("/keys/id ed25519 密钥")),
+            ),
+            "herdr --remote host -i '/keys/id ed25519 密钥'"
         );
     }
 
@@ -5678,6 +6486,7 @@ function Get-Process {
                 "work'name",
                 RemoteKeybindings::Local,
                 false,
+                None,
             ),
             format!(
                 "& '{}' --remote 'host''name' --session 'work''name'",

@@ -94,6 +94,7 @@ struct StatusTarget<'a> {
 pub(crate) fn run_remote_status(
     target: &str,
     args: &[String],
+    identity: Option<&std::path::Path>,
 ) -> std::io::Result<super::CommandOutcome> {
     let json = match args {
         [] => false,
@@ -103,13 +104,15 @@ pub(crate) fn run_remote_status(
             return Ok(super::CommandOutcome::Handled(0));
         }
         _ => {
-            eprintln!("usage: herdr --remote <target> [--session <name>] status [--json]");
+            eprintln!(
+                "usage: herdr --remote <target> [--session <name>] [-i <identity>] status [--json]"
+            );
             return Ok(super::CommandOutcome::Handled(2));
         }
     };
     let session = crate::session::active_name()
         .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned());
-    let remote = match crate::remote::remote_status(target, &session) {
+    let remote = match crate::remote::remote_status(target, &session, identity) {
         Ok(status) => status,
         Err(error) => {
             if json {
@@ -119,7 +122,7 @@ pub(crate) fn run_remote_status(
                 }))?;
             } else {
                 eprintln!("{}: {}", safe_label(target), safe_label(&error.to_string()));
-                crate::remote::print_remote_error_hint(&error, target);
+                crate::remote::print_remote_error_hint(&error, target, identity);
             }
             return Ok(super::CommandOutcome::Handled(1));
         }
@@ -569,7 +572,7 @@ fn current_exe_label() -> String {
 fn print_status_help() {
     eprintln!("herdr status commands:");
     eprintln!(
-        "  herdr --remote <target> status [--json]  inspect without installing or starting Herdr"
+        "  herdr --remote <target> [-i <identity>] status [--json]  inspect without installing or starting Herdr"
     );
     eprintln!("  herdr status [--json]         show local client and running server status");
     eprintln!("  herdr status server [--json]  show running server status");

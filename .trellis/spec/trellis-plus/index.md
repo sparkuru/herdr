@@ -6,6 +6,8 @@
 
 Read this index and `.trellis/mainline.md` when starting or resuming a task and before commit or archive. The original project rules and fork-specific upstream policy in `AGENTS.md` remain authoritative. Register this index and each applicable detail in both task context manifests; the loader does not automatically expand these Markdown links. The `AGENTS.md` discovery entry instructs the main session to do so; it does not itself prove worker injection.
 
+**Device safety.** Local builds and tests can crash the workstation. Follow [Remote development](development.md#remote-development) for all agents and tools. If blocked, pause and ask the user to enable or authorize remote execution.
+
 ## Rules and loading
 
 | When | Read |
@@ -13,6 +15,7 @@ Read this index and `.trellis/mainline.md` when starting or resuming a task and 
 | Setting up Trellis on another checkout or revalidating an update | [Initialization and recovery](initialization.md) |
 | Every development or review task | [Development principles](development-principles.md) and [Development and validation](development.md) |
 | Rust, Herdr runtime, TUI or `ghostty-vt` changes, including pending-question projection | [Architecture and examples](architecture.md) |
+| SSH authentication, identity files, remote status and connection reuse | [Direct SSH identity and discovery](remote-ssh.md) |
 | Pane Kitty graphics capability and PTY query replies | [Pane graphics](pane-graphics.md) |
 | Desktop controls, Workspace, menus and mouse input | [Native UI/UX](native-uiux.md) |
 | Fork builds, application updates or remote bootstrap | [Fork build and update contract](fork-release.md) |

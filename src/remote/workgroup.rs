@@ -205,8 +205,8 @@ impl Workgroup {
     }
 }
 
-fn live_session(target: &str, session: &str) -> io::Result<()> {
-    let status = super::remote_status(target, session)?;
+fn live_session(target: &str, session: &str, identity: Option<&Path>) -> io::Result<()> {
+    let status = super::remote_status(target, session, identity)?;
     if !status.compatible
         || !status.server.running
         || status
@@ -226,13 +226,18 @@ fn live_session(target: &str, session: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn layout_request(target: &str, session: &str, method: Method) -> io::Result<ResponseResult> {
+fn layout_request(
+    target: &str,
+    session: &str,
+    method: Method,
+    identity: Option<&Path>,
+) -> io::Result<ResponseResult> {
     // A stable local metadata key avoids leaving one cache entry per invocation.
     let key = format!(
         "{:x}",
         Sha256::digest(format!("workgroup\0{target}\0{session}").as_bytes())
     );
-    let bridge = SavedSshApiBridge::start(&key[..32], target, session, false, false)?;
+    let bridge = SavedSshApiBridge::start(&key[..32], target, session, false, false, identity)?;
     let client = ApiClient::for_target(ConnectionTarget::SocketPath(
         bridge.socket_path().to_owned(),
     ));
@@ -271,20 +276,23 @@ fn directory_check(dirs: &[&str]) -> String {
     script
 }
 
-fn restore(path: &Path, target: &str, session: &str) -> io::Result<()> {
+fn restore(path: &Path, target: &str, session: &str, identity: Option<&Path>) -> io::Result<()> {
     let group = Workgroup::load(path)?;
     let params = group.new_tab(target, session)?;
-    live_session(target, session)?;
+    live_session(target, session, identity)?;
     // portable-pty can substitute HOME for a nonexistent cwd. Fail before
     // creating any shells if a saved directory is already unavailable.
-    let check = RemoteSsh::new_noninteractive(target.to_owned())
-        .sh_output(&directory_check(&group.validate()?))?;
+    let check = RemoteSsh::new_noninteractive_with_identity(
+        target.to_owned(),
+        identity.map(Path::to_path_buf),
+    )
+    .sh_output(&directory_check(&group.validate()?))?;
     if !check.status.success() {
         return Err(io::Error::other(
             "could not verify every saved directory, no layout requested",
         ));
     }
-    match layout_request(target, session, Method::LayoutApply(params))? {
+    match layout_request(target, session, Method::LayoutApply(params), identity)? {
         ResponseResult::LayoutApply { layout } => {
             println!(
                 "Created tab {} with default shells. No agent commands were replayed.",
@@ -298,12 +306,12 @@ fn restore(path: &Path, target: &str, session: &str) -> io::Result<()> {
     }
 }
 
-fn open(path: &Path, sidebar: bool) -> io::Result<()> {
+fn open(path: &Path, sidebar: bool, identity: Option<&Path>) -> io::Result<()> {
     let group = Workgroup::load(path)?;
     if crate::session::explicit_session_requested() && session_name() != group.session {
         return Err(io::Error::other("workgroup session mismatch"));
     }
-    live_session(&group.target, &group.session)?;
+    live_session(&group.target, &group.session, identity)?;
     if sidebar {
         if let Some(saved) = group.sidebar {
             saved.apply(&group.target, &group.session)?;
@@ -317,6 +325,7 @@ fn open(path: &Path, sidebar: bool) -> io::Result<()> {
         target: group.target,
         keybindings: RemoteKeybindings::Local,
         live_handoff: false,
+        identity: identity.map(Path::to_path_buf),
     })
 }
 
@@ -324,19 +333,24 @@ fn session_name() -> String {
     crate::session::active_name().unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.into())
 }
 
-pub(crate) fn run_workgroup(target: Option<&str>, args: &[String]) -> io::Result<i32> {
+pub(crate) fn run_workgroup(
+    target: Option<&str>,
+    args: &[String],
+    identity: Option<&Path>,
+) -> io::Result<i32> {
     match (target, args) {
         (_, [flag]) if matches!(flag.as_str(), "--help" | "help" | "-h") => println!("{USAGE}"),
         (Some(target), [op, name]) if op == "save" => {
             let path = recipe_path(name)?;
             let session = session_name();
             validate_endpoint(target, &session)?;
-            live_session(target, &session)?;
+            live_session(target, &session, identity)?;
             let export = Method::LayoutExport(LayoutExportParams {
                 tab_id: None,
                 pane_id: None,
             });
-            let ResponseResult::LayoutExport { layout } = layout_request(target, &session, export)?
+            let ResponseResult::LayoutExport { layout } =
+                layout_request(target, &session, export, identity)?
             else {
                 return Err(io::Error::other("unexpected layout export response"));
             };
@@ -357,12 +371,12 @@ pub(crate) fn run_workgroup(target: Option<&str>, args: &[String]) -> io::Result
                 serde_json::to_string_pretty(&group).map_err(io::Error::other)?
             );
         }
-        (None, [op, name]) if op == "open" => open(&recipe_path(name)?, false)?,
+        (None, [op, name]) if op == "open" => open(&recipe_path(name)?, false, identity)?,
         (None, [op, name, flag]) if op == "open" && flag == "--sidebar" => {
-            open(&recipe_path(name)?, true)?
+            open(&recipe_path(name)?, true, identity)?
         }
         (Some(target), [op, name, flag]) if op == "restore" && flag == "--new-tab" => {
-            restore(&recipe_path(name)?, target, &session_name())?
+            restore(&recipe_path(name)?, target, &session_name(), identity)?
         }
         _ => {
             eprintln!("{USAGE}");
@@ -469,11 +483,16 @@ mod tests {
         assert!(Workgroup::load(&path).is_err());
         fs::remove_file(path).unwrap();
         assert_eq!(
-            run_workgroup(Some("build"), &["restore".into(), "demo".into()]).unwrap(),
+            run_workgroup(Some("build"), &["restore".into(), "demo".into()], None).unwrap(),
             2
         );
         assert_eq!(
-            run_workgroup(None, &["restore".into(), "demo".into(), "--new-tab".into()]).unwrap(),
+            run_workgroup(
+                None,
+                &["restore".into(), "demo".into(), "--new-tab".into()],
+                None,
+            )
+            .unwrap(),
             2
         );
     }

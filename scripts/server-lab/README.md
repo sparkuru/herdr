@@ -229,3 +229,23 @@ python3 scripts/server-lab/macos_probe.py "$RUN"
 ```
 
 检查 probe-*/result.json 的两次连接、服务器启动标识、shell PID、TTY、文件预览、字面搜索和停止状态。只在工作副本写入标记，关机后从基线重新克隆。再核对标记消失、主机公钥、二进制和样例摘要。结束时关机并关闭本轮转发。
+
+## 仅密码 SSH 验收
+
+只在 lab-aio 的隔离工作区执行，按本文开头准备私有 RUN 和同一份 Linux amd64 程序。每次创建新设备和客户端，使用原生 OpenSSH，关闭 agent、公钥认证和连接复用。设备密码随机生成，仅在内存中传递。检查首次主机指纹、拒绝后无记录、确认后密钥匹配、只读 status 对未知与变更密钥的处理。密码登录后，核对服务端成功认证次数并在远端终端输出主机名。
+
+```sh
+python3 scripts/server-lab/single_ssh.py "$RUN" --baseline
+python3 scripts/server-lab/single_ssh.py "$RUN"
+python3 scripts/server-lab/single_ssh.py "$RUN" --profile empty
+```
+
+基线设置 HERDR_REMOTE_POSIX_SINGLE_SSH=0，使用旧连接路径。若第一次密码登录成功后再次要求认证，输出 repeated_prompt 并停止。其余两条命令使用默认单连接路径，要求只出现一次密码提示且仅有一次成功认证。empty 还要求安装前明确确认。每次运行结束销毁测试容器并回收设备私钥。证据只适用于实际运行的客户端与目标平台。
+
+在 full 设备上单独核对公钥加密码的双因素认证与断线后的独立重连：
+
+```sh
+python3 scripts/server-lab/single_ssh.py "$RUN" --mfa-reconnect
+```
+
+该模式在一次性客户端内生成私钥，仅将公钥交给设备。首次进入远端终端后，记录 shell PID 并设置随机 shell 变量，在客户端容器内中断唯一的 SSH 进程。观察到断线后重新启动 Herdr，要求新的连接再次完成两项认证，并在同一 PID 的 shell 中读回原变量。脚本核对 sshd 日志中的公钥和密码成功次数。此处验证手动重连，不代表自动重连或其他 MFA 方式。

@@ -30,6 +30,7 @@ pub(crate) struct RemoteLaunch {
     pub(crate) target: String,
     pub(crate) keybindings: RemoteKeybindings,
     pub(crate) live_handoff: bool,
+    pub(crate) identity: Option<std::path::PathBuf>,
 }
 
 pub(crate) fn extract_remote_args(
@@ -44,6 +45,16 @@ pub(crate) fn extract_remote_args(
     let mut keybindings = RemoteKeybindings::Local;
     let mut keybindings_seen = false;
     let mut live_handoff = false;
+    let mut identity = None;
+    let mut identity_seen = false;
+    // Only interpret `-i` as a remote identity when this invocation really has a
+    // `--remote` option before any `--` separator. Otherwise it belongs to
+    // another command (for example a child command's own arguments).
+    let remote_option_present = args
+        .iter()
+        .skip(1)
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--remote" || arg.starts_with("--remote="));
     let mut index = 1;
     while index < args.len() {
         let arg = &args[index];
@@ -54,6 +65,18 @@ pub(crate) fn extract_remote_args(
         if arg == "--handoff" {
             live_handoff = true;
             index += 1;
+            continue;
+        }
+        if remote_option_present && arg == "-i" {
+            if identity_seen {
+                return Err("-i can only be specified once".to_string());
+            }
+            let Some(value) = args.get(index + 1) else {
+                return Err("missing value for -i".to_string());
+            };
+            identity = Some(std::path::PathBuf::from(validate_remote_identity(value)?));
+            identity_seen = true;
+            index += 2;
             continue;
         }
         if arg == "--remote" {
@@ -120,6 +143,7 @@ pub(crate) fn extract_remote_args(
         target,
         keybindings,
         live_handoff,
+        identity,
     });
     if remote.is_none() && keybindings_seen {
         return Err("--remote-keybindings requires --remote".to_string());
@@ -139,6 +163,16 @@ pub(crate) fn validate_remote_target(target: &str) -> Result<&str, String> {
         return Err("--remote target must not start with '-'".to_string());
     }
     Ok(target)
+}
+
+pub(crate) fn validate_remote_identity(identity: &str) -> Result<&str, String> {
+    if identity.is_empty() || identity.starts_with('-') {
+        return Err("missing value for -i".to_string());
+    }
+    if identity.chars().any(char::is_control) {
+        return Err("-i identity path must not contain control characters".to_string());
+    }
+    Ok(identity)
 }
 
 /// Recognize the only remote all-session stop syntax without executing it.

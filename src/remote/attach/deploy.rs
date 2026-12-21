@@ -34,10 +34,10 @@ pub(super) fn handle_remote_migration(ssh: &RemoteSsh, remote: &RemoteHerdr) -> 
             // Upstream-compatible installations predate the migration command.
             return Ok(());
         }
-        return Err(io::Error::other(format!(
-            "remote migration inspection failed: {}",
-            stderr.trim()
-        )));
+        return Err(super::ssh_command_failed(
+            "remote migration inspection failed",
+            &output,
+        ));
     }
     let inspection: RemoteMigrationInspection =
         serde_json::from_slice(&output.stdout).map_err(|error| {

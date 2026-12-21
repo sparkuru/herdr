@@ -155,6 +155,16 @@ Remote attach and saved SSH machines support Linux, macOS, and Windows local cli
 
 By default, `herdr --remote` runs remote setup and the bridge through a temporary SSH config that includes your SSH config first, then adds fallback keepalive settings. Existing user keepalive settings win. Linux and macOS clients also use a private per-attach control socket for connection reuse; Windows OpenSSH does not. Set `[remote].manage_ssh_config = false` to use plain `ssh` without Herdr's generated config or control socket.
 
+To select a specific key, pass `-i` in either position:
+
+```bash
+herdr --remote workbox -i ~/.ssh/id_workbox
+herdr -i ~/.ssh/id_workbox --remote workbox
+herdr --remote workbox -i ~/.ssh/id_workbox status
+```
+
+The path reaches OpenSSH unchanged as one argument, so relative paths, spaces and non-ASCII names work. Herdr applies it to every SSH and SCP step in that launch, including bridge reconnects, and scopes connection reuse to the identity so a different key never inherits an authenticated master. Herdr does not store the key or any password. An explicit identity must name an openable regular file; Herdr checks that before connecting without reading the key. OpenSSH still reports unusable key contents, passphrases or permissions.
+
 Remote attach uses your normal OpenSSH authentication. If the target uses a passphrase-protected key in a non-interactive shell, script, CI job, or mobile terminal that cannot show the passphrase prompt, load the key into ssh-agent first:
 
 ```bash
@@ -162,7 +172,31 @@ ssh-add
 herdr --remote workbox
 ```
 
-For any remote authentication failure, verify plain SSH access first with `ssh workbox`, then run `herdr --remote workbox` again.
+`status` and background connections never prompt for a password or passphrase. They need a key, agent or compatible existing SSH master. Logging in once with a password does not guarantee that another process can reuse the connection. After an authentication failure, check `ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no workbox true`, adding `-i <identity>` when you supplied one.
+
+### Authentication during direct attach
+
+Run `herdr --remote workbox` normally. Direct attach keeps the same OpenSSH process for platform discovery, any approved installation, server preparation and the first terminal bridge. OpenSSH handles host fingerprints, key passphrases and additional authentication factors. A new connection after a disconnect can require authentication again. Saved machines and read-only `status` use separate connections.
+
+The remote shell must support the setup command. Unix hosts need `/bin/sh` and a Base64 decoder. Windows hosts need Windows PowerShell 5.1. If a custom shell or restricted environment prevents setup, you can select the previous connection flow for one launch. That flow may prompt more than once.
+
+```bash
+HERDR_REMOTE_POSIX_SINGLE_SSH=0 herdr --remote workbox
+```
+
+From PowerShell, preserve the previous setting when restoring the environment.
+
+```powershell
+$previous = $env:HERDR_REMOTE_POSIX_SINGLE_SSH
+try {
+    $env:HERDR_REMOTE_POSIX_SINGLE_SSH = '0'
+    herdr --remote workbox
+} finally {
+    $env:HERDR_REMOTE_POSIX_SINGLE_SSH = $previous
+}
+```
+
+### Remote server compatibility
 
 A version difference alone does not replace or restart a running remote server. Remote attach asks before stopping a server that lacks required compatibility or detached-daemon support. For saved machines, this also includes the surface and health-check capabilities described in [Connecting machines](/docs/connecting-machines/#updates-and-saved-data). The default answer is No; stopping the server ends its pane processes. To opt into experimental live handoff when that one-time upgrade is needed, pass `--handoff`:
 

@@ -1,0 +1,51 @@
+# Direct SSH identity and discovery
+
+## 1. Scope and trigger
+
+Apply these rules to direct SSH launches, bootstrap, transfers, bridges, reattachment and remote status. Local commands and arguments after `--` retain their own parsing.
+
+## 2. Signatures
+
+Both `herdr -i <file> --remote <target>` and `herdr --remote <target> -i <file>` accept `status [--json]`. Carry `RemoteLaunch.identity: Option<PathBuf>` through the invocation. Keep identity paths out of endpoint messages.
+
+## 3. Contracts
+
+Pass the file as a separate OpenSSH argument. Preserve agent and alias handling. Scope managed control sockets to the selected identity. With an explicit file and no scoped socket, use `ControlPath=none`. Status requires batch mode, strict host verification, disabled host-key updates and no new master. Maintain the status JSON schema and avoid installation and service startup.
+
+## 4. Validation and errors
+
+Reject duplicate, missing and control-character values. Check that an explicit file is regular and can be opened before connecting. OpenSSH handles key contents and passphrases. Classify exit 255 using available diagnostics and retain the stage. An unclassified failure stays a transport error.
+
+## 5. Good, base and bad cases
+
+A relative file containing spaces and Unicode remains one argument. Without a file, keep normal configured identities. A missing file must fail locally even when an agent could authenticate.
+
+## 6. Required tests
+
+Run `identity_is_passed_as_one_argument_to_ssh_scp_and_bridge` for argument boundaries and control isolation, `identity_file_validation_requires_an_openable_regular_file` for local failures and `ssh_check_message_is_visible_while_authentication_waits` for live prompts and contextual errors.
+
+## 7. Wrong and correct handling
+
+Retrying a login-shell lookup through /bin/sh after SSH exit 255 can repeat authentication and conceal the cause. Stop discovery on 255. Retain the fallback for ordinary shell lookup failures.
+
+## Direct interactive attach
+
+Direct interactive attach selects a single SSH process by default. Only an exact `HERDR_REMOTE_POSIX_SINGLE_SSH=0` selects the previous flow. Preserve saved-machine and status behavior. The bootstrap must fit cmd.exe's command length limit. Only fixed, encoded drivers belong in the command. Never interpolate host paths or user arguments into shell selection.
+
+The POSIX driver must hand MSYS, MINGW and Cygwin to Windows PowerShell before the first request. Windows PowerShell signals readiness before receiving the driver. Read requests one at a time through the original binary pipe and let the native bridge inherit it. Restrict uploads to new installer and ZIP files under the verified temporary directory, reject reparse points and retain package verification. When a host does not support the driver, report the failure and allow an explicit legacy launch. Never silently retry authentication.
+
+Keep OpenSSH in charge of authentication. Send setup requests over the same child that becomes the first bridge. Each request has a base64 command, an exact byte count for optional upload data and a response with exit code and separate stdout/stderr lengths. Bound the combined response to 16 MiB. No command may consume the next request. After a framing error or timeout, retire the channel. Never retry an ambiguous installation.
+
+Only the installer receives upload bytes on fd 3. Keep confirmation, digest verification and managed path checks. The bridge switch transfers the original pipes without consuming the first frame. A later independent connection can require fresh authentication. Run the single_ssh tests and the password-only lab check described in scripts/server-lab/README.md. Compare prompt counts with successful sshd logins and require a command result from the target terminal.
+
+## Windows client verification
+
+Exercise direct attach in a real Windows console and run both identity argument orders for `status --json` with and without a console. Capture the exit code, parsed target version, compatibility and server state. On a password-only endpoint, batch status must fail with authentication diagnostics and leave host trust unchanged. Check the same host with native OpenSSH and compare successful authentications in the disposable server log. A successful login alone does not prove that status completed or that the bridge delivered a frame.
+
+- Accept bridge streams in nonblocking mode before forwarding data. On Windows, retry only a busy pipe mode change within its deadline. Never replay setup, credentials or a write to retry a mode change.
+- Windows OpenSSH 9.5p1 can stall at stdout shutdown after receiving the remote exit status in a console-less SSH session. Verify stdout redirection independently of stdin and stderr. Keep interactive and ordinary console streams on pipes. When both stdin and stdout are redirected, pass framed POSIX probes via the existing Base64 command with ssh -n. Capture stdout and stderr in separate exclusive delete-on-close files, enforce a 16 MiB result limit per stream, and preserve cancellation and timeout handling. A redirected POSIX probe needs a working base64 decoder on the target. Check that no capture remains after completion.
+- Run `file_capture_rewinds_stdout_and_preserves_stderr`, `bridge_cancellation_releases_stalled_preamble_upload_and_download` and `bridge_drains_final_output_while_descendant_retains_pipes`. Require remote shell evidence for password attach. A second prompt following a pipe error is a bridge failure until evidence establishes another cause.
+
+## Two-factor and disconnect evidence
+
+Use `python3 scripts/server-lab/single_ssh.py "$RUN" --mfa-reconnect` on a disposable full device. Require both OpenSSH public-key and password authentication on each independent connection. Match the partial public-key and accepted password log entries by source port. Enable verbose logging only on the disposable listener so the first factor is visible. Count abandoned first-factor attempts separately. After cutting the active client transport, require an explicit disconnect notice, a fresh login and a command that reads the original remote shell PID and a shell-only token. A surviving prompt or a replayed screen alone cannot establish continuity.

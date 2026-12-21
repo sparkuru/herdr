@@ -1,24 +1,20 @@
 # Development and Validation
 
-## Toolchain and entry points
-
-The root `Cargo.toml` and `rust-toolchain.toml` specify the Rust workspace and Rust 1.96.1. `crates/ghostty-vt/build.rs` requires Zig 0.16.0. `flake.nix` also defines a `nix develop` shell; its availability on a new machine must be checked rather than assumed.
-
-Use `./hako setup` once to prepare the Rust toolchain and the pinned Zig, just, cargo-nextest, Bun and Node tools in ignored `.devhome/`; standalone downloads are verified against the checksums in `scripts/hako-setup.sh`. Then use `./hako cargo build --locked`, `./hako just test-one <filter>` or `./hako just check`. The wrapper runs an ephemeral `rust:1.96.1-trixie` container as the invoking UID/GID with the checkout mounted at `/app`; `HAKO_IMAGE` may select an equivalent image. Docker's init process reaps orphaned pane children, and a local synthetic UID/GID mapping lets tools such as OpenSSH identify the user. Rustup, Cargo and installed tool caches survive container exit, while the normal Rust build output remains in ignored `target/`. Docker access and first-time network downloads are prerequisites; report failures rather than assuming the setup succeeded.
-
-For an optimized local Linux build, use `./hako cargo build --release --locked`; see [the fork build and update contract](fork-release.md) and `docs/fork-release.md`. The fork's former release packaging wrapper is retired, so this command does not by itself create release archives, checksums, or verified fork build metadata.
-
-The editable defaults near the start of `hako` limit each container to 2 CPUs, 4 GiB memory, no additional swap and 256 PIDs. Cargo builds and both nextest and Rust test runners default to one worker; Rayon defaults to two threads. Adjust the defaults there or override `HAKO_CPUS`, `HAKO_MEMORY`, `HAKO_MEMORY_SWAP`, `HAKO_PIDS_LIMIT`, `HAKO_CARGO_JOBS`, `HAKO_TEST_THREADS` and `HAKO_RAYON_THREADS` in the environment. If `HAKO_MEMORY` is overridden without `HAKO_MEMORY_SWAP`, the combined memory-and-swap limit follows the new memory limit. These limits apply per container; concurrent containers can exceed them in aggregate.
-
-The full Unix `just check` additionally requires the Windows MSVC cross-toolchain and its SDK license. The wrapper does not silently download or accept that license. If Windows cross-checking is required, install `xwin` in the container and follow the explicit `just setup-windows-cross` process in `AGENTS.md`; its SDK is stored under the container's `.devhome/` and persists between wrapper runs. Do not claim that Linux-only checks cover Windows. Herdr is a terminal program with no evidenced browser preview service; the wrapper publishes no ports, and no `dev.sh` service or `preview.sh` is required.
-
 ## Remote development
 
-Use this mode for Linux x86_64 builds and tests when the developer has configured a trusted SSH builder. Keep the SSH alias and expected hostname in local settings such as the ignored `.codex/config.toml`. The coordinating agent supplies them for each invocation. Local `./hako` commands keep their existing behavior.
+**Local builds and tests can destabilize or crash the workstation.** Run builds, tests, Clippy and other compilation checks only on the trusted remote builder. Do not run these jobs in local containers either. Container memory limits are per container, so concurrent jobs can exhaust host memory. Never raise local limits or retry locally after a failure such as SIGKILL.
+
+The coordinating agent must include this restriction in every delegated assignment, including OpenCode and catrice jobs. Workers return changes and suggested checks to the coordinator, who runs the remote commands. Keep the actual SSH alias and expected hostname in local settings and supply both on each invocation.
+
+If the remote builder is unavailable, SSH or prerequisites fail, or approval review rejects the transfer or execution, stop the affected work. Explain the blocker and ask the user to restore access or authorize the remote build, including any required source transfer. Wait for remote access and approval before continuing. Never fall back to local execution.
+
+All build and test recipes below are arguments to the remote entry point. Linux x86_64 is the default target.
 
 ```bash
+HAKO_REMOTE_HOST=builder HAKO_REMOTE_HOSTNAME=buildbox ./hako remote cargo build --locked
+HAKO_REMOTE_HOST=builder HAKO_REMOTE_HOSTNAME=buildbox ./hako remote just test-one remote::
 HAKO_REMOTE_HOST=builder HAKO_REMOTE_HOSTNAME=buildbox ./hako remote just hako-test
-HAKO_REMOTE_HOST=builder ./hako remote cargo fmt --all -- --check
+HAKO_REMOTE_HOST=builder HAKO_REMOTE_HOSTNAME=buildbox ./hako remote cargo fmt --all -- --check
 ```
 
 The examples use placeholders. `HAKO_REMOTE_HOST` is a required SSH alias. `HAKO_REMOTE_HOSTNAME` optionally checks the result of `hostname` before sync. Use normal SSH host key verification. The local machine needs Bash, Git, sha256sum, SSH and rsync. The builder needs Bash, rsync, flock, Docker and the usual hako prerequisites.
@@ -32,10 +28,22 @@ The examples use placeholders. `HAKO_REMOTE_HOST` is a required SSH alias. `HAKO
 | --- | --- |
 | Missing or invalid alias, nested remote or retired release command | Exit 2 before SSH or Docker |
 | Unexpected hostname or platform | Stop before uploading files |
-| SSH or required tools unavailable | Report the prerequisite before considering local fallback |
+| SSH or required tools unavailable | Pause and ask the user to restore remote access or authorize a remote build |
 | Remote command fails | Preserve its status and diagnose remotely without a local rerun |
 
 For wrapper changes, run `just hako-test` through the remote entry and verify cache reuse on a second invocation. Check that quoted arguments and empty strings survive and a deliberate nonzero exit is propagated. A fresh agent session should select the configured builder for a routine check without a separate source upload.
+
+## Toolchain and entry points
+
+The root `Cargo.toml` and `rust-toolchain.toml` specify the Rust workspace and Rust 1.96.1. `crates/ghostty-vt/build.rs` requires Zig 0.16.0. `flake.nix` also defines a `nix develop` shell; its availability on a new machine must be checked rather than assumed.
+
+The remote wrapper uses `./hako setup` on the builder to prepare the Rust toolchain and the pinned Zig, just, cargo-nextest, Bun and Node tools in ignored `.devhome/`; standalone downloads are verified against the checksums in `scripts/hako-setup.sh`. The wrapper runs an ephemeral `rust:1.96.1-trixie` container as the invoking UID/GID with the checkout mounted at `/app`; `HAKO_IMAGE` may select an equivalent image. Docker's init process reaps orphaned pane children, and a local synthetic UID/GID mapping lets tools such as OpenSSH identify the user. Rustup, Cargo and installed tool caches survive container exit, while the normal Rust build output remains in ignored `target/`. Docker access and first-time network downloads are prerequisites; report failures rather than assuming the setup succeeded.
+
+For an optimized Linux build, pass `cargo build --release --locked` to the remote entry point. See [the fork build and update contract](fork-release.md) and `docs/fork-release.md`. The fork's former release packaging wrapper is retired, so this command does not by itself create release archives, checksums, or verified fork build metadata.
+
+The editable defaults near the start of `hako` limit each container to 2 CPUs, 4 GiB memory, no additional swap and 256 PIDs. Cargo builds and both nextest and Rust test runners default to one worker; Rayon defaults to two threads. Adjust the defaults there or override `HAKO_CPUS`, `HAKO_MEMORY`, `HAKO_MEMORY_SWAP`, `HAKO_PIDS_LIMIT`, `HAKO_CARGO_JOBS`, `HAKO_TEST_THREADS` and `HAKO_RAYON_THREADS` in the environment. If `HAKO_MEMORY` is overridden without `HAKO_MEMORY_SWAP`, the combined memory-and-swap limit follows the new memory limit. These limits apply per container; concurrent containers can exceed them in aggregate.
+
+The full Unix `just check` additionally requires the Windows MSVC cross-toolchain and its SDK license. The wrapper does not silently download or accept that license. If Windows cross-checking is required, install `xwin` in the container and follow the explicit `just setup-windows-cross` process in `AGENTS.md`; its SDK is stored under the container's `.devhome/` and persists between wrapper runs. Do not claim that Linux-only checks cover Windows. Herdr is a terminal program with no evidenced browser preview service; the wrapper publishes no ports, and no `dev.sh` service or `preview.sh` is required.
 
 ## Project checks
 
@@ -57,7 +65,7 @@ Before commit, completion or archive, compare the actual diff, task acceptance a
 4. Errors. If unreachable, report the skipped PC and continue with independent devices. Stop on an identity mismatch. Preserve originals on migration or verification failure. Never substitute the Windows lab guest for this PC.
 5. Examples. A request to update all personal installations includes the reachable PC. An ordinary Windows test uses the separate lab account through the jump host.
 6. Deployment checks. Compare the installed version and digest with the candidate. Verify the effective data root, migration status and saved workspaces before deleting authorized backups. Distinguish the running service from the on-disk executable. A directory name alone does not identify the version.
-7. SSH distinction. Direct `ssh windows-iidaro` reaches the personal PC. Only the separate `ssh -J windows-iidaro dev@192.168.9.24` destination is the Windows test machine. Permissions on that destination do not apply to the personal PC.
+7. SSH distinction. Direct `ssh windows-iidaro` reaches the personal PC. The Windows test machines below are separate devices. Permissions on one machine do not apply to others.
 
 ## Isolated Server lab
 
@@ -71,9 +79,16 @@ From the checkout, use `python3 scripts/server-lab/matrix.py "$RUN"` for a fresh
 
 ### 3. Contracts
 
-For Windows x86_64 tests, prefer `ssh -J windows-iidaro dev@192.168.9.24`. Check availability first with `ssh -o BatchMode=yes -o ConnectTimeout=6 -J windows-iidaro dev@192.168.9.24 "hostname && whoami"`. Expect `DESKTOP-PNR0UK6` and `desktop-pnr0uk6\dev` (case-insensitive). On 2026-12-19 this Windows 10 AMD64 host reported build 19045, PowerShell 5.1 and an elevated SSH session. The user authorized administration and UAC approval on this test device. Verify privileges before elevated work.
+Available Windows x86_64 test machines (compare identities case-insensitively before use):
 
-If the device is unreachable or lacks a prerequisite for the requested test, record the reason and use the Windows KVM guest on lab-aio with `python3 scripts/server-lab/windows_probe.py "$RUN"` per the operating guide. Stop on an identity mismatch. Preserve application test failures as failures. Linux builds and tests continue to use lab-aio.
+| Connection | Identity check | Expected host and account |
+| --- | --- | --- |
+| `ssh windev` | `ssh -o BatchMode=yes -o ConnectTimeout=8 windev "hostname && whoami"` | `DESKTOP-T9FOF7M`, `desktop-t9fof7m\wkyuu` |
+| `ssh -J windows-iidaro dev@192.168.9.24` | `ssh -o BatchMode=yes -o ConnectTimeout=6 -J windows-iidaro dev@192.168.9.24 "hostname && whoami"` | `DESKTOP-PNR0UK6`, `desktop-pnr0uk6\dev` |
+
+On 2026-12-21 `windev` reported Windows 10 AMD64 build 19045 and OpenSSH for Windows 9.5p1. Its existing `lab-aio` SSH alias reached `hack4fun`. Use a private temporary directory for candidates and preserve the existing Herdr installation. The separate jump-host destination reported an elevated SSH session on 2026-12-19. Administration and UAC approval were authorized for that destination only. Verify privileges before elevated work.
+
+If a device is unreachable or lacks a prerequisite, record the reason and try the other suitable test machine. The Windows KVM guest on lab-aio is the fallback. Use `python3 scripts/server-lab/windows_probe.py "$RUN"` per the operating guide for Windows target checks. Stop on an identity mismatch. Preserve application test failures as failures. Linux builds and tests continue to use lab-aio.
 
 For a disposable Apple Silicon VM, run `macos_guest.sh herdr-mac01` through the guest agent with the tester public key on stdin. Pin the new guest host key through that console before forwarding loopback port 49273. Run `python3 scripts/server-lab/macos_probe.py "$RUN"` from lab-aio against a clone of a powered-off baseline. Keep the guest private key inside its VM and the tester private key on lab-aio.
 

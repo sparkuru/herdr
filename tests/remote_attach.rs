@@ -46,11 +46,12 @@ fn wait_for_file(path: &Path, timeout: Duration) {
 
 #[test]
 fn ssh_check_message_is_visible_while_authentication_waits() {
-    check_authentication_output(false);
-    check_authentication_output(true);
+    check_authentication_output(false, false);
+    check_authentication_output(true, false);
+    check_authentication_output(false, true);
 }
 
-fn check_authentication_output(framed_shell: bool) {
+fn check_authentication_output(framed_shell: bool, single: bool) {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock after Unix epoch")
@@ -75,9 +76,6 @@ fn check_authentication_output(framed_shell: bool) {
         &ssh_path,
         format!(
             r#"#!/bin/sh
-case "$*" in
-    *powershell.exe*) exit 1 ;;
-esac
 authenticate() {{
     : > "$FAKE_SSH_STARTED"
     printf '/bin/sh: expected probe noise\n%s\n%s' '{CHECK_NOTICE}' '{CHECK_URL}' >&2
@@ -85,6 +83,19 @@ authenticate() {{
         /bin/sleep 0.01
     done
 }}
+case "$*" in
+    *'exec /bin/sh -c '*'powershell.exe'*)
+        authenticate
+        printf 'login banner\nherdr-posix-ready:1\n'
+        read -r op size body || exit 1
+        printf 'result 0 13 0\nLinux\nx86_64\n'
+        read -r op size body || exit 1
+        : > "$FAKE_SSH_ADVANCED"
+        failure='{LATER_FAILURE}'
+        printf 'result 255 0 %s\n%s' "${{#failure}}" "$failure"
+        exit 0 ;;
+    *powershell.exe*) exit 1 ;;
+esac
 if [ ! -e "$FAKE_SSH_FIRST_DONE" ]; then
     : > "$FAKE_SSH_FIRST_DONE"
     if [ "$FAKE_SSH_FRAMED" = 0 ]; then authenticate; fi
@@ -108,7 +119,13 @@ exit 255
 
     let inherited_path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:{inherited_path}", temp_dir.display());
-    let child = Command::new(env!("CARGO_BIN_EXE_herdr"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_herdr"));
+    if single {
+        command.env_remove("HERDR_REMOTE_POSIX_SINGLE_SSH");
+    } else {
+        command.env("HERDR_REMOTE_POSIX_SINGLE_SSH", "0");
+    }
+    let child = command
         .args(["--remote", "check-host"])
         .env("PATH", path)
         .env("FAKE_SSH_FRAMED", if framed_shell { "1" } else { "0" })

@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "核对 index 中跨平台 SSH、交互、引导与验证约束"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "核对 development-principles 中跨平台 SSH、交互、引导与验证约束"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "核对 development 中跨平台 SSH、交互、引导与验证约束"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "核对 architecture 中跨平台 SSH、交互、引导与验证约束"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "核对 fork-release 中跨平台 SSH、交互、引导与验证约束"}
+{"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "核对 native-uiux 中跨平台 SSH、交互、引导与验证约束"}
+{"file": ".trellis/spec/trellis-plus/remote-ssh.md", "reason": "SSH identity, authentication and transport lifecycle"}

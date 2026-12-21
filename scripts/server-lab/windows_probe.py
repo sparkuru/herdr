@@ -79,7 +79,7 @@ def probe(folder, report, client):
         if not prompt.group().upper().startswith("PS "):
             send("powershell.exe -NoLogo -NoProfile", "Enter")
             screen(stage + "-shell", r"PS [A-Z]:\\[^>\n]*>")
-        if "[Files]" in tmux("capture-pane", "-p", "-t", "lab"):
+        if re.search(r"Files\s+Git", tmux("capture-pane", "-p", "-t", "lab")):
             click(3, 12)
         click(85, 9)
         send(f"cd ~/repo; [Environment]::CurrentDirectory=$pwd.Path; "
@@ -92,7 +92,7 @@ def probe(folder, report, client):
         _, match = screen(stage, rf"{stage}=(\d+)")
         return int(match[1])
 
-    run("mkdir", "-p", "/root/.ssh", folder, "/root/.config/herdr")
+    run("mkdir", "-p", "/root/.ssh", folder, "/root/.herdr/config")
     (report / "config").write_text(config(folder, ALIAS, PORT))
     for source, target in [(folder.parent / "herdr", "/usr/local/bin/herdr"),
                            (report / "config", "/root/.ssh/config"),
@@ -101,7 +101,7 @@ def probe(folder, report, client):
         call("docker", "cp", source, f"{client}:{target}")
     run("chown", "0:0", "/root/.ssh/config", folder / "key", folder / "known_hosts")
     run("chmod", "600", "/root/.ssh/config", folder / "key")
-    run("sh", "-ec", "echo 'onboarding = false' > /root/.config/herdr/config.toml")
+    run("sh", "-ec", "echo 'onboarding = false' > /root/.herdr/config/config.toml")
     require(run("ssh", ALIAS, "hostname").lower() == HOST, "Client SSH target changed")
     (report / "client.sha256").write_text(run("sha256sum", "/usr/local/bin/herdr") + "\n")
     binary = "(Get-FileHash -LiteralPath (Get-Command herdr.exe).Source).Hash"
@@ -127,7 +127,7 @@ def probe(folder, report, client):
     click(33, frame[:match.start()].count("\n") + 1)
     screen("preview", "path sample")
     send("d")
-    screen("download", "Download from")
+    screen("download", "Transfers · Download")
     filename = f"roundtrip-{secrets.token_hex(5)}.txt"
     local = f"/tmp/{filename}"
     send(local, "Enter")
@@ -151,7 +151,7 @@ def probe(folder, report, client):
     time.sleep(2)
     frame = tmux("capture-pane", "-p", "-t", "lab")
     (report / "upload.txt").write_text(frame + "\n")
-    require("[Files]" in frame and "Upload to" not in frame,
+    require(re.search(r"Files\s+Git", frame) and "Transfers · Upload" not in frame,
             "Unexpected upload support on Windows 0040, review capabilities")
     # Separate transport control. Never credit SFTP as a native transfer.
     batch = f'get "repo/{SAMPLE}" {local}.sftp\nput {local}.sftp repo/{filename}\n'

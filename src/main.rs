@@ -410,6 +410,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # ServerAliveCountMax as fallbacks (so any keepalive values you set yourself
 # still win) to survive idle network/NAT timeouts. Herdr also uses a private
 # per-attach OpenSSH control socket to reuse the first authenticated connection.
+# Reuse is scoped to the SSH identity selected with -i, so different keys never
+# share one authenticated master.
 # Set false to run plain ssh against your ssh config unchanged — this does not
 # force keepalive or multiplexing off, it only stops herdr from adding its own.
 # manage_ssh_config = true
@@ -556,22 +558,46 @@ fn main() -> io::Result<()> {
             std::process::exit(2);
         }
     };
+    if let Some(identity) = remote_launch
+        .as_ref()
+        .and_then(|remote| remote.identity.as_deref())
+    {
+        let prints_only = args.iter().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "--help" | "-h" | "--version" | "-V" | "--default-config" | "--skill"
+            )
+        });
+        if !prints_only {
+            if let Err(error) = remote::validate_remote_identity_file(identity) {
+                eprintln!("error: {error}");
+                std::process::exit(2);
+            }
+        }
+    }
 
     if args.get(1).is_some_and(|arg| arg == "workgroup") {
         let target = remote_launch.as_ref().map(|remote| remote.target.as_str());
+        let identity = remote_launch
+            .as_ref()
+            .and_then(|remote| remote.identity.as_deref());
         return finish_cli(
-            remote::run_workgroup(target, &args[2..]).map(cli::CommandOutcome::Handled),
+            remote::run_workgroup(target, &args[2..], identity).map(cli::CommandOutcome::Handled),
         );
     }
     if let Some(remote) = &remote_launch {
         if args.get(1).is_some_and(|arg| arg == "ports") {
             return finish_cli(
-                remote::run_remote_ports(&remote.target, &args[2..])
+                remote::run_remote_ports(&remote.target, &args[2..], remote.identity.as_deref())
                     .map(cli::CommandOutcome::Handled),
             );
         }
         if args.get(1).is_some_and(|arg| arg == "status") {
-            return finish_cli(cli::run_remote_status(&remote.target, &args[2..]));
+            return finish_cli(cli::run_remote_status(
+                &remote.target,
+                &args[2..],
+                remote.identity.as_deref(),
+            ));
         }
         if args.get(1).is_some_and(|arg| arg == "server")
             && args.get(2).is_some_and(|arg| arg == "stop")
@@ -585,7 +611,7 @@ fn main() -> io::Result<()> {
             match remote::parse_remote_server_stop_all(&args[1..]) {
                 Ok(true) => {
                     return finish_cli(
-                        remote::run_remote_stop_all(&remote.target)
+                        remote::run_remote_stop_all(&remote.target, remote.identity.as_deref())
                             .map(cli::CommandOutcome::Handled),
                     )
                 }
@@ -604,8 +630,12 @@ fn main() -> io::Result<()> {
                 std::process::exit(2);
             }
             return finish_cli(
-                remote::run_remote_uninstall(&remote.target, &args[2..])
-                    .map(cli::CommandOutcome::Handled),
+                remote::run_remote_uninstall(
+                    &remote.target,
+                    &args[2..],
+                    remote.identity.as_deref(),
+                )
+                .map(cli::CommandOutcome::Handled),
             );
         }
     }
@@ -687,6 +717,8 @@ fn main() -> io::Result<()> {
         println!("       herdr --remote <ssh-target> ports [LOCAL:REMOTE ...]");
         println!("       herdr --remote <ssh-target> workgroup save <name>");
         println!("       herdr --remote <ssh-target> workgroup restore <name> --new-tab");
+        println!("       herdr -i <identity> --remote <ssh-target>");
+        println!("       herdr --remote <ssh-target> -i <identity>");
         println!("       herdr workgroup show|open <name>");
         println!("       herdr session attach <name>");
         println!("       herdr completion zsh");
@@ -774,6 +806,7 @@ fn main() -> io::Result<()> {
         println!("  --session <name>    Use or create a named persistent session");
         println!("  --machine <label-or-id>  Run an API command on a saved SSH machine");
         println!("  --remote <target>   Attach through SSH to a remote Herdr server");
+        println!("  -i <identity>       SSH identity file for --remote (also: --remote <target> -i <identity>)");
         println!("  --remote-keybindings <local|server>");
         println!("                      Keybindings for --remote app attach (default: local)");
         println!("  --handoff           Opt into live handoff for remote attach");
@@ -855,9 +888,10 @@ fn main() -> io::Result<()> {
 
     if let Some(remote_launch) = remote_launch {
         let remote_target = remote_launch.target.clone();
+        let remote_identity = remote_launch.identity.clone();
         if let Err(err) = remote::run_remote(remote_launch) {
             eprintln!("error: {err}");
-            remote::print_remote_error_hint(&err, &remote_target);
+            remote::print_remote_error_hint(&err, &remote_target, remote_identity.as_deref());
             std::process::exit(1);
         }
         return Ok(());

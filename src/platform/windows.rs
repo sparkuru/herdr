@@ -86,6 +86,37 @@ pub(crate) fn shutdown_client_stream(stream: &crate::ipc::LocalStream) -> std::i
     }
 }
 
+/// Without a console, Windows OpenSSH 9.5 can hang closing a redirected
+/// output pipe after the remote command exits. Keep the capture exclusive
+/// and let Windows discard it when the last inherited handle closes.
+pub(crate) fn ssh_stdio_redirected() -> bool {
+    use std::io::IsTerminal as _;
+
+    !std::io::stdin().is_terminal() && !std::io::stdout().is_terminal()
+}
+
+pub(crate) fn ssh_output_capture() -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE,
+    };
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "herdr-ssh-{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, AtomicOrdering::Relaxed)
+    ));
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .attributes(FILE_ATTRIBUTE_TEMPORARY)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(path)
+}
+
 pub(crate) struct ChildPipe(std::fs::File);
 
 impl ChildPipe {
@@ -96,15 +127,27 @@ impl ChildPipe {
     }
 
     pub(crate) fn new_writer(pipe: impl Into<OwnedHandle>) -> std::io::Result<Self> {
+        use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
         use windows_sys::Win32::System::Pipes::{SetNamedPipeHandleState, PIPE_NOWAIT};
         let file = std::fs::File::from(pipe.into());
         let mode = PIPE_NOWAIT;
-        if unsafe { SetNamedPipeHandleState(file.as_raw_handle(), &mode, null_mut(), null_mut()) }
-            == 0
-        {
-            return Err(std::io::Error::last_os_error());
+        // SSH may still be consuming the last setup request when the bridge
+        // takes over stdin. Retry only the mode change, never the request.
+        let deadline = Instant::now() + Duration::from_millis(250);
+        loop {
+            let handle = file.as_raw_handle();
+            if unsafe { SetNamedPipeHandleState(handle, &mode, null_mut(), null_mut()) } != 0 {
+                return Ok(Self(file));
+            }
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(ERROR_PIPE_BUSY as i32) || Instant::now() >= deadline {
+                return Err(std::io::Error::new(
+                    err.kind(),
+                    format!("setting SSH stdin to nonblocking mode failed: {err}"),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(2));
         }
-        Ok(Self(file))
     }
 
     pub(crate) fn wait(&self, _writing: bool) -> std::io::Result<()> {

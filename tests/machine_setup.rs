@@ -16,6 +16,22 @@ for arg do
     if [ "$arg" = 'StrictHostKeyChecking=yes' ]; then strict_host_key_check=yes; fi
 done
 if [ "$FAKE_INSTALLED" = unreachable ]; then echo "Connection refused" >&2; exit 255; fi
+case "$last" in
+    *'exec /bin/sh -c '*'powershell.exe'*)
+        echo single >>"$FAKE_ROOT/command-order"
+        printf 'herdr-posix-ready:1\n'
+        while read -r op size body; do
+            [ "$op" = run ] && [ "$size" = 0 ] || exit 1
+            # Reuse the same fake host responses for each framed setup request.
+            # Strip the old per-command preamble and retain binary output.
+            printf '%s' "$body" | base64 -d | "$0" >"$FAKE_ROOT/reply" 2>"$FAKE_ROOT/err"
+            code=$?
+            tail -n +3 "$FAKE_ROOT/reply" >"$FAKE_ROOT/out"
+            printf 'result %s %s %s\n' "$code" "$(wc -c <"$FAKE_ROOT/out")" "$(wc -c <"$FAKE_ROOT/err")"
+            cat "$FAKE_ROOT/out" "$FAKE_ROOT/err"
+        done
+        exit 0 ;;
+esac
 case "$*" in
     *powershell.exe*) echo windows >>"$FAKE_ROOT/command-order" ;;
     *'/bin/sh -s'*) echo posix-probe >>"$FAKE_ROOT/command-order" ;;
@@ -179,6 +195,7 @@ fn setup_options(
     let pair = native_pty_system().openpty(PtySize::default()).unwrap();
     let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_herdr"));
     if handoff {
+        command.env_remove("HERDR_REMOTE_POSIX_SINGLE_SSH");
         command.args(["--remote", "fake-host", "--handoff"]);
     } else {
         command.args(["machine", "add", "fake-host", "--label", "VPS"]);
@@ -758,6 +775,7 @@ fn machine_setup_new_install_old_server_approval_stops_then_starts_without_insta
 fn machine_setup_explicit_remote_handoff_remains_available_but_restart_fallback_defaults_to_no() {
     let result = setup("new", "\n", true);
     assert_eq!(result.actions, "handoff\n", "{}", result.output);
+    assert_eq!(result.command_order, "single\n", "{}", result.output);
     assert!(
         result
             .output

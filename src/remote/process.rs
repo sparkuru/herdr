@@ -109,6 +109,59 @@ impl io::Write for CancellablePipe {
     }
 }
 
+// A redirected Windows OpenSSH process can stall closing either output
+// pipe. These stdin-free probes have no streaming consumer. Read the two
+// exclusive files separately after exit, keeping the usual deadline.
+#[cfg(any(windows, test))]
+pub(super) fn run_with_capture(
+    command: &mut std::process::Command,
+    timeout: Duration,
+    cancelled: Arc<AtomicBool>,
+    files: [std::fs::File; 2],
+) -> io::Result<Output> {
+    use std::io::Seek as _;
+
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    let too_large = || io::Error::new(io::ErrorKind::InvalidData, "SSH command output too large");
+    let read = |mut file: std::fs::File| -> io::Result<Vec<u8>> {
+        file.rewind()?;
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(too_large());
+        }
+        Ok(bytes)
+    };
+    let [stdout, stderr] = files;
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?);
+    let mut child = OwnedSshChild(command.spawn()?);
+    let deadline = Instant::now() + timeout;
+    let control = PipeControl::new(cancelled);
+    loop {
+        control.check()?;
+        if stdout.metadata()?.len() > LIMIT || stderr.metadata()?.len() > LIMIT {
+            return Err(too_large());
+        }
+        if let Some(status) = child.0.try_wait()? {
+            return Ok(Output {
+                status,
+                stdout: read(stdout)?,
+                stderr: read(stderr)?,
+            });
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "noninteractive SSH command timed out",
+            ));
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
 pub(super) fn wait_with_output_timeout(
     child: Child,
     input: Option<Vec<u8>>,
@@ -385,6 +438,24 @@ pub(in crate::remote) mod tests {
         assert_eq!(output.stderr.len(), limit + 1);
         assert!(String::from_utf8_lossy(&output.stderr).contains("Permission denied (publickey)"));
         assert!(crate::platform::process_exists(descendant));
+    }
+
+    #[test]
+    fn file_capture_rewinds_stdout_and_preserves_stderr() {
+        let fixture = PipeFixture::new("exit");
+        let output = run_with_capture(
+            &mut fixture.command(),
+            Duration::from_secs(5),
+            Arc::new(AtomicBool::new(false)),
+            [
+                std::fs::File::create_new(fixture.root.join("stdout")).unwrap(),
+                std::fs::File::create_new(fixture.root.join("stderr")).unwrap(),
+            ],
+        )
+        .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("final child output"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Permission denied (publickey)"));
     }
 
     #[test]

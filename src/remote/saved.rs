@@ -1,5 +1,5 @@
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -23,7 +23,7 @@ pub(crate) fn connect_saved_ssh(
     session: &str,
     cancelled: Arc<AtomicBool>,
 ) -> io::Result<SavedSshStream> {
-    let mut ssh = validated_saved_ssh(profile_id, target, session)?;
+    let mut ssh = validated_saved_ssh(profile_id, target, session, None)?;
     ssh.cancelled = Arc::clone(&cancelled);
     ssh.prepare_shared_transport()?;
     let remote_herdr = find_installed_remote_herdr(&ssh)?;
@@ -38,6 +38,7 @@ pub(crate) fn connect_saved_ssh(
         path.clone(),
         session.to_owned(),
         ssh.options(),
+        ssh.identity(),
         true,
         Arc::clone(&cancelled),
     )?;
@@ -72,8 +73,9 @@ impl SavedSshApiBridge {
         session: &str,
         use_cached_metadata: bool,
         allow_retry: bool,
+        identity: Option<&Path>,
     ) -> io::Result<Self> {
-        let ssh = validated_saved_ssh(profile_id, target, session)?;
+        let ssh = validated_saved_ssh(profile_id, target, session, identity)?;
         let mut can_retry = allow_retry;
         let metadata_cache =
             crate::client::endpoint::SshMetadataCache::new(profile_id, target, session)?;
@@ -108,6 +110,7 @@ impl SavedSshApiBridge {
             command,
             path.clone(),
             ssh.options(),
+            ssh.identity(),
             true,
             Arc::new(AtomicBool::new(false)),
         )?;
@@ -186,11 +189,19 @@ fn saved_bridge_path(profile_id: &str) -> PathBuf {
     crate::platform::remote_bridge_endpoint_path(&readable, &short)
 }
 
-fn validated_saved_ssh(profile_id: &str, target: &str, session: &str) -> io::Result<RemoteSsh> {
+fn validated_saved_ssh(
+    profile_id: &str,
+    target: &str,
+    session: &str,
+    identity: Option<&Path>,
+) -> io::Result<RemoteSsh> {
     validate_profile_path_id(profile_id)?;
     crate::session::validate_name(session)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    Ok(RemoteSsh::new_noninteractive(target.to_owned()))
+    Ok(RemoteSsh::new_noninteractive_with_identity(
+        target.to_owned(),
+        identity.map(Path::to_path_buf),
+    ))
 }
 
 fn validate_profile_path_id(profile_id: &str) -> io::Result<()> {
