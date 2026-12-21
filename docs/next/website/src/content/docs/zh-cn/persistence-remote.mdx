@@ -147,6 +147,16 @@ herdr --remote workbox
 
 默认情况下,`herdr --remote` 通过一个临时 SSH 配置运行远程设置和桥接: 先包含你的 SSH 配置,再补充兜底的保活设置。已有的用户保活设置优先。Linux 和 macOS 客户端还会添加一个私有的单次连接 control socket 来复用连接;Windows OpenSSH 不使用此方式。设置 `[remote].manage_ssh_config = false` 可以不用 Herdr 生成的配置或 control socket,而使用普通 `ssh`。
 
+要指定密钥，可以把 `-i` 放在远程目标之前或之后。
+
+```bash
+herdr --remote workbox -i ~/.ssh/id_workbox
+herdr -i ~/.ssh/id_workbox --remote workbox
+herdr --remote workbox -i ~/.ssh/id_workbox status
+```
+
+Herdr 将路径原样作为单个参数传给 OpenSSH，支持相对路径、空格和非 ASCII 字符。本次启动中的每个 SSH 和 SCP 步骤都使用该密钥，包括桥接重连。不同密钥不会共用已认证的主连接。Herdr 不保存密钥或密码。连接前只检查指定路径是否指向可打开的普通文件，不读取密钥。密钥内容、口令和权限问题由 OpenSSH 报告。
+
 远程连接使用正常的 OpenSSH 认证。如果在非交互式 shell、脚本、CI 或移动终端中无法输入私钥口令，请先将密钥加载到 ssh-agent：
 
 ```bash
@@ -154,7 +164,31 @@ ssh-add
 herdr --remote workbox
 ```
 
-认证失败时，先通过 `ssh workbox` 确认普通 SSH 连接正常。
+查询 `status` 和后台连接都不会提示输入密码或密钥口令，需要密钥、SSH 代理或兼容的现有 SSH 主连接。用密码登录一次后，其他进程未必能复用该连接。认证失败时，运行 `ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no workbox true` 检查连接。之前指定过密钥时，带上同样的 `-i <identity>`。
+
+### 直接连接时的认证
+
+照常运行 `herdr --remote workbox`。探测平台、执行你同意的安装、准备服务器和首次桥接终端都使用同一个 OpenSSH 进程。OpenSSH 负责确认主机指纹、处理密钥口令和多因素认证。断线后重新连接可能需要再次认证。已保存的机器和只读的 `status` 各自使用独立连接。
+
+远程 shell 必须能执行设置命令。Unix 主机需要 `/bin/sh` 和 Base64 解码器，Windows 主机需要 Windows PowerShell 5.1。如果自定义 shell 或受限环境阻止了设置，可以仅在这次启动时使用旧连接流程。该流程可能多次提示认证。
+
+```bash
+HERDR_REMOTE_POSIX_SINGLE_SSH=0 herdr --remote workbox
+```
+
+在 PowerShell 中，请保留并恢复原有设置。
+
+```powershell
+$previous = $env:HERDR_REMOTE_POSIX_SINGLE_SSH
+try {
+    $env:HERDR_REMOTE_POSIX_SINGLE_SSH = '0'
+    herdr --remote workbox
+} finally {
+    $env:HERDR_REMOTE_POSIX_SINGLE_SSH = $previous
+}
+```
+
+### 远程服务器兼容性
 
 仅有版本差异不会替换或重启运行中的远程服务器。缺少必要兼容性或独立后台运行支持的服务器，会在停止前询问。已保存机器还需要画面传输和健康探测能力，详见[连接机器](/zh-cn/docs/connecting-machines/)。默认回答为 No；停止服务器会结束窗格进程。进行这次一次性升级时，可对受支持的服务器加上 `--handoff`，通过实验性实时交接保留窗格进程：
 

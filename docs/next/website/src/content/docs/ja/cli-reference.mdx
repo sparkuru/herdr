@@ -22,6 +22,7 @@ herdr --version               # バージョンを表示
 起動の任意オプション:
 
 - デフォルトではなく名前付きセッションを使う場合は `--session <name>` を追加します。
+- `herdr -i <identity> --remote <target>` または `herdr --remote <target> -i <identity>` で SSH 鍵を指定できます。`status` にも適用されます。パスは 1 つの引数として渡され、相対パス、空白、非 ASCII 文字を使えます。Herdr は鍵を読み取らず、開ける通常ファイルかどうかだけを確認します。パスフレーズ、エージェント、別名の `IdentityFile` は引き続き OpenSSH が処理します。
 - リモート接続でサーバーのキーバインドを使う場合は `--remote-keybindings server` を追加します。
 - 実験的なライブハンドオフには、`herdr --remote` で明示的な `--handoff` が必要です。通常のセットアップや接続には使いません。[セッション状態と復元](/ja/docs/session-state/)を参照してください。
 
@@ -31,7 +32,10 @@ herdr --version               # バージョンを表示
 herdr status
 herdr status server
 herdr status client
+herdr --remote workbox -i ~/.ssh/id_workbox status
 ```
+
+リモートの状態確認は非対話式 SSH でインストール済みの Herdr を使います。TUI を開いたり、インストールやサーバーの起動、再起動を行ったりしません。SSH の多重化が有効でも、Herdr 用の認証済みマスター接続の再利用のみ可能で、新規のマスター接続は作りません。ホスト鍵の信頼記録は書き込まず、未知の鍵や変更された鍵は拒否します。`-i` を指定すると、Herdr が管理するソケットだけが再利用の対象になります。セッションが停止中でも照会は成功します。接続不能、プログラムの欠落、照会失敗の場合はゼロ以外の終了コードを返します。SSH の終了コード 255 は接続、ホスト鍵、認証の問題を表し、プログラムの欠落とは区別されます。スクリプトには `--json` を使えます。
 
 API スキーマコマンド:
 

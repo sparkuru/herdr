@@ -147,6 +147,16 @@ herdr --remote workbox
 
 デフォルトでは、`herdr --remote` はユーザーの SSH config を最初に include し、その後にフォールバックのキープアライブ設定を加えた一時的な SSH config を通してリモートセットアップとブリッジを実行します。既存のユーザーのキープアライブ設定が優先されます。Linux と macOS クライアントは接続再利用用のプライベートなアタッチ単位コントロールソケットも使いますが、Windows OpenSSH では使いません。Herdr が生成する設定やコントロールソケットを使わず通常の `ssh` を使うには `[remote].manage_ssh_config = false` を設定してください。
 
+鍵を指定するには、接続先の前後どちらかに `-i` を付けます。
+
+```bash
+herdr --remote workbox -i ~/.ssh/id_workbox
+herdr -i ~/.ssh/id_workbox --remote workbox
+herdr --remote workbox -i ~/.ssh/id_workbox status
+```
+
+パスはそのまま 1 つの引数として OpenSSH に渡されるため、相対パス、空白、非 ASCII 文字を使えます。ブリッジの再接続を含め、今回の起動中のすべての SSH と SCP の処理で指定した鍵を使います。異なる鍵で認証済みのマスター接続を共有することはありません。Herdr は鍵やパスワードを保存しません。接続前に鍵を読み取らず、指定先が開ける通常ファイルかどうかだけを確認します。鍵の内容、パスフレーズ、権限の問題は OpenSSH が報告します。
+
 リモート接続は通常の OpenSSH 認証を使います。非対話型シェル、スクリプト、CI、モバイルターミナルなどで鍵のパスフレーズを入力できない場合は、先に ssh-agent へ鍵を追加してください:
 
 ```bash
@@ -154,7 +164,31 @@ ssh-add
 herdr --remote workbox
 ```
 
-認証に失敗したら、まず `ssh workbox` で通常の SSH 接続を確認してください。
+`status` とバックグラウンド接続ではパスワードやパスフレーズの入力を求めません。鍵、SSH エージェント、または互換性のある既存の SSH マスター接続が必要です。一度パスワードでログインしても、別のプロセスで接続を再利用できるとは限りません。認証に失敗したら `ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no workbox true` で確認してください。鍵を指定した場合は同じ `-i <identity>` を追加します。
+
+### 直接接続時の認証
+
+通常どおり `herdr --remote workbox` を実行します。プラットフォームの検出、承認したインストール、サーバーの準備、最初のターミナルブリッジには同じ OpenSSH プロセスを使います。ホストの指紋の確認、鍵のパスフレーズ、多要素認証は OpenSSH が処理します。切断後の再接続では再認証が必要な場合があります。保存済みマシンと読み取り専用の `status` はそれぞれ別の接続を使います。
+
+リモートシェルでセットアップコマンドを実行できる必要があります。Unix ホストには `/bin/sh` と Base64 デコーダー、Windows ホストには Windows PowerShell 5.1 が必要です。カスタムシェルや環境の制限でセットアップできない場合は、今回の起動だけ従来の接続手順を使えます。この場合、認証を複数回求められることがあります。
+
+```bash
+HERDR_REMOTE_POSIX_SINGLE_SSH=0 herdr --remote workbox
+```
+
+PowerShell では以前の設定を保存し、実行後に復元します。
+
+```powershell
+$previous = $env:HERDR_REMOTE_POSIX_SINGLE_SSH
+try {
+    $env:HERDR_REMOTE_POSIX_SINGLE_SSH = '0'
+    herdr --remote workbox
+} finally {
+    $env:HERDR_REMOTE_POSIX_SINGLE_SSH = $previous
+}
+```
+
+### リモートサーバーの互換性
 
 バージョンが違うだけでは、実行中のリモートサーバーを置き換えたり再起動したりしません。必要な互換性や独立したバックグラウンド起動に未対応のサーバーは、停止前に確認します。保存済みマシンには画面配信とヘルスチェックの能力も必要です。[マシンへの接続](/ja/docs/connecting-machines/)を参照してください。デフォルトの回答は No で、停止するとペインのプロセスも終了します。この一度限りの更新で、対応サーバーのプロセスを実験的なライブハンドオフで維持したい場合は `--handoff` を渡します:
 
