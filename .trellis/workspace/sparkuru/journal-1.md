@@ -711,3 +711,26 @@ Unified upload and download review in Transfers, added drag-and-drop batch downl
 ### Status
 
 [OK] **Completed**
+
+
+## Session 25: Pane graphics negotiation and thumbnail spacing
+<!-- trellis-session: v=2 fp=7958b81af869fb52 -->
+
+**Date**: 2026-12-21
+**Task**: Pane graphics negotiation and thumbnail spacing
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Negotiated Kitty graphics across active clients and verified thumbnail spacing with Codex. Linux CI passed with 4461 tests. The user confirmed the Windows display fix on 0045. SSH authentication and end-to-end image sending remain separate from this visual acceptance.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3e651ed4` | fix: negotiate pane graphics to avoid blank image thumbnails |
+
+### Status
+
+[OK] **Completed**
