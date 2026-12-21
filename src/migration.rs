@@ -431,6 +431,15 @@ fn decide(decision: &str, explicit: bool) -> io::Result<i32> {
             "Migration incomplete. Existing files were kept. Review `herdr migration inspect`, resolve conflicts and retry with `herdr migration accept`."
         );
     }
+    let config_path = target.join("config/config.toml");
+    if items
+        .iter()
+        .any(|item| item.status == "copied" && item.target == config_path)
+    {
+        eprintln!(
+            "Configuration copied. If a Herdr server was already running, restart it when safe to apply startup settings such as terminal.kitty_graphics."
+        );
+    }
     records.retain(|old| old.source != source.id || old.target != target);
     let record = MigrationRecord {
         source: source.id,

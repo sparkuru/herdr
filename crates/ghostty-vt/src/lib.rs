@@ -1127,6 +1127,25 @@ impl Terminal {
         native_source::set_forwarding(self.raw, enabled)
     }
 
+    /// Filter Kitty graphics query responses.
+    ///
+    /// When `allowed` returns false, a Kitty graphics query receives no
+    /// response. Transmissions and their acknowledgements, stored images,
+    /// device attributes and resets are unaffected.
+    pub fn set_kitty_query_filter(
+        &mut self,
+        allowed: extern "C" fn() -> bool,
+    ) -> Result<(), Error> {
+        unsafe {
+            ffi::ghostty_terminal_set(
+                self.raw,
+                ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_KITTY_QUERY_FILTER,
+                (allowed as *const ()).cast(),
+            )
+            .into_result()
+        }
+    }
+
     #[cfg(test)]
     fn set_kitty_png_forwarding(&mut self, enabled: bool) -> Result<(), Error> {
         unsafe {
@@ -4140,6 +4159,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    static KITTY_QUERY_FILTER_ALLOW: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    static KITTY_QUERY_FILTER_CALLS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    extern "C" fn kitty_query_filter() -> bool {
+        use std::sync::atomic::Ordering;
+        KITTY_QUERY_FILTER_CALLS.fetch_add(1, Ordering::SeqCst);
+        KITTY_QUERY_FILTER_ALLOW.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn kitty_query_filter_suppresses_only_the_query_response() {
+        use std::sync::atomic::Ordering;
+
+        let mut terminal = Terminal::new(10, 5, 0).unwrap();
+        terminal.enable_kitty_graphics().unwrap();
+        let responses = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let sink = responses.clone();
+        terminal
+            .set_write_pty_callback(move |bytes| sink.lock().unwrap().extend_from_slice(bytes))
+            .unwrap();
+        terminal.set_kitty_query_filter(kitty_query_filter).unwrap();
+
+        let query = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=32,o=z;eAFjYGBgAAAABAAB\x1b\\";
+        let take = || std::mem::take(&mut *responses.lock().unwrap());
+
+        // A denied query is silent while DA1 keeps its normal response.
+        KITTY_QUERY_FILTER_ALLOW.store(false, Ordering::SeqCst);
+        KITTY_QUERY_FILTER_CALLS.store(0, Ordering::SeqCst);
+        terminal.write(query);
+        terminal.write(b"\x1b[c");
+        assert_eq!(take().as_slice(), b"\x1b[?62;22c".as_slice());
+        assert_eq!(KITTY_QUERY_FILTER_CALLS.load(Ordering::SeqCst), 1);
+
+        // Allowing the query restores the normal positive response.
+        KITTY_QUERY_FILTER_ALLOW.store(true, Ordering::SeqCst);
+        terminal.write(query);
+        assert_eq!(take().as_slice(), b"\x1b_Gi=31;OK\x1b\\".as_slice());
+        assert_eq!(KITTY_QUERY_FILTER_CALLS.load(Ordering::SeqCst), 2);
+
+        // Transmissions, their acknowledgements and stored images are not
+        // filtered while queries are denied.
+        KITTY_QUERY_FILTER_ALLOW.store(false, Ordering::SeqCst);
+        terminal.write(b"\x1b_Ga=T,f=32,t=d,i=7,p=3,s=1,v=1,c=1,r=1;/wAA/w==\x1b\\");
+        assert_eq!(take().as_slice(), b"\x1b_Gi=7,p=3;OK\x1b\\".as_slice());
+        assert_eq!(terminal.kitty_image_placements().unwrap().len(), 1);
+        assert_eq!(KITTY_QUERY_FILTER_CALLS.load(Ordering::SeqCst), 2);
+
+        // A full reset preserves the configured filter.
+        terminal.write(b"\x1bc");
+        let _ = take();
+        terminal.write(query);
+        assert!(take().is_empty());
+        assert_eq!(KITTY_QUERY_FILTER_CALLS.load(Ordering::SeqCst), 3);
     }
 
     #[test]

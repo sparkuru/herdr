@@ -83,6 +83,18 @@ pub(super) fn direct_graphics_profile_allowed() -> bool {
     terminal_graphics_profile() == Ok(true)
 }
 
+/// A truthful pane query answer needs every part: the feature is configured,
+/// the terminal is known to support it, and one coherent non-zero cell size is
+/// actually known. A guessed fallback cell size is not enough.
+fn pane_graphics_capability(
+    configured: bool,
+    terminal_support: bool,
+    exact_cell_size: bool,
+    cell_size: (u32, u32),
+) -> bool {
+    configured && terminal_support && exact_cell_size && cell_size.0 > 0 && cell_size.1 > 0
+}
+
 /// Ok(false) permits a client-only inline query, never shared file access.
 pub(super) fn preview_profile(configured: bool) -> Result<bool, &'static str> {
     if !configured {
@@ -91,11 +103,18 @@ pub(super) fn preview_profile(configured: bool) -> Result<bool, &'static str> {
     terminal_graphics_profile()
 }
 
-#[cfg(unix)]
 fn terminal_graphics_profile() -> Result<bool, &'static str> {
+    #[cfg(unix)]
     if is_remote_client_process() || is_ssh_session() {
         return Err("Image preview requires a local terminal outside SSH.");
     }
+    host_graphics_profile()
+}
+
+// An SSH bridge to the server does not prevent inline pane output on
+// the client's own terminal. File delivery keeps its stricter checks above.
+#[cfg(unix)]
+fn host_graphics_profile() -> Result<bool, &'static str> {
     if std::env::var_os("TMUX").is_some() || std::env::var_os("STY").is_some() {
         return Err("Image preview requires a direct terminal outside tmux or screen.");
     }
@@ -114,7 +133,7 @@ fn terminal_graphics_profile() -> Result<bool, &'static str> {
 }
 
 #[cfg(not(unix))]
-fn terminal_graphics_profile() -> Result<bool, &'static str> {
+fn host_graphics_profile() -> Result<bool, &'static str> {
     Err("Image preview requires Kitty graphics on a supported Unix terminal.")
 }
 
@@ -158,6 +177,7 @@ pub(crate) fn probe_endpoint_negotiation(
         HandshakePixelCapabilities {
             exact_geometry: false,
             sgr_mouse: false,
+            kitty_graphics_enabled: false,
         },
         Some(crate::protocol::ClientSurfaceSize { cols: 80, rows: 24 }),
         false,
@@ -176,6 +196,7 @@ pub(crate) fn probe_endpoint_negotiation(
 pub(super) struct HandshakePixelCapabilities {
     pub(super) exact_geometry: bool,
     pub(super) sgr_mouse: bool,
+    pub(super) kitty_graphics_enabled: bool,
 }
 
 /// Performs the client→server handshake.
@@ -218,6 +239,12 @@ pub(super) fn do_handshake(
                 pixel_capabilities.exact_geometry,
                 (cell_width_px, cell_height_px),
                 direct_graphics_profile_allowed(),
+            ),
+            pane_graphics: pane_graphics_capability(
+                pixel_capabilities.kitty_graphics_enabled,
+                host_graphics_profile() == Ok(true),
+                pixel_capabilities.exact_geometry,
+                (cell_width_px, cell_height_px),
             ),
             endpoint_keybindings,
             mouse_capture,
@@ -451,6 +478,7 @@ mod tests {
                     HandshakePixelCapabilities {
                         exact_geometry: false,
                         sgr_mouse: false,
+                        kitty_graphics_enabled: false,
                     },
                     endpoint_shell
                         .then_some(crate::protocol::ClientSurfaceSize { cols: 80, rows: 24 }),
@@ -489,6 +517,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pane_graphics_requires_configuration_known_support_and_exact_nonzero_cells() {
+        assert!(pane_graphics_capability(true, true, true, (8, 16)));
+        assert!(!pane_graphics_capability(false, true, true, (8, 16)));
+        assert!(!pane_graphics_capability(true, false, true, (8, 16)));
+        assert!(!pane_graphics_capability(true, true, false, (8, 16)));
+        assert!(!pane_graphics_capability(true, true, true, (0, 16)));
+        assert!(!pane_graphics_capability(true, true, true, (8, 0)));
+    }
+
+    #[test]
+    fn pane_graphics_do_not_depend_on_shared_file_transport() {
+        let supported = direct_graphics_profile_values("ghostty", "", false, false, true);
+        assert!(supported);
+        // Shared-file direct graphics still require a local filesystem...
+        assert!(!direct_graphics_capability(false, true, (8, 16), supported));
+        // ...but a local graphics terminal may display a remote endpoint's panes.
+        assert!(pane_graphics_capability(true, supported, true, (8, 16)));
     }
 
     #[test]

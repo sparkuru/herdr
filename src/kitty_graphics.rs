@@ -113,6 +113,18 @@ pub(crate) struct HostGraphicsCache {
 
 static KITTY_GRAPHICS_ENABLED: AtomicBool = AtomicBool::new(false);
 
+// One server per process. PTY reader threads consult this only for a=q,
+// independently of image storage and normal transmission acknowledgements.
+static PANE_QUERIES_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_pane_queries_enabled(enabled: bool) {
+    PANE_QUERIES_ENABLED.store(enabled, Ordering::Release);
+}
+
+pub(crate) extern "C" fn pane_queries_enabled() -> bool {
+    is_enabled() && PANE_QUERIES_ENABLED.load(Ordering::Acquire)
+}
+
 pub(crate) fn set_enabled(enabled: bool) {
     KITTY_GRAPHICS_ENABLED.store(enabled, Ordering::Release);
 }

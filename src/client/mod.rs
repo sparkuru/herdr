@@ -310,6 +310,7 @@ fn run_client_with_mode(
                 HandshakePixelCapabilities {
                     exact_geometry: exact_cell_size,
                     sgr_mouse: loop_config.host_sgr_pixel_mouse == Some(true),
+                    kitty_graphics_enabled,
                 },
                 shell_surface_size,
                 endpoint_keybindings,
@@ -835,6 +836,7 @@ async fn run_client_loop(
                     cell_height_px: state.reported_cell_size.1,
                     pixel_geometry_exact: state.pixel_geometry_exact,
                     pixel_mouse: state.pixel_mouse_available(),
+                    kitty_graphics_enabled: config.kitty_graphics_enabled,
                     surface_size: shell.surface_size(state.reported_size.0, state.reported_size.1),
                     endpoint_keybindings: config.endpoint_keybindings,
                     mouse_capture: state.shell_mouse_capture_preference,

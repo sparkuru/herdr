@@ -48,6 +48,9 @@ impl HeadlessServer {
             }
             (changed, client.shell_projection_revision)
         };
+        if changed {
+            self.refresh_pane_graphics_queries();
+        }
         let held_inputs = (!active && changed).then(|| {
             self.clients
                 .get_mut(&client_id)

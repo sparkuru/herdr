@@ -2682,6 +2682,9 @@ impl PaneRuntime {
         if crate::kitty_graphics::is_enabled() {
             terminal
                 .enable_kitty_graphics()
+                .and_then(|()| {
+                    terminal.set_kitty_query_filter(crate::kitty_graphics::pane_queries_enabled)
+                })
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
         }
         let pane_terminal = GhosttyPaneTerminal::new(terminal, response_tx.clone())?;
@@ -2858,6 +2861,9 @@ impl PaneRuntime {
         if crate::kitty_graphics::is_enabled() {
             terminal
                 .enable_kitty_graphics()
+                .and_then(|()| {
+                    terminal.set_kitty_query_filter(crate::kitty_graphics::pane_queries_enabled)
+                })
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
         }
         let pane_terminal = GhosttyPaneTerminal::new(terminal, response_tx.clone())?;

@@ -1181,6 +1181,7 @@ pub const Option = enum(c_int) {
     mode = 34,
     unknown_sequence = 35,
     unknown_max_bytes = 36,
+    kitty_query_filter = 42,
     terminfo_name = 37,
     clipboard_read = 38,
     clipboard_write_max_bytes = 39,
@@ -1206,6 +1207,7 @@ pub const Option = enum(c_int) {
             .clipboard_write => ?Effects.ClipboardWriteFn,
             .clipboard_read => ?Effects.ClipboardReadFn,
             .unknown_sequence => ?Effects.UnknownSequenceFn,
+            .kitty_query_filter => ?*const fn () callconv(lib.calling_conv) bool,
             .title, .pwd, .terminfo_name => ?*const lib.String,
             .color_foreground, .color_background, .color_cursor => ?*const color.RGB.C,
             .color_palette => ?*const color.PaletteC,
@@ -1449,6 +1451,7 @@ fn setTyped(
             if (value) |ptr| ptr.* else 0,
         .clipboard_write_max_bytes => wrapper.stream.handler.kitty_clipboard_write_max_bytes =
             if (value) |ptr| ptr.* else kitty_clipboard.max_write_size,
+        .kitty_query_filter => wrapper.terminal.kitty_query_filter = value,
         .mode, .mode_default => {
             const config = (value orelse return .invalid_value).*;
             const mode = config.toMode() orelse return .invalid_value;

@@ -557,6 +557,8 @@ To disable Kitty graphics rendering:
 kitty_graphics = false
 ```
 
+A pane reports Kitty graphics support to applications only when the server allows graphics and every active client reports compatible output. With no active client, an older client, or mixed support, applications may show attachment labels alone. Applications that cache this check may need to be restarted after clients change. If you migrated configuration while a server was running, restart that server when safe to apply startup settings.
+
 The legacy `experimental.kitty_graphics` setting remains accepted for existing configurations. `terminal.kitty_graphics` takes precedence when both are set.
 
 Changing this setting requires restarting the affected Herdr server or reattaching the client. In remote sessions, the server's setting controls Kitty graphics parsing, while the local client's setting controls output to the outer terminal.

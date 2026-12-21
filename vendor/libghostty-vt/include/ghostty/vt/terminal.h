@@ -1081,6 +1081,20 @@ typedef void (*GhosttyTerminalWritePtyFn)(GhosttyTerminal terminal,
                                           size_t len);
 
 /**
+ * Callback function type for filtering Kitty graphics query responses.
+ *
+ * Called synchronously before a Kitty graphics query (a=q) is answered.
+ * Return true to answer the query normally, or false to suppress the
+ * response. Transmissions and their acknowledgements, stored images,
+ * device attributes and resets are unaffected.
+ *
+ * @return Whether the query may be answered
+ *
+ * @ingroup terminal
+ */
+typedef bool (*GhosttyTerminalKittyQueryFilterFn)(void);
+
+/**
  * Callback function type for XTVERSION.
  *
  * Called when the terminal receives an XTVERSION query (CSI > q).
@@ -1528,6 +1542,17 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Input type: size_t*
    */
   GHOSTTY_TERMINAL_OPT_UNKNOWN_MAX_BYTES = 36,
+
+  /**
+   * Optional synchronous filter for Kitty graphics queries. When set and
+   * it returns false, the query receives no response. Transmissions and
+   * their acknowledgements, stored images, device attributes and resets
+   * are unaffected. NULL restores the default behavior of answering
+   * queries.
+   *
+   * Input type: GhosttyTerminalKittyQueryFilterFn
+   */
+  GHOSTTY_TERMINAL_OPT_KITTY_QUERY_FILTER = 42,
 
   /**
    * Set the name of the terminfo entry this terminal runs as, reported

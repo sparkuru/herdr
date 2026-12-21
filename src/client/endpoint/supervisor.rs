@@ -24,6 +24,7 @@ pub(crate) struct EndpointConnectOptions {
     pub(crate) cell_height_px: u32,
     pub(crate) pixel_geometry_exact: bool,
     pub(crate) pixel_mouse: bool,
+    pub(crate) kitty_graphics_enabled: bool,
     pub(crate) surface_size: ClientSurfaceSize,
     pub(crate) endpoint_keybindings: bool,
     pub(crate) mouse_capture: bool,
@@ -492,6 +493,7 @@ fn connect_once(
         super::super::HandshakePixelCapabilities {
             exact_geometry: options.pixel_geometry_exact,
             sgr_mouse: options.pixel_mouse,
+            kitty_graphics_enabled: options.kitty_graphics_enabled,
         },
         Some(options.surface_size),
         options.endpoint_keybindings,
@@ -582,6 +584,7 @@ mod tests {
             cell_height_px: 0,
             pixel_geometry_exact: false,
             pixel_mouse: false,
+            kitty_graphics_enabled: false,
             surface_size: ClientSurfaceSize { cols: 80, rows: 24 },
             endpoint_keybindings: false,
             mouse_capture: false,
@@ -601,9 +604,19 @@ mod tests {
         let mut supervisors = EndpointSupervisors::new(&[], now);
         supervisors.add_local(path.clone(), None, now);
         let (events, mut received) = tokio::sync::mpsc::channel(4);
-        supervisors.spawn_due(now, connect_options(), &events);
+        let mut options = connect_options();
+        options.kitty_graphics_enabled = true;
+        supervisors.spawn_due(now, options, &events);
         let mut peer = listener.accept().unwrap();
-        let _: ClientMessage = protocol::read_message(&mut peer, protocol::MAX_FRAME_SIZE).unwrap();
+        let hello: ClientMessage =
+            protocol::read_message(&mut peer, protocol::MAX_FRAME_SIZE).unwrap();
+        let ClientMessage::EndpointControl { kind, data } = hello else {
+            panic!("expected endpoint hello");
+        };
+        assert_eq!(kind, crate::protocol::endpoint::ENDPOINT_HELLO_KIND);
+        let hello: crate::protocol::endpoint::EndpointClientHello =
+            serde_json::from_str(&data).unwrap();
+        assert!(!hello.pane_graphics, "missing geometry must fail closed");
         protocol::write_message(
             &mut peer,
             &ServerMessage::EndpointControl {

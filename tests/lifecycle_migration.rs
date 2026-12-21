@@ -119,6 +119,7 @@ fn accept_is_copy_only_retryable_and_skips_runtime_entries() {
         .output()
         .unwrap();
     assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("restart"));
     assert_eq!(fs::read(config.join("config.toml")).unwrap(), b"old");
     assert_eq!(
         fs::read(fixture.target.join("config/config.toml")).unwrap(),
@@ -140,6 +141,7 @@ fn decline_records_a_stable_decision_and_never_copies() {
         .output()
         .unwrap();
     assert!(output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("restart"));
     assert!(!fixture.target.join("config/config.toml").exists());
     let records = fs::read(fixture.target.join("state/migration-check.json")).unwrap();
     let value: Value = serde_json::from_slice(&records).unwrap();

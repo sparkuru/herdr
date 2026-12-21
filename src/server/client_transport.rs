@@ -605,6 +605,7 @@ pub(crate) enum ServerEvent {
         cell_height_px: u32,
         pixel_mouse: bool,
         direct_graphics: bool,
+        pane_graphics: bool,
         endpoint_keybindings: bool,
         mouse_capture: bool,
         surface_active: bool,
@@ -1030,6 +1031,7 @@ pub(crate) fn handle_client_handshake(
                 Some((
                     hello.pixel_mouse,
                     hello.direct_graphics,
+                    hello.pane_graphics,
                     hello.endpoint_keybindings,
                     hello.mouse_capture,
                     hello.surface_active,
@@ -1131,6 +1133,7 @@ pub(crate) fn handle_client_handshake(
     let connected = if let Some((
         pixel_mouse,
         direct_graphics,
+        pane_graphics,
         endpoint_keybindings,
         mouse_capture,
         surface_active,
@@ -1147,6 +1150,7 @@ pub(crate) fn handle_client_handshake(
             cell_height_px,
             pixel_mouse,
             direct_graphics,
+            pane_graphics,
             endpoint_keybindings,
             mouse_capture,
             surface_active,
@@ -1756,6 +1760,7 @@ mod tests {
             },
             pixel_mouse: true,
             direct_graphics: true,
+            pane_graphics: true,
             endpoint_keybindings: true,
             mouse_capture: true,
             surface_active: true,
@@ -2564,6 +2569,7 @@ mod tests {
                 cell_height_px,
                 pixel_mouse,
                 direct_graphics,
+                pane_graphics,
                 endpoint_keybindings,
                 mouse_capture,
                 surface_active,
@@ -2580,6 +2586,7 @@ mod tests {
                 assert_eq!((cell_width_px, cell_height_px), (8, 16));
                 assert!(pixel_mouse);
                 assert!(direct_graphics);
+                assert!(pane_graphics);
                 assert!(endpoint_keybindings);
                 assert!(mouse_capture);
                 assert!(surface_active);

@@ -1,0 +1,104 @@
+diff --git a/vendor/libghostty-vt/include/ghostty/vt/terminal.h b/vendor/libghostty-vt/include/ghostty/vt/terminal.h
+index 6404af53..87bd73a7 100644
+--- a/vendor/libghostty-vt/include/ghostty/vt/terminal.h
++++ b/vendor/libghostty-vt/include/ghostty/vt/terminal.h
+@@ -1080,6 +1080,20 @@ typedef void (*GhosttyTerminalWritePtyFn)(GhosttyTerminal terminal,
+                                           const uint8_t* data,
+                                           size_t len);
+
++/**
++ * Callback function type for filtering Kitty graphics query responses.
++ *
++ * Called synchronously before a Kitty graphics query (a=q) is answered.
++ * Return true to answer the query normally, or false to suppress the
++ * response. Transmissions and their acknowledgements, stored images,
++ * device attributes and resets are unaffected.
++ *
++ * @return Whether the query may be answered
++ *
++ * @ingroup terminal
++ */
++typedef bool (*GhosttyTerminalKittyQueryFilterFn)(void);
++
+ /**
+  * Callback function type for XTVERSION.
+  *
+@@ -1529,6 +1543,17 @@ typedef enum GHOSTTY_ENUM_TYPED {
+    */
+   GHOSTTY_TERMINAL_OPT_UNKNOWN_MAX_BYTES = 36,
+
++  /**
++   * Optional synchronous filter for Kitty graphics queries. When set and
++   * it returns false, the query receives no response. Transmissions and
++   * their acknowledgements, stored images, device attributes and resets
++   * are unaffected. NULL restores the default behavior of answering
++   * queries.
++   *
++   * Input type: GhosttyTerminalKittyQueryFilterFn
++   */
++  GHOSTTY_TERMINAL_OPT_KITTY_QUERY_FILTER = 42,
++
+   /**
+    * Set the name of the terminfo entry this terminal runs as, reported
+    * in response to an XTGETTCAP query for "TN" (e.g. "xterm-256color").
+diff --git a/vendor/libghostty-vt/src/terminal/Terminal.zig b/vendor/libghostty-vt/src/terminal/Terminal.zig
+index e9cc3b8e..840e7cbb 100644
+--- a/vendor/libghostty-vt/src/terminal/Terminal.zig
++++ b/vendor/libghostty-vt/src/terminal/Terminal.zig
+@@ -97,6 +97,12 @@ glyph_glossary: glyph.Glossary = .empty,
+ /// nothing for it. Non-null means a client currently accepts drops.
+ kitty_dnd: ?*kitty.dnd.State = null,
+
++/// Optional synchronous filter for Kitty graphics queries. When set and
++/// it returns false, the query receives no response. Uploads and their
++/// acknowledgements, stored images, device attributes and resets are
++/// unaffected.
++kitty_query_filter: ?*const fn () callconv(.c) bool = null,
++
+ /// These are just a packed set of flags we may set on the terminal.
+ flags: packed struct {
+     // This supports a Kitty extension where programs using semantic
+@@ -3787,6 +3793,15 @@ pub fn kittyGraphics(
+     alloc: Allocator,
+     cmd: *kitty.graphics.Command,
+ ) ?kitty.graphics.Response {
++    // A host may decline Kitty graphics queries without disabling the
++    // protocol: uploads, their acknowledgements and stored images keep
++    // working while a capability probe sees no positive response.
++    if (cmd.control == .query) {
++        if (self.kitty_query_filter) |filter| {
++            if (!filter()) return null;
++        }
++    }
++
+     return kitty.graphics.execute(io_impl, alloc, self, cmd);
+ }
+
+diff --git a/vendor/libghostty-vt/src/terminal/c/terminal.zig b/vendor/libghostty-vt/src/terminal/c/terminal.zig
+index e825183e..dd2c53fe 100644
+--- a/vendor/libghostty-vt/src/terminal/c/terminal.zig
++++ b/vendor/libghostty-vt/src/terminal/c/terminal.zig
+@@ -1181,6 +1181,7 @@ pub const Option = enum(c_int) {
+     mode = 34,
+     unknown_sequence = 35,
+     unknown_max_bytes = 36,
++    kitty_query_filter = 42,
+     terminfo_name = 37,
+     clipboard_read = 38,
+     clipboard_write_max_bytes = 39,
+@@ -1206,6 +1207,7 @@ pub const Option = enum(c_int) {
+             .clipboard_write => ?Effects.ClipboardWriteFn,
+             .clipboard_read => ?Effects.ClipboardReadFn,
+             .unknown_sequence => ?Effects.UnknownSequenceFn,
++            .kitty_query_filter => ?*const fn () callconv(lib.calling_conv) bool,
+             .title, .pwd, .terminfo_name => ?*const lib.String,
+             .color_foreground, .color_background, .color_cursor => ?*const color.RGB.C,
+             .color_palette => ?*const color.PaletteC,
+@@ -1449,6 +1451,7 @@ fn setTyped(
+             if (value) |ptr| ptr.* else 0,
+         .clipboard_write_max_bytes => wrapper.stream.handler.kitty_clipboard_write_max_bytes =
+             if (value) |ptr| ptr.* else kitty_clipboard.max_write_size,
++        .kitty_query_filter => wrapper.terminal.kitty_query_filter = value,
+         .mode, .mode_default => {
+             const config = (value orelse return .invalid_value).*;
+             const mode = config.toMode() orelse return .invalid_value;

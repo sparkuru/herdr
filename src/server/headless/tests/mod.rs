@@ -2,6 +2,7 @@ use super::*;
 
 mod event_fairness;
 mod native_graphics;
+mod pane_graphics_queries;
 #[path = "pane_move.rs"]
 mod pane_move_tests;
 #[path = "pane_graphics.rs"]
@@ -743,6 +744,7 @@ async fn client_shell_attach_seeds_workspace() {
             cell_height_px: 0,
             pixel_mouse: false,
             direct_graphics: false,
+            pane_graphics: false,
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
@@ -773,6 +775,7 @@ async fn completion_guard_endpoint_pairs_runtime_completions_with_snapshots() {
         cell_height_px: 0,
         pixel_mouse: false,
         direct_graphics: false,
+        pane_graphics: false,
         endpoint_keybindings: false,
         mouse_capture: false,
         surface_active: false,
@@ -835,6 +838,7 @@ async fn client_shell_endpoint_request_uses_the_selected_connection() {
             cell_height_px: 0,
             pixel_mouse: false,
             direct_graphics: false,
+            pane_graphics: false,
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
@@ -954,6 +958,7 @@ async fn client_shell_pairs_agent_view_set_replacement_and_clear_with_snapshots(
             cell_height_px: 0,
             pixel_mouse: false,
             direct_graphics: false,
+            pane_graphics: false,
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: false,
@@ -1057,6 +1062,7 @@ async fn client_shell_receives_metadata_then_shell_free_pane_surface() {
             cell_height_px: 20,
             pixel_mouse: true,
             direct_graphics: false,
+            pane_graphics: false,
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
@@ -1225,6 +1231,7 @@ fn connect_test_shell(
             cell_height_px: 0,
             pixel_mouse: false,
             direct_graphics: false,
+            pane_graphics: false,
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
@@ -1830,6 +1837,7 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
             cell_height_px: 0,
             pixel_mouse: false,
             direct_graphics: false,
+            pane_graphics: false,
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
@@ -1855,6 +1863,7 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
             cell_height_px: 0,
             pixel_mouse: false,
             direct_graphics: false,
+            pane_graphics: false,
             endpoint_keybindings: true,
             mouse_capture: false,
             surface_active: true,
@@ -2775,6 +2784,7 @@ async fn public_api_focus_replaces_every_client_shell_projection() {
             cell_height_px: 0,
             pixel_mouse: false,
             direct_graphics: false,
+            pane_graphics: false,
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
@@ -3022,6 +3032,7 @@ async fn client_shell_streams_and_targets_popup_terminal_content() {
             cell_height_px: 20,
             pixel_mouse: false,
             direct_graphics: false,
+            pane_graphics: false,
             endpoint_keybindings: false,
             mouse_capture: false,
             surface_active: true,
@@ -6569,6 +6580,7 @@ async fn client_shell_requests_host_pixels_for_an_unfocused_pixel_pane() {
             cell_height_px: 20,
             pixel_mouse: true,
             direct_graphics: false,
+            pane_graphics: false,
             endpoint_keybindings: false,
             mouse_capture: true,
             surface_active: true,

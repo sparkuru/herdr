@@ -60,6 +60,13 @@ pub struct EndpointClientHello {
     pub surface_size: ClientSurfaceSize,
     pub pixel_mouse: bool,
     pub direct_graphics: bool,
+    /// The host terminal can display Kitty graphics for pane content.
+    ///
+    /// This is independent of shared-file access and of the SSH bridge: a local
+    /// graphics-capable terminal may view a remote endpoint. Unknown support is
+    /// reported as false so pane applications are not told they can draw images.
+    #[serde(default)]
+    pub pane_graphics: bool,
     pub endpoint_keybindings: bool,
     pub mouse_capture: bool,
     #[serde(default = "default_true")]
@@ -252,6 +259,7 @@ mod tests {
             surface_size: ClientSurfaceSize { cols: 80, rows: 24 },
             pixel_mouse: true,
             direct_graphics: false,
+            pane_graphics: false,
             endpoint_keybindings: false,
             mouse_capture: true,
             surface_active: true,
@@ -398,6 +406,20 @@ mod tests {
             decoded.commands[0].action,
             crate::protocol::ClientShellCommandAction::Unknown
         );
+    }
+
+    #[test]
+    fn pane_graphics_is_an_optional_hello_field() {
+        let mut value = serde_json::to_value(hello()).unwrap();
+        value.as_object_mut().unwrap().remove("pane_graphics");
+        let decoded: EndpointClientHello = serde_json::from_value(value).unwrap();
+        assert!(!decoded.pane_graphics);
+
+        let mut capable = hello();
+        capable.pane_graphics = true;
+        let decoded: EndpointClientHello =
+            serde_json::from_value(serde_json::to_value(capable).unwrap()).unwrap();
+        assert!(decoded.pane_graphics);
     }
 
     #[test]

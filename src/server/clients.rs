@@ -145,6 +145,8 @@ pub(crate) struct ClientConnection {
     pub(crate) shell_graphics_delivery: crate::kitty_graphics::surface::DeliveryCache,
     /// Passive eligibility for audited local Kitty regular-file graphics.
     pub(crate) direct_graphics: bool,
+    /// Whether this frontend's terminal can display Kitty graphics for pane content.
+    pub(crate) pane_graphics: bool,
     /// Whether this frontend preserves exact SGR pixel reports.
     pub(crate) pixel_mouse: bool,
     /// Last host terminal default colors reported by this client.
@@ -238,6 +240,7 @@ impl ClientConnection {
             render_state: ClientRenderState::new(render_encoding),
             shell_graphics_delivery: crate::kitty_graphics::surface::DeliveryCache::default(),
             direct_graphics: false,
+            pane_graphics: false,
             pixel_mouse: false,
             host_terminal_theme: crate::terminal_theme::TerminalTheme::default(),
             host_terminal_appearance: None,

@@ -3082,6 +3082,8 @@ pub type GhosttyTerminalWritePtyFn = ::std::option::Option<
         len: usize,
     ),
 >;
+#[doc = " Callback function type for filtering Kitty graphics query responses.\n\n Called synchronously before a Kitty graphics query (a=q) is answered.\n Return true to answer the query normally, or false to suppress the\n response. Transmissions and their acknowledgements, stored images,\n device attributes and resets are unaffected.\n\n @return Whether the query may be answered\n\n @ingroup terminal"]
+pub type GhosttyTerminalKittyQueryFilterFn = ::std::option::Option<unsafe extern "C" fn() -> bool>;
 #[doc = " Callback function type for XTVERSION.\n\n Called when the terminal receives an XTVERSION query (CSI > q).\n Return the version string (e.g. \"myterm 1.0\") as a GhosttyString.\n The memory must remain valid until the callback returns. Return a\n zero-length string to report the default \"libghostty\" version.\n\n @param terminal The terminal handle\n @param userdata The userdata pointer set via GHOSTTY_TERMINAL_OPT_USERDATA\n @return The version string to report\n\n @ingroup terminal"]
 pub type GhosttyTerminalXtversionFn = ::std::option::Option<
     unsafe extern "C" fn(
@@ -3194,6 +3196,8 @@ pub const GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_MODE: GhosttyTerminalOption
 pub const GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_UNKNOWN_SEQUENCE: GhosttyTerminalOption = 35;
 #[doc = " Set the maximum content bytes retained for each unsupported terminal\n sequence. A NULL value pointer or zero disables capture and prevents\n unknown-sequence callbacks.\n\n When this limit is hit, the unknown sequence callback will still\n be invoked but `truncated` will be set to true.\n\n Input type: size_t*"]
 pub const GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_UNKNOWN_MAX_BYTES: GhosttyTerminalOption = 36;
+#[doc = " Optional synchronous filter for Kitty graphics queries. When set and\n it returns false, the query receives no response. Transmissions and\n their acknowledgements, stored images, device attributes and resets\n are unaffected. NULL restores the default behavior of answering\n queries.\n\n Input type: GhosttyTerminalKittyQueryFilterFn"]
+pub const GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_KITTY_QUERY_FILTER: GhosttyTerminalOption = 42;
 #[doc = " Set the name of the terminfo entry this terminal runs as, reported\n in response to an XTGETTCAP query for \"TN\" (e.g. \"xterm-256color\").\n\n The string data is copied into the terminal. A NULL value pointer\n clears the name (equivalent to setting an empty string). A name\n longer than 128 bytes returns GHOSTTY_INVALID_VALUE.\n\n If this is unset then we don't report anything for an XTGETTCAP\n TN query, because we don't know what the embedding terminal around\n libghostty is advertising itself as.\n\n Input type: GhosttyString*"]
 pub const GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_TERMINFO_NAME: GhosttyTerminalOption = 37;
 #[doc = " Callback invoked when the running program requests clipboard contents\n via OSC 52 with a \"?\" payload or a Kitty clipboard (OSC 5522) read. The\n read is synchronous and must be answered before the callback returns.\n Set to NULL (the default) to ignore OSC 52 read requests and refuse\n OSC 5522 reads with EPERM.\n\n Input type: GhosttyTerminalClipboardReadFn"]

@@ -936,6 +936,32 @@ impl HeadlessServer {
             .count()
     }
 
+    /// A pane application may draw graphics only when every active shell writer
+    /// can, and the server itself still permits graphics. No viewer means no
+    /// truthful answer, so the empty intersection is false.
+    fn pane_graphics_queries_enabled(&self) -> bool {
+        if !self.app.state.kitty_graphics_enabled {
+            return false;
+        }
+        let mut active_writers = 0usize;
+        for client in self
+            .clients
+            .values()
+            .filter(|client| client.is_active_shell_client() && client.writer.is_some())
+        {
+            active_writers += 1;
+            if !client.pane_graphics {
+                return false;
+            }
+        }
+        active_writers > 0
+    }
+
+    /// Called only from connection and surface-lease changes, never a frame path.
+    fn refresh_pane_graphics_queries(&self) {
+        crate::kitty_graphics::set_pane_queries_enabled(self.pane_graphics_queries_enabled());
+    }
+
     fn client_supports_direct_graphics(&self, client_id: u64) -> bool {
         self.clients.get(&client_id).is_some_and(|client| {
             client.is_active_shell_client()
@@ -1004,6 +1030,7 @@ impl HeadlessServer {
                 self.send_shell_focus_target(target, crate::ghostty::FocusEvent::Lost);
             }
         }
+        self.refresh_pane_graphics_queries();
         if was_foreground {
             self.promote_latest_remaining_client()
         } else {
@@ -1936,6 +1963,7 @@ impl HeadlessServer {
                 cell_height_px,
                 pixel_mouse,
                 direct_graphics,
+                pane_graphics,
                 endpoint_keybindings,
                 mouse_capture,
                 surface_active,
@@ -1984,6 +2012,7 @@ impl HeadlessServer {
                 );
                 connection.pixel_mouse = pixel_mouse && observed.is_known();
                 connection.direct_graphics = direct_graphics;
+                connection.pane_graphics = pane_graphics && observed.is_known();
                 connection.shell_uses_endpoint_keybindings = endpoint_keybindings;
                 connection.shell_mouse_capture = mouse_capture;
                 connection.shell_surface_active = surface_active;
@@ -2055,6 +2084,7 @@ impl HeadlessServer {
                 connection.shell_agent_questions = Some(question_projection);
                 connection.shell_agent_view = agent_view;
                 self.clients.insert(client_id, connection);
+                self.refresh_pane_graphics_queries();
                 if self.app.state.popup_pane.is_some() && self.popup_owner_tab_id.is_none() {
                     self.popup_owner_tab_id = self.shell_tab_id_for_client(client_id);
                 }

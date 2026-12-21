@@ -97,6 +97,12 @@ glyph_glossary: glyph.Glossary = .empty,
 /// nothing for it. Non-null means a client currently accepts drops.
 kitty_dnd: ?*kitty.dnd.State = null,
 
+/// Optional synchronous filter for Kitty graphics queries. When set and
+/// it returns false, the query receives no response. Uploads and their
+/// acknowledgements, stored images, device attributes and resets are
+/// unaffected.
+kitty_query_filter: ?*const fn () callconv(.c) bool = null,
+
 /// These are just a packed set of flags we may set on the terminal.
 flags: packed struct {
     // This supports a Kitty extension where programs using semantic
@@ -3787,6 +3793,15 @@ pub fn kittyGraphics(
     alloc: Allocator,
     cmd: *kitty.graphics.Command,
 ) ?kitty.graphics.Response {
+    // A host may decline Kitty graphics queries without disabling the
+    // protocol: uploads, their acknowledgements and stored images keep
+    // working while a capability probe sees no positive response.
+    if (cmd.control == .query) {
+        if (self.kitty_query_filter) |filter| {
+            if (!filter()) return null;
+        }
+    }
+
     return kitty.graphics.execute(io_impl, alloc, self, cmd);
 }
 

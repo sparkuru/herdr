@@ -272,3 +272,43 @@ verification:
 (cd vendor/libghostty-vt && zig build test-lib-vt -Dtest-filter='cursorAbsolute keeps the hyperlink when style migration splits the page')
 just maintenance-test
 ```
+
+## 0009 filter Kitty graphics query responses
+
+status: active
+
+patch: `vendor/patches/libghostty-vt/0009-kitty-query-filter.patch`
+
+herdr issue: none; supports pane graphics capability negotiation
+
+upstream discussion: not opened
+
+upstream pr: not opened
+
+vendored base: `44f2a44df7e8c4a0c6df3f7d872ef3d7ead88e51`
+
+local files:
+
+- `vendor/libghostty-vt/include/ghostty/vt/terminal.h`
+- `vendor/libghostty-vt/src/terminal/Terminal.zig`
+- `vendor/libghostty-vt/src/terminal/c/terminal.zig`
+
+reason: A pane can be attached to clients that cannot draw images, or the
+embedding can deliberately disable them, while the running application still
+probes Kitty graphics support and caches a positive answer. The optional
+synchronous filter lets the host decline only the query response.
+Transmissions and their acknowledgements, stored images, device attributes and
+resets keep working. It is a terminal option, so behavior is unchanged when it
+is unset. The option value is declared away from the retained-PNG hunks so
+every tracked patch still reverse-applies independently.
+
+remove when: upstream provides an equivalent way to suppress Kitty graphics
+query responses without disabling the protocol or filtering other responses,
+and Herdr uses it.
+
+verification:
+
+```sh
+just test-one kitty_query_filter
+just maintenance-test
+```
