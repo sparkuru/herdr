@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "核对 index 对面板能力、远端启动及验证的约束"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "核对 development-principles 对面板能力、远端启动及验证的约束"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "核对 development 对面板能力、远端启动及验证的约束"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "核对 architecture 对面板能力、远端启动及验证的约束"}
+{"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "核对 native-uiux 对面板能力、远端启动及验证的约束"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "核对 fork-release 对面板能力、远端启动及验证的约束"}
+{"file": ".trellis/spec/trellis-plus/pane-graphics.md", "reason": "面板图片查询与端点协商约定"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "提交和归档范围、检查及日志规则"}
