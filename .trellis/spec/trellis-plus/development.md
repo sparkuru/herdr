@@ -12,6 +12,31 @@ The editable defaults near the start of `hako` limit each container to 2 CPUs, 4
 
 The full Unix `just check` additionally requires the Windows MSVC cross-toolchain and its SDK license. The wrapper does not silently download or accept that license. If Windows cross-checking is required, install `xwin` in the container and follow the explicit `just setup-windows-cross` process in `AGENTS.md`; its SDK is stored under the container's `.devhome/` and persists between wrapper runs. Do not claim that Linux-only checks cover Windows. Herdr is a terminal program with no evidenced browser preview service; the wrapper publishes no ports, and no `dev.sh` service or `preview.sh` is required.
 
+## Remote development
+
+Use this mode for Linux x86_64 builds and tests when the developer has configured a trusted SSH builder. Keep the SSH alias and expected hostname in local settings such as the ignored `.codex/config.toml`. The coordinating agent supplies them for each invocation. Local `./hako` commands keep their existing behavior.
+
+```bash
+HAKO_REMOTE_HOST=builder HAKO_REMOTE_HOSTNAME=buildbox ./hako remote just hako-test
+HAKO_REMOTE_HOST=builder ./hako remote cargo fmt --all -- --check
+```
+
+The examples use placeholders. `HAKO_REMOTE_HOST` is a required SSH alias. `HAKO_REMOTE_HOSTNAME` optionally checks the result of `hostname` before sync. Use normal SSH host key verification. The local machine needs Bash, Git, sha256sum, SSH and rsync. The builder needs Bash, rsync, flock, Docker and the usual hako prerequisites.
+
+1. Run `./hako remote <command> [args...]` from the checkout. The wrapper checks batch SSH and architecture, creates a private directory, prints its path and syncs the working files selected in `scripts/hako-remote.sh`. This includes staged, unstaged and non-ignored untracked build inputs. Deleted files stay absent. Check the list when adding a build input outside existing paths. Keep credentials, task records and local tool state out of source transfers.
+   For `cargo fmt`, the wrapper limits sync to Rust sources, manifests, lockfile, formatting and toolchain configuration, hako and its setup script. This command does not need the full build tree.
+2. On the first run, optional `HAKO_REMOTE_SEED` names one existing Herdr directory under the builder's home. Only its Cargo registry, Rust toolchains and tools are copied. Without a seed the wrapper initializes missing tools with `./hako setup`. Avoid copying an entire `.devhome`. Each snapshot generates its own UID/GID mapping.
+3. A per-checkout lock serializes cache use. Subsequent runs move the three cache directories and `target` to the new snapshot. Retrieve any needed artifact from the reported path before another run. Snapshots remain on the builder. Local environment overrides are not forwarded to Docker.
+
+| Condition | Expected result |
+| --- | --- |
+| Missing or invalid alias, nested remote or retired release command | Exit 2 before SSH or Docker |
+| Unexpected hostname or platform | Stop before uploading files |
+| SSH or required tools unavailable | Report the prerequisite before considering local fallback |
+| Remote command fails | Preserve its status and diagnose remotely without a local rerun |
+
+For wrapper changes, run `just hako-test` through the remote entry and verify cache reuse on a second invocation. Check that quoted arguments and empty strings survive and a deliberate nonzero exit is propagated. A fresh agent session should select the configured builder for a routine check without a separate source upload.
+
 ## Project checks
 
 - Use `just test-one <filter>` for a focused existing Rust test; `just test` runs the Rust suite and maintenance checks. The recipes are defined in `justfile`. The upstream GitHub workflow tests explicitly skip when this fork's excluded `.github/workflows/` directory is absent; a present but incomplete directory remains an error.

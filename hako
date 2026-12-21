@@ -8,6 +8,7 @@
 #   ./hako cargo build --locked
 #   ./hako just test-one ghostty
 #   ./hako just check
+#   HAKO_REMOTE_HOST=builder ./hako remote just test-one ghostty
 #
 # Herdr is a terminal application: this wrapper does not publish ports or start
 # a service. HAKO_IMAGE can select an equivalent pre-provisioned Rust image.
@@ -29,6 +30,9 @@ step_index=0
 
 usage() {
     printf 'Usage: %s setup | <command> [args...]\n' "${0##*/}"
+    printf '%s\n' 'HAKO_REMOTE_HOST=<ssh-alias> ./hako remote <command> [args...] runs on a Linux x86_64 host.'
+    printf '%s\n' 'HAKO_REMOTE_HOSTNAME optionally verifies hostname before uploading build inputs.'
+    printf '%s\n' 'HAKO_REMOTE_SEED optionally names a first-run cache source under the remote home.'
     printf '%s\n' 'Run setup once to install Zig, just, nextest, Bun and Node into .devhome.'
     printf '%s\n' 'For a local release-mode build, run ./hako cargo build --release --locked.'
     printf 'Limits: %s CPUs, %s memory, %s memory+swap, %s PIDs.\n' \
@@ -100,6 +104,14 @@ main() {
         return 0
     fi
     repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+    if [[ $1 == remote ]]; then
+        shift
+        if (( $# == 0 )) || [[ $1 == remote || $1 == release ]]; then
+            usage >&2
+            return 2
+        fi
+        exec bash "$repo_root/scripts/hako-remote.sh" "$@"
+    fi
 
     if [[ $1 == release ]]; then
         printf '%s\n' '[hako] the fork release wrapper is no longer available; see docs/fork-release.md for build guidance.' >&2
