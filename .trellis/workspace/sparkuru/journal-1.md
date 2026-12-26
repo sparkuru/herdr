@@ -734,3 +734,71 @@ Negotiated Kitty graphics across active clients and verified thumbnail spacing w
 ### Status
 
 [OK] **Completed**
+
+
+## Session 26: Workspace workbench and transfer continuity
+<!-- trellis-session: v=2 fp=a94d4ecf778a409e -->
+
+**Date**: 2026-12-26
+**Task**: Workspace workbench and transfer continuity
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Implemented native transfers, selection, file watching, document editing and Linux continuity. Evidence in .trellis/tasks/archive/2026-12/12-26-workspace-workbench/report.md.
+
+### Main Changes
+
+- Kept generation 1, installed services and user data intact. Catrice herdr1226 reviewed and closed.
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] Linux 4566 passed, 21 skipped. All 9 device file pairs and 14 fault cases passed. Render scaling 7/8, CoW unavailable on the builder.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Await commit alignment. Preserve the separate file-copy and remote image plans.
+
+
+## Session 27: Workspace and 0050 acceptance
+<!-- trellis-session: v=2 fp=4451b9cf9710b776 -->
+
+**Date**: 2026-12-26
+**Task**: Workspace and 0050 acceptance
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Completed the 0050 recovery matrix, Search and reader follow-ups and archived 13 Workspace tasks. See .trellis/tasks/archive/2026-12/12-26-workspace-workbench/report.md.
+
+### Main Changes
+
+- Verified same-root and different-root workspace isolation, separate terminal and file recovery, single publication and unchanged host state.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `82ab9eed` | feat: preserve terminal and transfer continuity and add workspace editing |
+
+### Testing
+
+- [OK] 4571 Nextest cases passed, 21 skipped. Windows lint and 7 docs cases passed after restoring the existing SDK path. All 12 additional SSH fault combinations passed.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Keep desktop file copying separate. The independent native image benchmark still needs a filesystem supporting CoW range cloning.
