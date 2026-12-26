@@ -82,6 +82,8 @@ impl Popup {
 
 #[derive(Clone, Copy)]
 enum Action {
+    Copy,
+    Paste(bool),
     Path(usize),
     Paths,
     Transfer(char),
@@ -134,6 +136,13 @@ impl RemoteBrowser {
             let Some(Row::File(item)) = self.rows.get(index) else {
                 return;
             };
+            if !paths_only && self.local && self.copy.available() {
+                if !item.dir {
+                    entries.push(("Copy", Action::Copy));
+                } else if self.copy.can_paste() {
+                    entries.push(("Paste", Action::Paste(true)));
+                }
+            }
             if !paths_only && idle {
                 if item.dir && self.transfers.upload {
                     entries.push(("Upload here", Action::Transfer('u')));
@@ -158,6 +167,9 @@ impl RemoteBrowser {
             self.selected = index;
             Some(item.clone())
         } else {
+            if self.local && self.copy.can_paste() {
+                entries.push(("Paste", Action::Paste(false)));
+            }
             if idle && self.transfers.upload {
                 entries.push(("Upload to root", Action::Transfer('U')));
             }
@@ -219,7 +231,11 @@ impl RemoteBrowser {
         let action = menu.actions[index];
         let needs_item = matches!(
             action,
-            Action::Path(_) | Action::Paths | Action::Transfer('d' | 'u')
+            Action::Copy
+                | Action::Paste(true)
+                | Action::Path(_)
+                | Action::Paths
+                | Action::Transfer('d' | 'u')
         );
         if menu.pane != self.command_pane
             || (needs_item
@@ -231,6 +247,8 @@ impl RemoteBrowser {
             return self.path_notice("Target changed");
         }
         match action {
+            Action::Copy => self.copy_selected(),
+            Action::Paste(folder) => self.local_paste(folder),
             Action::Paths if self.paths => {
                 self.open_menu(menu.popup.rect.x, menu.popup.rect.y, true);
                 if let Some(child) = &mut self.menu {

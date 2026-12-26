@@ -117,6 +117,109 @@ pub(crate) fn ssh_output_capture() -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+// Windows ssh opens -E exclusively. Pin the directory and keep only a
+// metadata handle to the original file while ssh owns its writer.
+pub(crate) struct SshDiagnosticLog {
+    file: std::fs::File,
+    path: PathBuf,
+    _directory: std::fs::File,
+    // Fields drop in declaration order, so cleanup runs after both handles close.
+    _cleanup: SshLogCleanup,
+}
+
+struct SshLogCleanup {
+    directory: PathBuf,
+}
+
+impl Drop for SshLogCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.directory);
+    }
+}
+
+impl SshDiagnosticLog {
+    pub(crate) fn new() -> std::io::Result<Self> {
+        use ::windows::Win32::System::Com::CoCreateGuid;
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+
+        // SAFETY: CoCreateGuid needs no COM apartment or caller-owned data.
+        let id = unsafe { CoCreateGuid() }
+            .map_err(std::io::Error::other)?
+            .to_u128();
+        let directory =
+            std::path::absolute(std::env::temp_dir())?.join(format!("herdr-ssh-{id:032x}"));
+        create_remote_private_dir(&directory)?;
+        let cleanup = SshLogCleanup { directory };
+        let guard = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&cleanup.directory)?;
+        let metadata = guard.metadata()?;
+        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(std::io::Error::other("invalid SSH diagnostic directory"));
+        }
+        let path = cleanup.directory.join("ssh.log");
+        let file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .attributes(FILE_ATTRIBUTE_TEMPORARY)
+            .open(&path)?;
+        let mut log = Self {
+            file,
+            path,
+            _directory: guard,
+            _cleanup: cleanup,
+        };
+        log.file = log.reopen(0, 0)?;
+        Ok(log)
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    pub(crate) fn file(&self) -> &std::fs::File {
+        &self.file
+    }
+
+    pub(crate) fn reader(&self) -> std::io::Result<std::fs::File> {
+        self.reopen(windows_sys::Win32::Foundation::GENERIC_READ, 0)
+    }
+
+    fn reopen(&self, access: u32, flags: u32) -> std::io::Result<std::fs::File> {
+        use windows_sys::Win32::Storage::FileSystem::{
+            ReOpenFile, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
+        // Never resolve the log name again: it may now refer to another file.
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        let handle = unsafe { ReOpenFile(self.file.as_raw_handle(), access, share, flags) };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        // ReOpenFile returns a new owned handle independent of the original.
+        Ok(unsafe { std::fs::File::from_raw_handle(handle) })
+    }
+}
+
+impl Drop for SshDiagnosticLog {
+    fn drop(&mut self) {
+        use windows_sys::Win32::{
+            Foundation::GENERIC_WRITE,
+            Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE},
+        };
+
+        if let Ok(original) = self.reopen(GENERIC_WRITE | DELETE, FILE_FLAG_DELETE_ON_CLOSE) {
+            let _ = original.set_len(0);
+        }
+    }
+}
+
 pub(crate) struct ChildPipe(std::fs::File);
 
 impl ChildPipe {
@@ -3839,6 +3942,55 @@ mod tests {
             super::prepare_paste_text_for_pty_platform("one\ntwo\r\nthree\rfour".to_owned()),
             "one\r\ntwo\r\nthree\rfour"
         );
+    }
+
+    #[test]
+    fn ssh_diagnostic_log_allows_exclusive_writer_and_cleans_up() {
+        use std::io::Write as _;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let log = super::SshDiagnosticLog::new().unwrap();
+        let path = log.path().to_owned();
+        let directory = path.parent().unwrap();
+        let mut writer = fs::OpenOptions::new()
+            .append(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let warning = b"Host key verification failed.";
+        writer.write_all(warning).unwrap();
+        assert_eq!(log.file().metadata().unwrap().len(), warning.len() as u64);
+        drop(writer);
+        let diagnostic = std::io::read_to_string(log.reader().unwrap()).unwrap();
+        assert_eq!(diagnostic, "Host key verification failed.");
+        drop(log);
+        assert!(!directory.try_exists().unwrap());
+    }
+
+    #[test]
+    fn ssh_diagnostic_log_never_reads_or_removes_a_replacement() {
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+        let log = super::SshDiagnosticLog::new().unwrap();
+        let path = log.path().to_owned();
+        let directory = path.parent().unwrap();
+        fs::write(&path, b"original").unwrap();
+        if let Err(error) = fs::rename(&path, directory.join("original")) {
+            assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+            let diagnostic = std::io::read_to_string(log.reader().unwrap()).unwrap();
+            assert_eq!(diagnostic, "original");
+            drop(log);
+            assert!(!directory.try_exists().unwrap());
+            return;
+        }
+        fs::write(&path, b"replacement").unwrap();
+        let diagnostic = std::io::read_to_string(log.reader().unwrap()).unwrap();
+        assert_eq!(diagnostic, "original");
+        drop(log);
+        assert_eq!(fs::read(&path).unwrap(), b"replacement");
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(directory).unwrap();
     }
 
     #[test]

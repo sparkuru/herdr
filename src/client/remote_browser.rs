@@ -18,7 +18,8 @@ use unicode_width::UnicodeWidthStr;
 mod actions;
 mod diff;
 mod drag;
-mod image;
+pub(super) mod image;
+mod local_copy;
 mod menu;
 mod refresh;
 mod search;
@@ -104,6 +105,8 @@ impl Row {
 #[derive(Default)]
 pub(super) struct RemoteBrowser {
     pub(super) local: bool,
+    pub(super) copy_token: Option<u64>,
+    copy: local_copy::Panel,
     transfers: transfer::Transfers,
     root: String,
     actions: actions::Actions,
@@ -111,6 +114,7 @@ pub(super) struct RemoteBrowser {
     local_image: Option<String>,
     pub(super) images: bool,
     pub(super) image_chunks: bool,
+    pub(super) gif: bool,
     loading_image: Option<image::Loading>,
     image_status: Option<(String, String)>,
     remote_image: Option<(String, super::shell::preview::RemoteImage)>,
@@ -415,7 +419,12 @@ impl RemoteBrowser {
         self.reading = self.loading_diff
             || matches!(
                 query,
-                Some(Query::Read { .. } | Query::Image { .. } | Query::ImageChunk { .. })
+                Some(
+                    Query::Read { .. }
+                        | Query::Image { .. }
+                        | Query::ImageChunk { .. }
+                        | Query::GifChunk { .. }
+                )
             );
         self.loading_image = None;
         self.image_status = None;
@@ -536,6 +545,17 @@ impl RemoteBrowser {
         self.message = None;
         self.reading = false;
         match (query, result) {
+            (Query::Read { path }, Err(error)) => {
+                self.match_line = None;
+                let mut title = self.document_title(clean(&path));
+                let mut message = format!("Read file: {}", clean(&error));
+                if let Some(reason) = self.read_only_reason.take() {
+                    message.push_str(&format!(". {reason}"));
+                }
+                title.read_only_reason = Some(message.clone());
+                self.error(message);
+                self.preview = Some((title, String::new(), 1));
+            }
             (_, Err(error)) => self.error(error),
             (Query::List { path, offset }, Ok(Data::List { items, more })) => {
                 self.insert_page(path, offset, items, more);
@@ -549,14 +569,20 @@ impl RemoteBrowser {
                 ));
             }
             (
-                Query::ImageChunk { path, offset },
+                Query::ImageChunk { path, offset } | Query::GifChunk { path, offset },
                 Ok(Data::ImageChunk {
                     modified,
                     base64,
                     total,
                     offset: received,
                 }),
-            ) if self.image_chunks && !self.local => {
+            ) if !self.local
+                && (if super::shell::preview::gif_path(&path) {
+                    self.gif
+                } else {
+                    self.image_chunks
+                }) =>
+            {
                 if let Err(error) =
                     self.receive_image_chunk(path, offset, received, total, modified, base64)
                 {
@@ -584,10 +610,20 @@ impl RemoteBrowser {
                 }
                 let mut text = lines.join("\n");
                 text.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
-                self.preview = Some((title, text, line.unwrap_or(1)));
-                if let Some(reason) = self.read_only_reason.take() {
+                let reason = self.read_only_reason.take();
+                title.read_only_reason = if truncated {
+                    let mut message = String::from("Truncated preview cannot be edited");
+                    if let Some(reason) = reason {
+                        message.push_str(&format!(". {reason}"));
+                    }
+                    Some(message)
+                } else {
+                    reason
+                };
+                if let Some(reason) = &title.read_only_reason {
                     self.path_notice(&format!("Read only · {reason}"));
                 }
+                self.preview = Some((title, text, line.unwrap_or(1)));
             }
             (Query::Git, Ok(Data::Git { changes })) => self.update_git(changes),
             (
@@ -712,7 +748,10 @@ impl RemoteBrowser {
                     if self.local {
                         self.replace(None);
                         self.local_image = Some(path);
-                    } else if self.images || self.image_chunks {
+                    } else if self.images
+                        || self.image_chunks
+                        || super::shell::preview::gif_path(&path)
+                    {
                         self.start_remote_image(path);
                     } else {
                         self.replace(None);
@@ -735,12 +774,18 @@ impl RemoteBrowser {
         &self.root
     }
 
-    pub(super) fn take_editable_read(&mut self) -> bool {
-        std::mem::take(&mut self.editable_read)
+    pub(super) fn take_editable_read(&mut self, supported: bool) -> bool {
+        if !std::mem::take(&mut self.editable_read) {
+            return false;
+        }
+        if !supported {
+            self.read_only_reason = Some("Server does not support editing".into());
+        }
+        supported
     }
 
     pub(super) fn read_only_fallback(&mut self, path: String, reason: String) {
-        self.read_only_reason = Some(reason);
+        self.read_only_reason = Some(clean(&reason));
         self.pending = Some(Query::Read { path });
         self.path_notice("Read only · loading preview");
     }
@@ -1000,6 +1045,10 @@ impl RemoteBrowser {
             if id != INSTANCE || !self.visible() {
                 continue;
             }
+            if self.copy.open() {
+                self.copy_input(event);
+                continue;
+            }
             if self.menu.is_some() {
                 self.menu_input(event);
                 continue;
@@ -1094,6 +1143,7 @@ impl RemoteBrowser {
                 Event::Paste(s) if self.mode == Mode::Search || self.pin_prompt.is_some() => {
                     self.text(&s)
                 }
+                Event::Paste(text) if self.local => self.local_drop(&text),
                 Event::Paste(text) => self.offer_folder_drop(&text),
                 event @ Event::Mouse { .. } if self.transfers.editing() => {
                     self.transfer_prompt_mouse(event)
@@ -1210,6 +1260,7 @@ impl RemoteBrowser {
                 self.hide_workspace();
             }
         }
+        self.drive_copy(shell);
         let Some(dim) = surface else {
             return;
         };
@@ -1249,7 +1300,9 @@ impl RemoteBrowser {
         {
             self.replace(None);
         }
-        if std::mem::take(&mut self.clear_preview) {
+        if std::mem::take(&mut self.clear_preview)
+            && (!shell.link_preview_visible() || shell.dock_is_focused())
+        {
             shell.clear_file_preview();
             outcome.repaint = true;
         }
@@ -1308,17 +1361,21 @@ impl RemoteBrowser {
         let frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
         shell.set_remote_dock_frame(
             Some(frame),
-            self.menu_open(),
+            self.menu_open() || self.copy.open(),
             self.draggable_divider(),
-            self.transfers.editing(),
+            self.transfers.editing() || self.copy.open(),
         );
-        if self.paths {
+        if self.paths && !self.copy.open() {
             shell.set_dock_file_rows(self.tree_rows());
         }
         outcome.repaint = true;
     }
 
     fn draw(&mut self, buffer: &mut Buffer, palette: &Palette, normal: Style) {
+        if self.copy.open() {
+            self.copy.draw(buffer, palette, normal);
+            return;
+        }
         let area = buffer.area;
         let accent = normal.fg(palette.accent).add_modifier(Modifier::BOLD);
         let muted = normal.fg(palette.overlay1);
@@ -1525,6 +1582,7 @@ impl RemoteBrowser {
 pub(crate) struct DocumentTitle {
     pub(crate) key: String,
     pub(crate) display: String,
+    pub(crate) read_only_reason: Option<String>,
 }
 
 impl RemoteBrowser {
@@ -1539,7 +1597,11 @@ impl RemoteBrowser {
         } else {
             format!("{}/{}", root.trim_end_matches('/'), clean(&key))
         };
-        DocumentTitle { key, display }
+        DocumentTitle {
+            key,
+            display,
+            read_only_reason: None,
+        }
     }
 }
 
@@ -1549,6 +1611,7 @@ impl From<&str> for DocumentTitle {
         Self {
             key: key.into(),
             display: key.into(),
+            read_only_reason: None,
         }
     }
 }
@@ -1623,6 +1686,37 @@ fn draw_summary(
 }
 
 #[cfg(test)]
+pub(super) fn preview_reply(
+    open_error: Option<&str>,
+    read: Result<Data, String>,
+) -> (DocumentTitle, String, usize) {
+    let mut browser = RemoteBrowser {
+        size: Some(ClientSurfaceSize { cols: 30, rows: 12 }),
+        files: true,
+        read: true,
+        ..Default::default()
+    };
+    browser.rows.push(Row::File(Item {
+        path: "doc".into(),
+        dir: false,
+    }));
+    browser.activate();
+    let query = browser.next_query().unwrap();
+    assert!(matches!(query, Query::Read { .. }));
+    let query = if let Some(reason) = open_error {
+        assert!(browser.take_editable_read(true));
+        browser.read_only_fallback("doc".into(), reason.into());
+        assert!(!browser.take_editable_read(true));
+        browser.next_query().unwrap()
+    } else {
+        assert!(!browser.take_editable_read(false));
+        query
+    };
+    browser.receive(query, read);
+    browser.preview.take().unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1661,13 +1755,33 @@ mod tests {
     }
 
     #[test]
+    fn remote_workspace_edit_replacement_drops_pending_read_only_reason() {
+        let mut b = browser();
+        b.read_only_fallback("first".into(), "Permission denied".into());
+        b.rows.push(Row::File(file("second", false)));
+        b.activate();
+        assert!(b.take_editable_read(true));
+        let query = b.next_query().unwrap();
+        b.receive(
+            query,
+            Ok(Data::Text {
+                lines: vec!["second".into()],
+                truncated: false,
+            }),
+        );
+        let (title, _, _) = b.preview.take().unwrap();
+        assert_eq!(title.key, "second");
+        assert!(title.read_only_reason.is_none());
+    }
+
+    #[test]
     fn remote_workspace_edit_search_position_and_git_read_only() {
         let mut b = browser();
         b.mode = Mode::Search;
         b.highlight = Some(regex::Regex::new("needle").unwrap());
         b.rows.push(Row::Match("doc".into(), 2, "needle".into()));
         b.activate();
-        assert!(b.take_editable_read());
+        assert!(b.take_editable_read(true));
         let bytes = "first\r\n中e\u{301}🙂needle".as_bytes();
         assert_eq!(b.document_position(bytes).unwrap(), (2, 4));
         b.activate();
@@ -1677,7 +1791,7 @@ mod tests {
         for supported in [false, true] {
             b.set_diff_support(supported);
             b.activate();
-            assert!(!b.take_editable_read());
+            assert!(!b.take_editable_read(true));
         }
     }
 

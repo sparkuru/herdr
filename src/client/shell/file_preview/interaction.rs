@@ -14,6 +14,7 @@ pub(super) enum Popup {
     Language,
     Encoding,
     Confirm,
+    Notice(u16),
 }
 
 impl Popup {
@@ -284,6 +285,7 @@ impl Reader {
 
     fn open(&mut self, popup: Popup) {
         self.doc.break_group();
+        self.drag = None;
         self.return_to = if popup.menu() && self.popup.search() {
             self.popup
         } else {
@@ -326,11 +328,97 @@ impl Reader {
         Intent::Handled
     }
 
+    fn explain_read_only(&mut self) {
+        if self.doc.saving() {
+            self.doc.message = "Waiting for save receipt".into();
+        } else if self.diff.is_some() {
+            self.doc.message = "Diff previews are read only".into();
+        } else if let Some(reason) = &self.read_only_reason {
+            self.doc.message.clone_from(reason);
+        } else if self.path.starts_with("[truncated] ") {
+            if !self.doc.message.starts_with("Truncated preview") {
+                let reason = self.doc.message.trim();
+                self.doc.message = format!("Truncated preview cannot be edited. {reason}")
+                    .trim_end()
+                    .to_owned();
+            }
+        } else if self.doc.message.is_empty() || self.doc.message == "Read only" {
+            self.doc.message = "Read-only preview. No editable source from this server".into();
+        }
+        self.open(Popup::Notice(0));
+    }
+
+    fn dismiss_notice(&mut self) {
+        self.popup = Popup::None;
+        self.doc.message.clear();
+    }
+
+    fn notice(&self) -> ratatui::widgets::Paragraph<'_> {
+        ratatui::widgets::Paragraph::new(self.doc.message.as_str())
+            .wrap(ratatui::widgets::Wrap { trim: false })
+    }
+
+    fn scroll_notice(&mut self, delta: i32) {
+        if let Popup::Notice(top) = self.popup {
+            let last = self
+                .notice()
+                .line_count(self.width.max(1))
+                .saturating_sub(self.height)
+                .min(u16::MAX as usize) as u16;
+            self.popup =
+                Popup::Notice((i32::from(top.min(last)) + delta).clamp(0, i32::from(last)) as u16);
+        }
+    }
+
+    pub(super) fn paint_notice(&self, buf: &mut Buffer, body: Rect, p: &Palette) {
+        let top = match self.popup {
+            Popup::Notice(top) => top,
+            Popup::None if self.save_error() => 0,
+            _ => return,
+        };
+        if body.is_empty() {
+            return;
+        }
+        let notice = self.notice();
+        let count = notice.line_count(body.width);
+        let rows = count.min(usize::from(body.height)) as u16;
+        let last = count.saturating_sub(usize::from(rows));
+        let offset = usize::from(top).min(last) as u16;
+        let area = Rect::new(body.x, body.y, body.width, rows);
+        ratatui::widgets::Clear.render(area, buf);
+        notice
+            .style(Style::default().fg(p.yellow).bg(p.surface1))
+            .scroll((offset, 0))
+            .render(area, buf);
+        if last > 0 {
+            let x = body.x.saturating_sub(1);
+            if offset > 0 {
+                buf[(x, area.y)].set_symbol("↑").set_fg(p.yellow);
+            }
+            if usize::from(offset) < last {
+                buf[(x, area.bottom() - 1)].set_symbol("↓").set_fg(p.yellow);
+            }
+        }
+    }
+
+    pub(super) fn save_error(&self) -> bool {
+        self.doc.dirty
+            && (self.doc.message.starts_with("Save failed:")
+                || self.doc.message == "Invalid save receipt")
+    }
+
     fn activate(&mut self, action: Action) -> Intent {
         use Action::*;
         self.doc.break_group();
         match action {
             Close => return self.close(),
+            Details => {
+                if self.read_only_reason.is_some() {
+                    self.explain_read_only();
+                } else {
+                    self.open(Popup::Notice(0));
+                }
+            }
             Cancel => self.popup = std::mem::take(&mut self.return_to),
             ToggleReplace if self.doc.editable() => {
                 self.popup = if self.popup.replace() {
@@ -363,7 +451,7 @@ impl Reader {
                 self.popup = Popup::None;
             }
             Edit | Encoding if !self.doc.writable() => {
-                self.doc.message = "Requires complete versioned source".into();
+                self.explain_read_only();
             }
             Find => self.open(Popup::Find),
             Language => self.open(Popup::Language),
@@ -451,7 +539,10 @@ impl Reader {
             let before = field.clone();
             field.insert(value);
             self.field_changed(before);
-        } else if self.popup == Popup::None && !value.is_empty() {
+        } else if self.popup == Popup::None
+            && !value.is_empty()
+            && (self.doc.editable() || self.doc.message.is_empty())
+        {
             self.insert(value, false);
         }
     }
@@ -469,6 +560,25 @@ impl Reader {
 
     pub(super) fn key(&mut self, key: &TerminalKey) -> Intent {
         if key.kind == KeyEventKind::Release {
+            return Intent::Handled;
+        }
+        if matches!(self.popup, Popup::Notice(_)) {
+            match key.code {
+                KeyCode::Up => self.scroll_notice(-1),
+                KeyCode::Down => self.scroll_notice(1),
+                KeyCode::PageUp => self.scroll_notice(-(self.height as i32)),
+                KeyCode::PageDown => self.scroll_notice(self.height as i32),
+                KeyCode::Esc | KeyCode::Enter | KeyCode::F(1) => self.dismiss_notice(),
+                _ => {}
+            }
+            return Intent::Handled;
+        }
+        if key.code == KeyCode::F(1) && self.popup == Popup::None {
+            if !self.doc.writable() {
+                self.explain_read_only();
+            } else if !self.doc.message.is_empty() {
+                self.open(Popup::Notice(0));
+            }
             return Intent::Handled;
         }
         self.doc.message.clear();
@@ -745,6 +855,15 @@ impl Reader {
         let x = event.column.saturating_sub(area.x);
         let y = event.row.saturating_sub(area.y);
         let hit = layout.hit(x, y);
+        if matches!(self.popup, Popup::Notice(_)) {
+            match event.kind {
+                MouseEventKind::ScrollUp => self.scroll_notice(-1),
+                MouseEventKind::ScrollDown => self.scroll_notice(1),
+                MouseEventKind::Down(MouseButton::Left) => self.dismiss_notice(),
+                _ => {}
+            }
+            return Intent::Handled;
+        }
         match event.kind {
             MouseEventKind::Moved => {
                 self.hover = hit.map(|(a, _)| a);
@@ -761,7 +880,17 @@ impl Reader {
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.doc.break_group();
-                self.doc.message.clear();
+                if self.popup == Popup::None
+                    && hit.is_none()
+                    && (y == 0 || y == bounds.height - 1)
+                    && !self.doc.message.is_empty()
+                {
+                    self.open(Popup::Notice(0));
+                    return Intent::Handled;
+                }
+                if !matches!(hit, Some((Action::Details, _))) {
+                    self.doc.message.clear();
+                }
                 self.drag = None;
                 self.goal = None;
                 if (self.popup.menu() || self.popup == Popup::Confirm)

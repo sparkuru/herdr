@@ -110,27 +110,29 @@ impl io::Write for CancellablePipe {
 }
 
 // A redirected Windows OpenSSH process can stall closing either output
-// pipe. These stdin-free probes have no streaming consumer. Read the two
-// exclusive files separately after exit, keeping the usual deadline.
+// pipe. Keep stdout separate and charge both stderr and the OpenSSH -E
+// log to the same diagnostic budget, including writes just before exit.
 #[cfg(any(windows, test))]
 pub(super) fn run_with_capture(
     command: &mut std::process::Command,
     timeout: Duration,
     cancelled: Arc<AtomicBool>,
     files: [std::fs::File; 2],
+    log: &std::fs::File,
+    log_reader: impl FnOnce() -> io::Result<std::fs::File>,
 ) -> io::Result<Output> {
     use std::io::Seek as _;
 
     const LIMIT: u64 = 16 * 1024 * 1024;
     let too_large = || io::Error::new(io::ErrorKind::InvalidData, "SSH command output too large");
-    let read = |mut file: std::fs::File| -> io::Result<Vec<u8>> {
+    let append = |mut file: &std::fs::File, bytes: &mut Vec<u8>| -> io::Result<()> {
         file.rewind()?;
-        let mut bytes = Vec::new();
-        file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        let remaining = LIMIT + 1 - bytes.len() as u64;
+        file.take(remaining).read_to_end(bytes)?;
         if bytes.len() as u64 > LIMIT {
             return Err(too_large());
         }
-        Ok(bytes)
+        Ok(())
     };
     let [stdout, stderr] = files;
     command
@@ -142,15 +144,30 @@ pub(super) fn run_with_capture(
     let control = PipeControl::new(cancelled);
     loop {
         control.check()?;
-        if stdout.metadata()?.len() > LIMIT || stderr.metadata()?.len() > LIMIT {
+        let diagnostics = stderr
+            .metadata()?
+            .len()
+            .saturating_add(log.metadata()?.len());
+        if stdout.metadata()?.len() > LIMIT || diagnostics > LIMIT {
             return Err(too_large());
         }
         if let Some(status) = child.0.try_wait()? {
-            return Ok(Output {
+            let mut output = Output {
                 status,
-                stdout: read(stdout)?,
-                stderr: read(stderr)?,
-            });
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            };
+            append(&stdout, &mut output.stdout)?;
+            append(&stderr, &mut output.stderr)?;
+            let log = log_reader()?;
+            if !output.stderr.is_empty()
+                && !output.stderr.ends_with(b"\n")
+                && log.metadata()?.len() > 0
+            {
+                output.stderr.push(b'\n');
+            }
+            append(&log, &mut output.stderr)?;
+            return Ok(output);
         }
         if Instant::now() >= deadline {
             return Err(io::Error::new(
@@ -443,6 +460,8 @@ pub(in crate::remote) mod tests {
     #[test]
     fn file_capture_rewinds_stdout_and_preserves_stderr() {
         let fixture = PipeFixture::new("exit");
+        let mut log = std::fs::File::create_new(fixture.root.join("ssh.log")).unwrap();
+        log.write_all(b"Host key verification failed.").unwrap();
         let output = run_with_capture(
             &mut fixture.command(),
             Duration::from_secs(5),
@@ -451,11 +470,15 @@ pub(in crate::remote) mod tests {
                 std::fs::File::create_new(fixture.root.join("stdout")).unwrap(),
                 std::fs::File::create_new(fixture.root.join("stderr")).unwrap(),
             ],
+            &log,
+            || log.try_clone(),
         )
         .unwrap();
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).contains("final child output"));
         assert!(String::from_utf8_lossy(&output.stderr).contains("Permission denied (publickey)"));
+        assert!(output.stderr.ends_with(b"Host key verification failed."));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("Host key"));
     }
 
     #[test]

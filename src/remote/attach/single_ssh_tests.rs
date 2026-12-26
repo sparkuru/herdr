@@ -12,6 +12,143 @@ fn session() -> Session {
     Session::start(sh_command()).expect("start local /bin/sh control session")
 }
 
+fn saved_status(
+    ssh: &super::super::RemoteSsh,
+    reply: &str,
+    saved: bool,
+) -> io::Result<super::super::RemoteServerStatus> {
+    use super::super::{
+        remote_server_status, shell_quote, ManagedSshConfigDirectory, RemoteHerdr, RemotePlatform,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = ManagedSshConfigDirectory(crate::platform::create_remote_ssh_config_dir("ctl")?);
+    let path = dir.0.join("helper");
+    let remote = RemoteHerdr::for_platform(RemotePlatform {
+        os: "linux",
+        arch: "x86_64",
+    })
+    .with_posix_path(path.to_str().expect("fixture path"));
+    let helper = r#"
+        case "$*" in
+            'status client --json')
+                case "$reply" in
+                    legacy) echo '{"version":"0050","endpoint_protocol_generation":1}' ;;
+                    disabled) echo '{"version":"0050","remote_endpoint_probe_v1":false}' ;;
+                    invalid-status) echo '{}' ;;
+                    *) echo '{"endpoint_protocol_generation":1,"remote_endpoint_probe_v1":true}' ;;
+                esac ;;
+            '--session work status server --json')
+                echo '{"running":true,"capabilities":{"live_handoff":false,"endpoint_protocol_generation":1,"surface_interest":true,"health_check":true}}' ;;
+            '--session work remote-client-bridge --probe-endpoint-v1')
+                test "$reply" != unsupported || exit 2
+                printf '%s' "$reply" ;;
+            *) exit 3 ;;
+        esac
+    "#;
+    let script = format!("#!/bin/sh\nreply={}\n{helper}", shell_quote(reply));
+    std::fs::write(&path, script)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+    remote_server_status(ssh, &remote, saved)
+}
+
+#[test]
+fn saved_endpoint_probe_selects_legacy_batch_bridge_only_without_advertisement() {
+    use super::super::{shell_quote, write_managed_ssh_config, RemoteSsh};
+
+    let mut ssh = RemoteSsh::new("probe.invalid".into(), false, "work".into());
+    let config = write_managed_ssh_config("probe.invalid", None).expect("isolated config");
+    let path = &config.options.config_path;
+    let marker = path.with_file_name("bridge-attempt");
+    let proxy = format!("touch {}; exit 1", shell_quote(&marker.to_string_lossy()));
+    std::fs::write(
+        path,
+        format!(
+            "Host *\n  ProxyCommand /bin/sh -c {}\n",
+            shell_quote(&proxy)
+        ),
+    )
+    .expect("configure refusing bridge");
+    ssh.managed_config = Some(config);
+    ssh.single = Some(std::cell::RefCell::new(session()));
+    for reply in ["legacy", "disabled"] {
+        saved_status(&ssh, reply, true).expect_err("proxy refuses bridge");
+        std::fs::remove_file(&marker).expect("legacy helper must use the SSH bridge");
+    }
+    for reply in ["unsupported", "invalid", "invalid-status"] {
+        saved_status(&ssh, reply, true).expect_err("probe must fail closed");
+        assert!(!marker.exists(), "unexpected second SSH for {reply}");
+    }
+}
+
+#[test]
+fn saved_endpoint_probe_uses_live_features_and_keeps_the_bridge_child() {
+    use super::super::{RemoteServerStatus, RemoteSsh};
+
+    let mut ssh = RemoteSsh::new("test.invalid".into(), false, "work".into());
+    let channel = session();
+    let pid = channel.child.0.id();
+    ssh.single = Some(std::cell::RefCell::new(channel));
+    for (missing, surface, health) in [
+        ("client_shell.surface.set", false, true),
+        ("surface_interest", false, true),
+        ("presentation_effects_fence", false, true),
+        ("health_check", true, false),
+        ("", true, true),
+    ] {
+        let mut methods = vec!["client_shell.surface.set"];
+        let mut capabilities = vec![
+            "surface_interest",
+            "presentation_effects_fence",
+            "health_check",
+        ];
+        methods.retain(|name| *name != missing);
+        capabilities.retain(|name| *name != missing);
+        let live = serde_json::json!({
+            "session": "work",
+            "generation": 1,
+            "methods": methods,
+            "capabilities": capabilities
+        });
+        let status = saved_status(&ssh, &live.to_string(), true).expect("probe");
+        assert!(matches!(
+            status,
+            RemoteServerStatus::Running { surface_interest, health_check, .. }
+                if surface_interest == surface && health_check == health
+        ));
+    }
+    let channel = ssh
+        .single
+        .take()
+        .expect("authenticated channel")
+        .into_inner();
+    let mut child = channel.into_bridge("printf first").expect("bridge");
+    assert_eq!(child.0.id(), pid);
+    let mut first = [0; 5];
+    let mut stdout = child.0.stdout.take().expect("bridge stdout");
+    stdout.read_exact(&mut first).expect("first bridge frame");
+    assert_eq!(&first, b"first");
+}
+
+#[test]
+fn saved_endpoint_probe_fails_closed_only_when_required() {
+    use super::super::{is_ssh_connection_failure, RemoteSsh};
+
+    let mut ssh = RemoteSsh::new("test.invalid".into(), false, "work".into());
+    ssh.single = Some(std::cell::RefCell::new(session()));
+    saved_status(&ssh, "unsupported", false).expect("ordinary attach skips the probe");
+    for reply in [
+        "unsupported",
+        "invalid",
+        r#"{"generation":1,"session":"work","methods":[]}"#,
+        r#"{"generation":2,"session":"work","methods":[],"capabilities":[]}"#,
+        r#"{"generation":1,"session":"other","methods":[],"capabilities":[]}"#,
+    ] {
+        let error = saved_status(&ssh, reply, true).expect_err("must stop before install");
+        assert!(is_ssh_connection_failure(&error));
+    }
+}
+
 /// `tempfile` is not a dependency of this project, so an unlinked std file
 /// provides the same anonymous, automatically reclaimed payload storage on the
 /// Unix-only test target.

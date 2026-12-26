@@ -1165,12 +1165,17 @@ impl RemoteSsh {
     }
 
     fn command(&self) -> Command {
+        let mut command = self.command_options();
+        command.arg("-T").arg(&self.target);
+        command
+    }
+
+    fn command_options(&self) -> Command {
         let mut command = self.base_command();
         if self.noninteractive {
             apply_noninteractive_ssh_options(&mut command);
         }
         apply_identity_control_isolation(&mut command, self.identity(), self.options());
-        command.arg("-T").arg(&self.target);
         command
     }
 
@@ -1236,16 +1241,16 @@ impl RemoteSsh {
         if let Some(session) = &self.single {
             return normalize_remote_output(session.borrow_mut().execute(remote_command, None)?);
         }
-        let mut command = self.command();
-        command
-            // Windows OpenSSH can still read the console with stdin redirected to NUL.
-            .arg("-n")
-            .arg(remote_command)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
         #[cfg(windows)]
         if self.noninteractive && crate::platform::ssh_stdio_redirected() {
+            // Windows OpenSSH can stall mid host-key warning even with file-backed stderr.
+            let log = crate::platform::SshDiagnosticLog::new()?;
+            let mut command = self.command_options();
+            command
+                .args(["-n", "-T", "-E"])
+                .arg(log.path())
+                .arg(&self.target)
+                .arg(remote_command);
             let output = super::process::run_with_capture(
                 &mut command,
                 NONINTERACTIVE_SSH_COMMAND_TIMEOUT,
@@ -1254,9 +1259,19 @@ impl RemoteSsh {
                     crate::platform::ssh_output_capture()?,
                     crate::platform::ssh_output_capture()?,
                 ],
+                log.file(),
+                || log.reader(),
             )?;
             return normalize_remote_output(output);
         }
+        let mut command = self.command();
+        command
+            // Windows OpenSSH can still read the console with stdin redirected to NUL.
+            .arg("-n")
+            .arg(remote_command)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let output = if self.noninteractive {
             wait_with_output_timeout(
                 command.spawn()?,
@@ -2742,6 +2757,45 @@ fn probe_remote_endpoint(
     ssh: &RemoteSsh,
     remote_herdr: &RemoteHerdr,
 ) -> io::Result<crate::client::endpoint::EndpointNegotiation> {
+    // Select once, before attempting either handshake. Inspect the exact helper
+    // here because pre-install inspection may use a different binary.
+    let inline = if ssh.single.is_some() {
+        remote_client_status(ssh, remote_herdr)
+            .map_err(endpoint_probe_error)?
+            .ok_or_else(|| endpoint_probe_error("missing client status"))?
+            .remote_endpoint_probe_v1
+    } else {
+        false
+    };
+    if inline {
+        // Keep the authenticated child available for the first interactive bridge.
+        // A failed live probe must also stop the pre-install path, not invite an
+        // install or silently retry through a second SSH process.
+        let command = remote_herdr.executable.session_command(
+            &ssh.session_name,
+            &["remote-client-bridge", super::host::PROBE_OPTION],
+        );
+        let output = ssh
+            .shell_output(&remote_herdr.platform, &command)
+            .map_err(endpoint_probe_error)?;
+        if !output.status.success() {
+            return Err(endpoint_probe_error(format_args!(
+                "remote helper unavailable or handshake rejected ({})",
+                output.status
+            )));
+        }
+        let probe: super::host::EndpointProbe = serde_json::from_slice(&output.stdout)
+            .map_err(|_| endpoint_probe_error("invalid probe response"))?;
+        if probe.generation != crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION
+            || probe.session != ssh.session_name
+        {
+            return Err(endpoint_probe_error("generation or session mismatch"));
+        }
+        return Ok(crate::client::endpoint::EndpointNegotiation::new(
+            probe.methods,
+            probe.capabilities,
+        ));
+    }
     let path = local_forward_socket_path(ssh.target(), &ssh.session_name);
     let bridge = SshStdioBridge::start(
         ssh.target.clone(),
@@ -2762,6 +2816,13 @@ fn probe_remote_endpoint(
     }
 }
 
+fn endpoint_probe_error(detail: impl std::fmt::Display) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::ConnectionAborted,
+        format!("remote live endpoint probe failed: {detail}"),
+    )
+}
+
 #[derive(Debug, Deserialize)]
 struct RemoteClientStatusJson {
     #[serde(default)]
@@ -2776,6 +2837,8 @@ struct RemoteClientStatusJson {
     remote_host_bridge: bool,
     #[serde(default)]
     remote_bridge_idle_timeout: bool,
+    #[serde(default)]
+    remote_endpoint_probe_v1: bool,
 }
 
 impl RemoteClientStatusJson {
@@ -5102,6 +5165,7 @@ mod tests {
             ],
             remote_host_bridge: false,
             remote_bridge_idle_timeout: false,
+            remote_endpoint_probe_v1: false,
         };
         assert!(status.supports_endpoint_requirement(&linux, true));
         for index in 0..status.endpoint_capabilities.len() {

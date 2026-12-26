@@ -4,36 +4,33 @@ use crate::client::shell::preview::RemoteImage;
 use crate::protocol::files::{IMAGE_CHUNK_SIZE, IMAGE_TOTAL_LIMIT};
 use base64::{engine::general_purpose::STANDARD, Engine};
 
-pub(super) struct Loading {
+#[derive(Default)]
+pub(in crate::client) struct Loading {
     pub(super) path: String,
     total: Option<u64>,
     modified: Option<std::time::Duration>,
     bytes: Vec<u8>,
 }
 
-impl RemoteBrowser {
-    pub(super) fn start_remote_image(&mut self, path: String) {
-        let query = if self.image_chunks {
-            Query::ImageChunk {
-                path: path.clone(),
-                offset: 0,
-            }
-        } else {
-            Query::Image { path: path.clone() }
-        };
-        self.replace(Some(query));
-        self.image_status = Some((clean(&path), "Loading remote image…".into()));
-        self.loading_image = Some(Loading {
+impl Loading {
+    pub(in crate::client) fn new(path: String) -> Self {
+        Self {
             path,
-            total: None,
-            modified: None,
-            bytes: Vec::new(),
-        });
+            ..Default::default()
+        }
     }
-
-    pub(super) fn receive_image_chunk(
+    pub(in crate::client) fn offset(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+    pub(in crate::client) fn complete(&self) -> bool {
+        self.total == Some(self.offset())
+    }
+    pub(in crate::client) fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+    pub(in crate::client) fn append(
         &mut self,
-        path: String,
+        path: &str,
         offset: u64,
         received: u64,
         total: u64,
@@ -41,19 +38,18 @@ impl RemoteBrowser {
         base64: String,
     ) -> Result<(), &'static str> {
         const INVALID: &str = "Invalid remote image chunk";
-        let load = self.loading_image.as_mut().ok_or(INVALID)?;
         if total > IMAGE_TOTAL_LIMIT as u64 {
             return Err("Remote image exceeds the 10 MiB preview limit");
         }
-        if load
+        if self
             .total
-            .is_some_and(|size| size != total || load.modified != modified)
+            .is_some_and(|size| size != total || self.modified != modified)
         {
             return Err("Image changed, reopen it");
         }
-        if load.path != path
+        if self.path != path
             || received != offset
-            || offset != load.bytes.len() as u64
+            || offset != self.bytes.len() as u64
             || offset >= total
         {
             return Err(INVALID);
@@ -66,18 +62,67 @@ impl RemoteBrowser {
         if chunk.len() != expected {
             return Err(INVALID);
         }
-        if load.total.is_none() {
-            load.total = Some(total);
-            load.modified = modified;
-            load.bytes.reserve_exact(total as usize);
+        if self.total.is_none() {
+            self.total = Some(total);
+            self.modified = modified;
+            self.bytes.reserve_exact(total as usize);
         }
-        load.bytes.extend_from_slice(&chunk);
+        self.bytes.extend_from_slice(&chunk);
+        Ok(())
+    }
+}
+
+fn query(path: String, offset: u64) -> Query {
+    if crate::client::shell::preview::gif_path(&path) {
+        Query::GifChunk { path, offset }
+    } else {
+        Query::ImageChunk { path, offset }
+    }
+}
+
+impl RemoteBrowser {
+    pub(super) fn start_remote_image(&mut self, path: String) {
+        let gif = crate::client::shell::preview::gif_path(&path);
+        if gif && !self.gif {
+            self.replace(None);
+            self.error("Remote GIF preview unavailable".into());
+            return;
+        }
+        let query = if gif || self.image_chunks {
+            query(path.clone(), 0)
+        } else {
+            Query::Image { path: path.clone() }
+        };
+        self.replace(Some(query));
+        self.image_status = Some((clean(&path), "Loading remote image…".into()));
+        self.loading_image = Some(Loading::new(path));
+    }
+
+    pub(super) fn receive_image_chunk(
+        &mut self,
+        path: String,
+        offset: u64,
+        received: u64,
+        total: u64,
+        modified: Option<std::time::Duration>,
+        base64: String,
+    ) -> Result<(), &'static str> {
+        let load = self
+            .loading_image
+            .as_mut()
+            .ok_or("Invalid remote image chunk")?;
+        load.append(&path, offset, received, total, modified, base64)?;
         let next = load.bytes.len() as u64;
         if next == total {
             let bytes = std::mem::take(&mut load.bytes);
             self.loading_image = None;
             self.image_status = None;
-            self.remote_image = Some((clean(&path), RemoteImage::Bytes(bytes)));
+            let image = if crate::client::shell::preview::gif_path(&path) {
+                RemoteImage::Gif(bytes)
+            } else {
+                RemoteImage::Bytes(bytes)
+            };
+            self.remote_image = Some((clean(&path), image));
         } else {
             let status = format!(
                 "Loading image… {}% ({next}/{total} bytes)",
@@ -85,7 +130,7 @@ impl RemoteBrowser {
             );
             self.image_status = Some((clean(&path), status.clone()));
             self.message = Some(status);
-            self.pending = Some(Query::ImageChunk { path, offset: next });
+            self.pending = Some(query(path, next));
             self.reading = true;
         }
         Ok(())
@@ -95,6 +140,38 @@ impl RemoteBrowser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_workspace_image_chunks_gif_requires_its_own_capability() {
+        let mut browser = RemoteBrowser {
+            files: true,
+            image_chunks: true,
+            images: true,
+            size: Some(ClientSurfaceSize { cols: 30, rows: 12 }),
+            ..Default::default()
+        };
+        browser.start_remote_image("clip.GIF".into());
+        assert!(browser.loading_image.is_none());
+        assert!(browser.message.as_deref().unwrap().contains("unavailable"));
+        browser.gif = true;
+        browser.image_chunks = false;
+        browser.start_remote_image("clip.GIF".into());
+        let query = browser.next_query().unwrap();
+        assert!(matches!(query, Query::GifChunk { offset: 0, .. }));
+        browser.receive(
+            query,
+            Ok(Data::ImageChunk {
+                base64: STANDARD.encode(b"GIF87a"),
+                total: 6,
+                offset: 0,
+                modified: None,
+            }),
+        );
+        assert!(matches!(
+            browser.remote_image,
+            Some((_, RemoteImage::Gif(_)))
+        ));
+    }
 
     #[test]
     fn remote_workspace_image_chunks_assemble_in_order_and_clear_on_replacement() {

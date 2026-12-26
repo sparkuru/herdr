@@ -249,3 +249,49 @@ python3 scripts/server-lab/single_ssh.py "$RUN" --mfa-reconnect
 ```
 
 该模式在一次性客户端内生成私钥，仅将公钥交给设备。首次进入远端终端后，记录 shell PID 并设置随机 shell 变量，在客户端容器内中断唯一的 SSH 进程。观察到断线后重新启动 Herdr，要求新的连接再次完成两项认证，并在同一 PID 的 shell 中读回原变量。脚本核对 sshd 日志中的公钥和密码成功次数。此处验证手动重连，不代表自动重连或其他 MFA 方式。
+
+以下模式各自创建新客户端与设备，请在同一 RUN 中串行运行。保留 summary.json，并确认回收成功。
+
+```sh
+python3 scripts/server-lab/single_ssh.py "$RUN" --auth-checks
+python3 scripts/server-lab/single_ssh.py "$RUN" --timeout-check
+python3 scripts/server-lab/single_ssh.py "$RUN" --key-agent
+python3 scripts/server-lab/single_ssh.py "$RUN" --saved-check
+```
+
+依次覆盖信任及认证失败、保持密码提示不作答、临时加密密钥和 agent、已保存机器与运行中服务。超时模式将隔离 sshd 的登录宽限设为 180 秒，以区分客户端 120 秒期限。保存机器场景先回读目录和运行中服务能力，再验证只有一次登录且真实 Shell 可用。不要在个人 SSH 配置或现有服务上重放这些故障。
+
+工作区集成检查使用相同的私有 RUN 和候选，每次独立创建设备。用实际快照标识替换 REV。将 ssh 换成 local 可核对本地服务，copy-menu 和 copy-drop 仅用于 local。
+
+```sh
+python3 scripts/server-lab/workspace_integration.py "$RUN" --revision "$REV" --endpoint ssh --scenario hardlink-acl
+python3 scripts/server-lab/workspace_integration.py "$RUN" --revision "$REV" --endpoint ssh --scenario shell-gif
+python3 scripts/server-lab/workspace_integration.py "$RUN" --revision "$REV" --endpoint local --scenario copy-drop
+```
+
+copy-drop 重放终端收到的路径，不能用于证明桌面文件管理器已正确发出事件。图片检查使用终端画面和合成文件，检查 Kitty 传输时还需单独核对协议。
+
+### Windows 双向验证
+
+旧版 Windows 目标使用 windows_probe.py 的 --client 参数可指定私有实验目录内另一份 Linux 候选。保留 RUN 的已核验来宾身份。查看 transfers.json 中的原生下载、上传、重连、进程和 SFTP 对照，分别报告。
+
+反向验证可用 windows_client_status.py。仅适用于脚本中已固定公钥的 herdr-win01 一次性差分盘和普通 tester，要求新建的 .ssh 目录中没有 config，并在用户目录的 h1226-2 子目录放置候选。核对镜像和转发所有权后在 hack4fun 运行。脚本创建独立 Linux full 目标，来宾生成专用临时密钥，检查结束后必须丢弃差分盘。不要在个人机器上使用。
+
+```sh
+python3 scripts/server-lab/windows_client_status.py "$RUN" --folder h1226-2 --windows-sha256 "$WINDOWS_SHA256" --linux-sha256 "$LINUX_SHA256"
+```
+
+Windows 本机粘贴探针位于 scripts/windows_input。用独立的 x64 Windows PowerShell 进程执行 isolated_paste.ps1 -ExePath 后跟绝对候选路径。追加 -Bundled 可验证带有仓库固定摘要的配套 ConPTY。每次只创建自己的控制台、Job、配置和合成接收程序。先看对照组的宿主投影，再看接收端全文和显式 Enter。宿主丢字、正文不匹配和原始混合报告未送达均应如实保留。
+
+### 选择最短的有效验收路径
+
+- 调试 Windows 双重定向时，沿用上面的独立来宾和两端摘要，给 windows_client_status.py 加 `--quick`。它只跑未知密钥、变更密钥、合法密钥三项，报告应有 `scope=quick`、`actual_checks=expected_checks=3`，控制台和原生 SSH 对照标为未运行。保留信任材料、服务未启动和诊断文件回收检查。需要覆盖控制台、参数顺序、连接选项或交付新 SSH 候选时，去掉该开关跑默认 9 项。已确定需要完整矩阵时可直接跑完整矩阵。
+- 只变更外层终端或运行库时，核对已有二进制与随包文件摘要，复用同一个合成样本。先读 control 记录，再判定 Herdr 接收端全文。外层已丢字时保留失败证据，单独报告随包链路。
+- 只排查原生图片 CoW 时，先在实际容器 /var/tmp 内对两个新文件验证非空数据的 `cp --reflink=always` 和 `cmp`。不支持时换用隔离的可克隆文件系统。复用对应源码和摘要的优化测试程序，执行 `"$TEST_BIN" --exact server::headless::tests::native_graphics::native_file_render_scale_profile --ignored --nocapture --test-threads=1`，核对命中一项且 1 与 15 窗格都出现 source_retention=true。涉及渲染路径变化时按项目要求跑规模比较。
+- 每次远程快照都要在下一次同步前取回需要的产物。记录源码清单、测试程序摘要、运行环境和命中数。只有环境或脚本变化的复测可以直接复用相同产物。共享行为变化按仓库规则扩大验证。
+
+需要同时构建 Windows 主程序和单元测试程序时，在已配置 MSVC SDK 的同一个远程 hako 快照中使用以下参数。Cargo 为集成测试目标同时生成主程序，避免在两个交叉构建进程中反复生成临时 libc 配置和构建原生库。确认日志中的测试程序名和主程序摘要，分别取回。此命令仅构建，不能计为执行了 CLI 测试。
+
+```sh
+python3 scripts/windows_cross.py build -- cargo test --locked --target x86_64-pc-windows-msvc --no-run --bin herdr --test cli -j 1
+```

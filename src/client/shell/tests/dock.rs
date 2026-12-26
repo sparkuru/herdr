@@ -1650,3 +1650,25 @@ fn file_preview_bounds_raw_bytes_and_does_not_replay_a_save_on_context_change() 
     state.finish_document_save(Ok("stale".into()));
     assert!(state.document_dirty());
 }
+
+#[test]
+fn workspace_local_copy_paste_follows_focus_without_stealing_terminal_input() {
+    let mut state = open_dock();
+    let frame = state.dock_frame.take().unwrap().frame;
+    state.set_remote_dock_frame(Some(frame), false, None, false);
+    let paste = || RawInputEvent::Paste("'/tmp/中文 file' ".into());
+    state.set_dock_focused(false, &mut ClientShellInput::default());
+    let input = state.handle_raw_events(vec![paste()]);
+    assert!(input.dock_events.is_empty());
+    assert!(matches!(
+        input.requests.as_slice(),
+        [ClientMessage::ClientShellPaneInput { events, .. }]
+            if matches!(events.as_slice(), [ClientPaneInputEvent::Paste(text)] if text == "'/tmp/中文 file' ")
+    ));
+    state.set_dock_focused(true, &mut ClientShellInput::default());
+    let input = state.handle_raw_events(vec![paste()]);
+    assert!(matches!(
+        input.dock_events.as_slice(),
+        [(_, ClientPaneInputEvent::Paste(text))] if text == "'/tmp/中文 file' "
+    ));
+}

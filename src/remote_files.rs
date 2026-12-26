@@ -39,7 +39,8 @@ pub(crate) fn execute(root: &Path, query: Query, cancelled: &AtomicBool) -> Resu
             Query::List { path, offset } => list(&root, &path, offset, &budget)?,
             Query::Read { path } => text(&root, &path)?,
             Query::Image { path } => image(&root, &path)?,
-            Query::ImageChunk { path, offset } => image_chunk(&root, &path, offset)?,
+            Query::ImageChunk { path, offset } => image_chunk(&root, &path, offset, false, None)?,
+            Query::GifChunk { path, offset } => image_chunk(&root, &path, offset, true, None)?,
             Query::Tools | Query::SearchTools => {
                 // A slow or broken helper must not consume the other helper's budget.
                 let probe = || Budget {
@@ -174,6 +175,11 @@ fn list(root: &Path, path: &str, offset: usize, budget: &Budget<'_>) -> io::Resu
 // Start at the filesystem root, not the parent directory. This makes the
 // existing workspace reader check every ancestor for symlinks.
 pub(crate) fn preview_link(path: &str, cancelled: &AtomicBool) -> Result<Data, String> {
+    let (root, path) = link_parts(path)?;
+    execute(root, Query::Read { path }, cancelled)
+}
+
+fn link_parts(path: &str) -> Result<(&Path, String), String> {
     let path = Path::new(path);
     if !path.is_absolute() {
         return Err("Expected an absolute file path on this host".into());
@@ -185,7 +191,21 @@ pub(crate) fn preview_link(path: &str, cancelled: &AtomicBool) -> Result<Data, S
         .and_then(Path::to_str)
         .ok_or("Invalid file path")?;
     let relative = relative.replace(std::path::MAIN_SEPARATOR, "/");
-    execute(root, Query::Read { path: relative }, cancelled)
+    Ok((root, relative))
+}
+
+// Retain only block fingerprints to detect same-length, same-mtime rewrites.
+pub(crate) type LinkBlocks = std::sync::OnceLock<Vec<[u8; 32]>>;
+
+pub(crate) fn link_image(
+    path: &str,
+    offset: u64,
+    gif: bool,
+    blocks: &LinkBlocks,
+    cancelled: &AtomicBool,
+) -> Result<Data, String> {
+    let (root, relative) = link_parts(path)?;
+    image_chunk(root, &relative, offset, gif, Some((blocks, cancelled))).map_err(|e| e.to_string())
 }
 
 fn check_image_header(bytes: &[u8]) -> io::Result<()> {
@@ -195,7 +215,13 @@ fn check_image_header(bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn image_chunk(root: &Path, path: &str, offset: u64) -> io::Result<Data> {
+fn image_chunk(
+    root: &Path,
+    path: &str,
+    offset: u64,
+    gif: bool,
+    link: Option<(&LinkBlocks, &AtomicBool)>,
+) -> io::Result<Data> {
     use crate::protocol::files::{IMAGE_CHUNK_SIZE, IMAGE_TOTAL_LIMIT};
     use std::io::{Seek, SeekFrom};
 
@@ -216,10 +242,43 @@ fn image_chunk(root: &Path, path: &str, offset: u64) -> io::Result<Data> {
     // the same open file we use for its bytes.
     let mut header = [0; 8];
     file.read_exact(&mut header[..total.min(8) as usize])?;
-    check_image_header(&header)?;
+    if gif {
+        if !header.starts_with(b"GIF87a") && !header.starts_with(b"GIF89a") {
+            return Err(io::Error::other("Expected a GIF image"));
+        }
+    } else {
+        check_image_header(&header)?;
+    }
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = vec![0; (total - offset).min(IMAGE_CHUNK_SIZE as u64) as usize];
     file.read_exact(&mut bytes)?;
+    if let Some((blocks, cancelled)) = link {
+        use sha2::{Digest, Sha256};
+        let changed = || io::Error::other("Image changed, reopen it");
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        if offset == 0 {
+            let mut hashes = vec![digest];
+            let mut remaining = total as usize - bytes.len();
+            let mut buffer = vec![0; remaining.min(IMAGE_CHUNK_SIZE)];
+            while remaining != 0 {
+                if cancelled.load(Ordering::Acquire) {
+                    return Err(io::Error::other("Preview cancelled"));
+                }
+                let len = remaining.min(buffer.len());
+                file.read_exact(&mut buffer[..len])?;
+                hashes.push(Sha256::digest(&buffer[..len]).into());
+                remaining -= len;
+            }
+            blocks.set(hashes).map_err(|_| changed())?;
+        } else if !offset.is_multiple_of(IMAGE_CHUNK_SIZE as u64)
+            || blocks
+                .get()
+                .and_then(|v| v.get(offset as usize / IMAGE_CHUNK_SIZE))
+                != Some(&digest)
+        {
+            return Err(changed());
+        }
+    }
     let after = file.metadata()?;
     if after.len() != total || after.modified().ok() != modified {
         return Err(io::Error::other("Image changed, reopen it"));
@@ -639,6 +698,44 @@ mod tests {
         drop(handle);
         fs::write(&file, b"plain text").unwrap();
         assert!(query("image.png", 2).unwrap_err().contains("PNG"));
+    }
+
+    #[test]
+    fn terminal_link_image_chunks_check_source_and_isolate_gif() {
+        use crate::protocol::files::{IMAGE_CHUNK_SIZE, IMAGE_TOTAL_LIMIT};
+        let tmp = Fixture::new("link-chunks");
+        let file = tmp.0.canonicalize().unwrap().join("test.gif");
+        let path = file.to_str().unwrap();
+        let blocks = LinkBlocks::new();
+        let chunk = |offset| link_image(path, offset, true, &blocks, &AtomicBool::new(false));
+        let mut bytes = b"GIF89a".to_vec();
+        bytes.resize(IMAGE_CHUNK_SIZE + 1, 42);
+        fs::write(&file, &bytes).unwrap();
+        assert!(tmp
+            .query(Query::ImageChunk {
+                path: "test.gif".into(),
+                offset: 0
+            })
+            .is_err());
+        assert!(tmp
+            .query(Query::GifChunk {
+                path: "test.gif".into(),
+                offset: 0
+            })
+            .is_ok());
+        let next = IMAGE_CHUNK_SIZE as u64;
+        assert!(chunk(next).is_err());
+        assert!(matches!(chunk(0), Ok(Data::ImageChunk { offset: 0, .. })));
+        assert!(chunk(1).is_err());
+        assert!(
+            matches!(chunk(next),Ok(Data::ImageChunk{base64,..}) if STANDARD.decode(&base64).unwrap()==[42])
+        );
+        bytes[IMAGE_CHUNK_SIZE] = 43;
+        fs::write(&file, &bytes).unwrap();
+        assert!(chunk(next).unwrap_err().contains("changed"));
+        let handle = fs::OpenOptions::new().write(true).open(&file).unwrap();
+        handle.set_len(IMAGE_TOTAL_LIMIT as u64 + 1).unwrap();
+        assert!(chunk(0).unwrap_err().contains("limit"));
     }
 
     #[test]

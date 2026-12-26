@@ -43,6 +43,8 @@ herdr session delete side-project --json
 
 To keep Local and several SSH machines in one Herdr window, see [Connecting machines](/docs/connecting-machines/). That guide covers setup, switching, reconnects, settings, and remote automation. Removing a saved machine only disconnects the client; it does not stop that machine's sessions.
 
+When you connect directly to a saved machine and session, a compatible remote Herdr can check the running server over the same authenticated SSH connection. Older remote installations may still require a separate noninteractive check. A new connection can prompt for authentication again.
+
 ## Remote attach over SSH
 
 [How to work with Herdr](/docs/how-to-work/) compares the connection paths. SSH to the server and run `herdr` there for the tmux-style path, use [saved SSH machines](/docs/connecting-machines/) for multi-machine work, or attach through SSH from your local machine:
@@ -64,7 +66,9 @@ Local and SSH text previews highlight common source files by extension. Unknown 
 
 In **Files**, click the filename for the original text or a Git status letter for the live diff. The left column shows staged changes and the right column shows unstaged changes. Either `?` opens an untracked file as an addition.
 
-Hold Ctrl and hover over an absolute path or a local-authority `file://` link in a terminal. Ctrl-click to preview it without opening Workspace. Append `:12:3` or `#L12C3` for line 12, column 3. Use `%20` for spaces in file URIs. Scroll with the arrow keys or wheel and press Esc to return. Plugins have first claim. Servers advertising `files.link.preview.v1` read text on the source machine. Image links work in local sessions. For SSH images, use Workspace.
+Hold Ctrl and hover over an absolute path or a local-authority `file://` link in a terminal. Ctrl-click to preview it without opening Workspace. Append `:12:3` or `#L12C3` for line 12, column 3. Use `%20` for spaces in file URIs. Scroll with the arrow keys or wheel and press Esc to return. Plugins have first claim. Servers advertising `files.link.preview.v1` read text on the source machine. Ctrl-click a PNG or JPEG path locally or on an SSH server with `files.link.image.chunk.v1`. The file opens on the source machine even when Files is pinned elsewhere. Remote GIFs also require `files.image.gif.v1`. Animated GIFs play in Workspace and terminal previews, including color thumbnails. Hiding the preview pauses playback.
+
+On Windows, Herdr recognizes the complete Ctrl+LF report sequence that some consoles send inside a bracketed paste. It restores each such line break without submitting the text. Physical Enter keeps its usual behavior.
 
 The local native panel follows the first pane in the tab's unzoomed layout. Press `P` or click the unpinned folder name to enter an absolute path or a path relative to the displayed folder. Local pins survive a restore of the same Space. SSH pins last for the connection. Open PNG or JPEG files up to 16 MiB locally or 10 MiB over SSH with a server advertising `files.image.chunk.v1`. Earlier servers with only `files.image.v1` support 381 KiB. The preview shows loading progress and decoding status. Selecting another file cancels the previous preview. Both modes allow up to 8,388,608 pixels and 16,384 pixels per side. If a file exceeds a preview limit, you can still download it.
 
@@ -84,9 +88,13 @@ You can hide Workspace and continue typing while downloads run. Reopen **Transfe
 
 In the built-in **Files** tree, Ctrl-click toggles an item and Shift-click selects a range. Drag selected items into the original Unix pane to insert quoted absolute paths in tree order without pressing Enter. A drop on **Transfers** uses the transfer workflow. A server with `files.watch.v1` watches the visible root and expanded folders. Use **Refresh** if events are unavailable.
 
+In local built-in **Files**, right-click a file and choose **Copy**. To copy several files, mark them first and right-click a marked file. Right-click a destination folder and choose **Paste**. You can also drop file paths from a desktop file manager while Files has focus. Check the full destination and confirm **Copy**. Existing names stop the batch. Files already copied remain in place. Copying a path or pasting into the terminal does not copy file contents.
+
 Open a text file and click its contents to position the cursor. Drag across text or line numbers to copy a range. Use Ctrl+F to find, Ctrl+G to jump and the bottom bar to select a language or encoding. The minimap hides in narrow windows. Diffs and partial previews are read-only.
 
 With `files.edit.v1`, click **Read only** to edit a complete, eligible file up to 64 KiB. Ctrl+H opens replacement and Ctrl+S saves. UTF-8 and UTF-16 LE/BE support optional BOMs. Changing the highlighting language leaves the bytes alone. If the file changed externally or the save result is uncertain, keep your edits and compare the destination before closing. Older servers still support reading without granting write access.
+
+On Linux and macOS, the account running Herdr on the file host needs permission to read and write the file. Saving updates the original file, including all hard links. An interrupted write can leave partial content. Keep the editor open and compare the file before trying again.
 
 If an SSH connection drops while you edit, keep the reader open while Herdr reconnects. To leave during reconnection, press Ctrl+Q and note the private UTF-8 draft path. Reopen the original file, focus the reader and press Ctrl+R. A changed baseline requires manual comparison. Restoring a draft does not save the file. The client must remain alive long enough to write the draft.
 

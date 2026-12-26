@@ -218,6 +218,8 @@ impl EndpointServerWelcome {
                     super::files::IMAGE.into(),
                     super::files::IMAGE_CHUNK.into(),
                     super::files::LINK_PREVIEW.into(),
+                    super::files::LINK_IMAGE.into(),
+                    super::files::GIF.into(),
                     super::image_receipt::CAPABILITY.into(),
                 ];
                 if cfg!(unix) {
@@ -481,6 +483,8 @@ mod tests {
                 super::super::files::IMAGE.to_string(),
                 super::super::files::IMAGE_CHUNK.to_string(),
                 super::super::files::LINK_PREVIEW.to_string(),
+                super::super::files::LINK_IMAGE.to_string(),
+                super::super::files::GIF.to_string(),
                 super::super::image_receipt::CAPABILITY.to_string(),
             ];
             if cfg!(unix) {

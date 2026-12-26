@@ -112,7 +112,7 @@ impl Transfers {
     }
 }
 
-fn wrapped(text: &str, width: u16) -> Vec<&str> {
+pub(in crate::client::remote_browser) fn wrapped(text: &str, width: u16) -> Vec<&str> {
     let mut start = 0;
     let mut used = 0;
     let mut rows = Vec::new();

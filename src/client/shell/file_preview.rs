@@ -46,11 +46,13 @@ enum Body {
     Message(String),
     Text(Box<Reader>),
     Image(PreviewImage),
+    Animation(preview::animation::Animation),
 }
 
 #[derive(Default)]
 struct Reader {
     doc: Document,
+    read_only_reason: Option<String>,
     path: String,
     detected: Option<&'static highlight::Syntax>,
     language: usize,
@@ -319,6 +321,7 @@ impl FilePreview {
     pub(super) fn image(&self) -> Option<&PreviewImage> {
         match &self.body {
             Body::Image(image) => Some(image),
+            Body::Animation(animation) => Some(animation.image()),
             _ => None,
         }
     }
@@ -331,9 +334,10 @@ impl FilePreview {
         self.body = match content {
             Err(message) => Body::Message(message),
             Ok(Content::Text(_)) if self.standalone || preview::is_preview_path(&self.title) => {
-                Body::Message("Expected a PNG or JPEG image".into())
+                Body::Message("Expected a PNG, JPEG or GIF image".into())
             }
             Ok(Content::Text(text)) => Body::Text(Box::new(Reader::source(&self.title, text, 0))),
+            Ok(Content::Animation(animation)) => Body::Animation(animation),
             Ok(Content::Image {
                 width,
                 height,
@@ -432,7 +436,14 @@ impl FilePreview {
             };
             match (&self.body, graphics) {
                 (Body::Text(_), _) => unreachable!("text rendered above"),
-                (Body::Image(_), Ok(())) => {}
+                (Body::Image(_) | Body::Animation(_), Ok(())) => {}
+                (Body::Animation(animation), Err(cell)) => thumbnail::draw(
+                    &mut buffer,
+                    inner,
+                    animation.image(),
+                    cell,
+                    palette.panel_bg,
+                ),
                 (Body::Message(message), _) => draw_message(&mut buffer, inner, message),
                 (Body::Image(image), Err(cell)) => {
                     thumbnail::draw(&mut buffer, inner, image, cell, palette.panel_bg)
@@ -560,9 +571,14 @@ impl ClientShellState {
         if !self.dock_is_focused() {
             return;
         }
+        let mut reader = Reader::source(&title.key, text, 0);
+        reader.read_only_reason = title.read_only_reason;
+        if let Some(reason) = &reader.read_only_reason {
+            reader.doc.message.clone_from(reason);
+        }
         let mut preview = FilePreview {
             standalone: false,
-            body: Body::Text(Box::new(Reader::source(&title.key, text, 0))),
+            body: Body::Text(Box::new(reader)),
             title: title.display,
             cached: None,
         };
@@ -603,6 +619,51 @@ impl ClientShellState {
         });
     }
 
+    pub(super) fn clear_disconnected_image(&mut self) {
+        if self.file_preview.as_ref().is_some_and(|p| {
+            p.image().is_some()
+                || (matches!(&p.body, Body::Message(_)) && preview::is_preview_path(&p.title))
+        }) {
+            self.clear_file_preview();
+        }
+    }
+
+    pub(crate) fn preview_deadline(
+        &mut self,
+        now: std::time::Instant,
+        active: bool,
+    ) -> Option<std::time::Instant> {
+        let preview = self.file_preview.as_mut()?;
+        let Body::Animation(animation) = &mut preview.body else {
+            return None;
+        };
+        let visible = active
+            && self.overlay.is_none()
+            && !self.popup_pending
+            && self.popup_terminal_id.is_none()
+            && self.endpoint_error.is_none()
+            && self.pane_surface.is_some()
+            && preview
+                .cached
+                .as_ref()
+                .is_some_and(|(_, _, frame)| frame.width > 2 && frame.height > 2);
+        animation.schedule(now, visible)
+    }
+
+    pub(crate) fn tick_preview(&mut self, now: std::time::Instant) -> bool {
+        let Some(preview) = &mut self.file_preview else {
+            return false;
+        };
+        let Body::Animation(animation) = &mut preview.body else {
+            return false;
+        };
+        if !animation.tick(now) {
+            return false;
+        }
+        preview.cached = None;
+        true
+    }
+
     pub(crate) fn poll_file_preview(&mut self) -> bool {
         let Some(preview) = self
             .reader_route
@@ -615,6 +676,7 @@ impl ClientShellState {
         let Some(content) = self.preview_worker.poll() else {
             return false;
         };
+        self.terminal_link = None;
         preview.show(content);
         true
     }

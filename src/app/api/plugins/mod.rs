@@ -347,6 +347,31 @@ impl App {
         Some(crate::app::actions::file_link::parse(url)?.path)
     }
 
+    pub(crate) fn checked_image_link(
+        &self,
+        params: &PaneLinkActivateParams,
+        url: &str,
+    ) -> Option<(String, crate::pane::RuntimeIdentity)> {
+        params.content_revision?;
+        let (_, (current, offset, identity)) = self
+            .read_checked_pane_link("image", params, "image preview", |runtime, col, row| {
+                (
+                    runtime
+                        .link_target_at(col, row)
+                        .and_then(crate::app::actions::url_from_link_target),
+                    runtime
+                        .scroll_metrics()
+                        .map(|m| m.offset_from_bottom as u64),
+                    runtime.runtime_identity(),
+                )
+            })
+            .ok()?;
+        if current.as_deref() != Some(url) || params.offset_from_bottom != offset {
+            return None;
+        }
+        Some((crate::app::actions::file_link::parse(url)?.path, identity))
+    }
+
     pub(super) fn handle_pane_link_activate(
         &mut self,
         id: String,
@@ -862,7 +887,17 @@ mod tests {
         assert!(app
             .checked_file_link_path(&params, "file:///tmp/other")
             .is_none());
+        assert!(app.checked_image_link(&params, url).is_some());
+        assert!(app
+            .checked_image_link(&params, "file:///tmp/other.png")
+            .is_none());
+        params.offset_from_bottom = Some(1);
+        assert!(app.checked_image_link(&params, url).is_none());
+        params.offset_from_bottom = None;
+        assert!(app.checked_image_link(&params, url).is_none());
+        params.offset_from_bottom = Some(0);
         params.content_revision = None;
+        assert!(app.checked_image_link(&params, url).is_none());
         assert!(app.checked_file_link_path(&params, url).is_none());
         params.content_revision = Some(u64::MAX);
         assert!(app.checked_file_link_path(&params, url).is_none());

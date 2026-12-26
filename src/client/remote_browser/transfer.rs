@@ -3,6 +3,7 @@ use super::*;
 use std::collections::VecDeque;
 mod download;
 mod history;
+pub(super) use history::{dropped_paths_checked, format::wrapped};
 mod prompt;
 mod upload;
 use super::menu::Popup;

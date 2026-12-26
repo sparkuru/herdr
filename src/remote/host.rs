@@ -3,8 +3,36 @@
 use std::io;
 use std::time::Duration;
 
+pub(super) const PROBE_OPTION: &str = "--probe-endpoint-v1";
+
+// Private setup result, independent of the frozen endpoint codecs. Send the
+// live lists so the launching client still applies its own federation policy.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct EndpointProbe {
+    pub generation: u32,
+    pub session: String,
+    pub methods: Vec<String>,
+    pub capabilities: Vec<String>,
+}
+
+fn probe_running_endpoint() -> io::Result<()> {
+    // Never ensure/start a daemon or register an agent for a metadata query.
+    let path = crate::server::socket_paths::client_socket_path();
+    let mut stream = crate::ipc::connect_local_stream(&path)?;
+    let live = crate::client::probe_endpoint_negotiation(&mut stream)?;
+    let probe = EndpointProbe {
+        generation: crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
+        session: crate::session::active_name()
+            .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned()),
+        methods: live.methods(),
+        capabilities: live.capabilities(),
+    };
+    serde_json::to_writer(io::stdout().lock(), &probe).map_err(io::Error::other)
+}
+
 pub(crate) fn run_remote_client_bridge(args: &[String]) -> io::Result<()> {
     let idle_timeout = match args {
+        [option] if option == PROBE_OPTION => return probe_running_endpoint(),
         [] => false,
         [option]
             if option == "--idle-timeout-v1"

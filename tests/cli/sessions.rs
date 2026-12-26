@@ -475,6 +475,7 @@ fn status_commands_report_client_and_server_versions() {
     assert_eq!(full_json["client"]["protocol"], 22);
     assert_eq!(full_json["client"]["endpoint_protocol_generation"], 1);
     assert_eq!(full_json["client"]["remote_host_bridge"], true);
+    assert_eq!(full_json["client"]["remote_endpoint_probe_v1"], true);
     assert_eq!(full_json["server"]["status"], "running");
     assert_eq!(full_json["server"]["running"], true);
     assert_eq!(full_json["server"]["compatible"], true);
@@ -500,6 +501,7 @@ fn status_commands_report_client_and_server_versions() {
     assert_eq!(client_json["protocol"], 22);
     assert_eq!(client_json["endpoint_protocol_generation"], 1);
     assert_eq!(client_json["remote_host_bridge"], true);
+    assert_eq!(client_json["remote_endpoint_probe_v1"], true);
     assert!(client_json["binary"]
         .as_str()
         .is_some_and(|path| !path.is_empty()));

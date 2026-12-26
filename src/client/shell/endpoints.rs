@@ -165,6 +165,7 @@ impl ClientShellState {
     pub(crate) fn mark_endpoint_disconnected(&mut self, endpoint_id: &ClientEndpointId) {
         self.set_endpoint_status(endpoint_id, ClientEndpointStatus::Reconnecting);
         if endpoint_id == &self.active_endpoint_id {
+            self.clear_disconnected_image();
             let pending = self.pending_requests.keys().cloned().collect::<Vec<_>>();
             for request_id in pending {
                 self.cancel_endpoint_request(&request_id);

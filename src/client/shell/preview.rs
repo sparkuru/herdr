@@ -1,6 +1,9 @@
 //! Read-only file decoding. Called only on the preview worker.
 use std::{io::Read, path::Path};
 
+pub(super) mod animation;
+use std::sync::atomic::AtomicBool;
+
 const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PIXELS: usize = 8 * 1024 * 1024;
@@ -11,6 +14,7 @@ const NOT_REGULAR: &str = "Preview requires a regular file (no symbolic links)";
 #[derive(Debug)]
 pub(super) enum Content {
     Text(String),
+    Animation(animation::Animation),
     Image {
         width: u32,
         height: u32,
@@ -18,18 +22,33 @@ pub(super) enum Content {
     },
 }
 
+pub(crate) fn gif_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+}
+
 pub(crate) fn is_preview_path(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
         .and_then(|s| s.to_str())
         .is_some_and(|ext| {
-            ["png", "jpg", "jpeg"]
+            ["png", "jpg", "jpeg", "gif"]
                 .iter()
                 .any(|v| ext.eq_ignore_ascii_case(v))
         })
 }
 
+#[cfg(test)]
 pub(super) fn load_workspace(root: &Path, relative: &Path) -> Result<Content, String> {
+    load_workspace_job(root, relative, &AtomicBool::new(false))
+}
+
+pub(super) fn load_workspace_job(
+    root: &Path,
+    relative: &Path,
+    cancelled: &AtomicBool,
+) -> Result<Content, String> {
     if !root.is_absolute() || !relative.to_str().is_some_and(crate::remote_files::valid) {
         return Err("Invalid workspace image path".into());
     }
@@ -51,12 +70,28 @@ pub(super) fn load_workspace(root: &Path, relative: &Path) -> Result<Content, St
     if bytes.len() > MAX_FILE_BYTES {
         return Err(FILE_TOO_LARGE.into());
     }
+    if bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || relative
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+    {
+        return animation::decode(&bytes, cancelled);
+    }
     decode(bytes)
+}
+
+pub(super) fn decode_remote_gif(bytes: &[u8], cancelled: &AtomicBool) -> Result<Content, String> {
+    if bytes.len() > crate::protocol::files::IMAGE_TOTAL_LIMIT {
+        return Err("Remote image exceeds the 10 MiB preview limit".into());
+    }
+    animation::decode(bytes, cancelled)
 }
 
 pub(crate) enum RemoteImage {
     Encoded(String),
     Bytes(Vec<u8>),
+    Gif(Vec<u8>),
 }
 
 pub(super) fn decode_remote(encoded: &str) -> Result<Content, String> {

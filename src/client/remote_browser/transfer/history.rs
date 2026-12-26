@@ -42,7 +42,9 @@ pub(super) fn dropped_paths(text: &str) -> Option<Vec<String>> {
 }
 
 // Err distinguishes an oversized drop from plain clipboard text.
-pub(super) fn dropped_paths_checked(text: &str) -> Result<Option<Vec<String>>, ()> {
+pub(in crate::client::remote_browser) fn dropped_paths_checked(
+    text: &str,
+) -> Result<Option<Vec<String>>, ()> {
     if text.len() > 64 * 1024 {
         return Err(());
     }

@@ -21,6 +21,15 @@ mod staging;
 mod transfer;
 mod watch;
 
+struct ImageLink {
+    params: crate::api::schema::PaneLinkActivateParams,
+    url: String,
+    runtime: crate::pane::RuntimeIdentity,
+    gif: bool,
+    next: u64,
+    blocks: Arc<crate::remote_files::LinkBlocks>,
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     watch: Option<watch::Subscription>,
@@ -29,6 +38,7 @@ pub(crate) struct Session {
     transfer: transfer::Channel,
     batches: batch::Batches,
     running: Option<Arc<AtomicBool>>,
+    image_link: Option<ImageLink>,
     link_preview: Option<Arc<AtomicBool>>,
     roots: Arc<Mutex<Roots>>,
     local: Option<bool>,
@@ -66,7 +76,9 @@ impl Session {
             Action::Path { .. } | Action::PathBatch { .. } => {
                 return self.local.is_some_and(|local| !local || local_host);
             }
-            Action::Cancel | Action::LinkPreview { .. } => return true,
+            Action::Cancel | Action::LinkPreview { .. } | Action::LinkImageChunk { .. } => {
+                return true
+            }
         };
         if local && !local_host {
             return false;
@@ -292,7 +304,10 @@ impl HeadlessServer {
         }
         // A terminal link can be opened while the dock is closed or fetching a page.
         // Its requests never change the workspace provider, token or pending job.
-        let link_preview = matches!(action, Action::LinkPreview { .. });
+        let link_preview = matches!(
+            action,
+            Action::LinkPreview { .. } | Action::LinkImageChunk { .. }
+        );
         let watching = matches!(action, Action::Watch { .. });
         let transfer = if let Action::Transfer {
             token,
@@ -320,6 +335,9 @@ impl HeadlessServer {
             Arc::new(AtomicBool::new(false))
         };
         if link_preview {
+            if matches!(action, Action::LinkPreview { .. }) {
+                client.files.image_link = None;
+            }
             if let Some(previous) = client.files.link_preview.replace(cancelled.clone()) {
                 previous.store(true, Ordering::Release);
             }
@@ -362,6 +380,65 @@ impl HeadlessServer {
                     );
                 }
             }
+            return;
+        }
+        if let Action::LinkImageChunk {
+            params,
+            url,
+            offset,
+            gif,
+        } = action
+        {
+            if data.len() > files::REQUEST_LIMIT
+                || self.handoff_in_progress
+                || self.app.state.popup_pane.is_some()
+            {
+                send(Err("Pane unavailable".into()));
+                return;
+            }
+            let Some((path, runtime)) = self.app.checked_image_link(&params, &url) else {
+                send(Err("File link is invalid or has changed".into()));
+                return;
+            };
+            let Some(client) = self.clients.get_mut(&client_id) else {
+                return;
+            };
+            let slot = &mut client.files.image_link;
+            if offset == 0 {
+                *slot = Some(ImageLink {
+                    params: params.clone(),
+                    url: url.clone(),
+                    runtime: runtime.clone(),
+                    gif,
+                    next: 0,
+                    blocks: Arc::default(),
+                });
+            }
+            let Some(link) = slot.as_mut().filter(|s| {
+                s.next == offset
+                    && s.params == params
+                    && s.url == url
+                    && s.runtime == runtime
+                    && s.gif == gif
+            }) else {
+                send(Err("Image link expired".into()));
+                return;
+            };
+            let Ok(permit) = READERS.try_acquire() else {
+                send(Err("File reader busy".into()));
+                return;
+            };
+            link.next = offset.saturating_add(files::IMAGE_CHUNK_SIZE as u64);
+            let blocks = link.blocks.clone();
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let result =
+                    crate::remote_files::link_image(&path, offset, gif, &blocks, &cancelled)
+                        .map(Payload::Data);
+                if !cancelled.load(Ordering::Acquire) {
+                    send(result);
+                }
+            });
             return;
         }
         if let Action::LinkPreview { params, url } = action {

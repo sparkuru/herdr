@@ -490,3 +490,119 @@ fn another_machine_disconnect_does_not_cancel_active_popup() {
     assert!(state.popup_pending);
     assert_eq!(state.pending_requests.len(), 1);
 }
+
+#[test]
+fn terminal_link_image_independent_negotiation_and_stale_chunks() {
+    use crate::client::endpoint::{EndpointNegotiation, EndpointRegistry, EndpointTransport};
+    use crate::protocol::files::{self, Action, Data, Payload};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    struct Capture(std::sync::mpsc::Sender<files::Request>);
+    impl EndpointTransport for Capture {
+        fn send(&mut self, message: &ClientMessage) -> std::io::Result<()> {
+            // EndpointRegistry sends Detach before flushing on drop.
+            if matches!(message, ClientMessage::Detach) {
+                return Ok(());
+            }
+            let ClientMessage::EndpointControl { kind, data } = message else {
+                panic!("unexpected message")
+            };
+            assert_eq!(kind, files::REQUEST);
+            let request: files::Request = serde_json::from_str(data).unwrap();
+            assert!(matches!(request.action, Action::LinkImageChunk { .. }));
+            self.0.send(request).unwrap();
+            Ok(())
+        }
+    }
+
+    let endpoint = ClientEndpointId::Local;
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    shell.set_endpoint_snapshot_for_generation(&endpoint, 7, Box::new(snapshot()));
+    shell.set_pane_surface(surface());
+    shell.compose(106, 20).unwrap();
+    let params = crate::api::schema::PaneLinkActivateParams {
+        pane_id: "pane_1".into(),
+        col: 1,
+        viewport_row: 0,
+        content_revision: Some(0),
+        offset_from_bottom: None,
+    };
+    for (capabilities, url, allowed) in [
+        (vec![files::LINK_PREVIEW], "/other/a.png", false),
+        (vec![files::LINK_IMAGE], "/other/a.GIF", false),
+        (vec![files::LINK_IMAGE], "/other/a.png", true),
+        (vec![files::LINK_IMAGE, files::GIF], "/other/a.GIF", true),
+    ] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut registry = EndpointRegistry::new(
+            Capture(tx),
+            7,
+            EndpointNegotiation::new(
+                vec![],
+                capabilities.into_iter().map(str::to_owned).collect(),
+            ),
+        );
+        shell.open_terminal_link(&mut registry, params.clone(), url.into(), true);
+        if !allowed {
+            assert!(rx.try_recv().is_err());
+            assert!(frame_rows(&shell.compose(106, 20).unwrap().frame)
+                .join(" ")
+                .contains("unavailable"));
+            continue;
+        }
+        let first = rx.try_recv().unwrap();
+        assert_eq!(first.boot, "boot-1");
+        let Action::LinkImageChunk {
+            params: sent,
+            offset,
+            gif,
+            ..
+        } = first.action
+        else {
+            panic!("expected image request")
+        };
+        assert_eq!(sent, params);
+        assert_eq!(offset, 0);
+        assert_eq!(gif, url.ends_with("GIF"));
+        assert!(!shell.expects_terminal_link(&endpoint, 6, first.id));
+        assert!(shell.expects_terminal_link(&endpoint, 7, first.id));
+        shell.finish_terminal_link(
+            &mut registry,
+            Ok(Payload::Data(Data::ImageChunk {
+                modified: None,
+                total: files::IMAGE_CHUNK_SIZE as u64 + 1,
+                offset: 0,
+                base64: STANDARD.encode(vec![0; files::IMAGE_CHUNK_SIZE]),
+            })),
+        );
+        let next = rx.try_recv().unwrap();
+        let Action::LinkImageChunk { offset, .. } = next.action else {
+            panic!("expected next image request")
+        };
+        assert_eq!(offset, files::IMAGE_CHUNK_SIZE as u64);
+        assert!(!shell.expects_terminal_link(&endpoint, 7, first.id));
+        assert!(shell.expects_terminal_link(&endpoint, 7, next.id));
+        shell.clear_file_preview();
+        assert!(!shell.expects_terminal_link(&endpoint, 7, next.id));
+        shell.open_terminal_link(&mut registry, params.clone(), url.into(), true);
+        let replacement = rx.try_recv().unwrap();
+        assert!(shell
+            .expire_terminal_link(std::time::Instant::now() + std::time::Duration::from_secs(9)));
+        assert!(!shell.expects_terminal_link(&endpoint, 7, replacement.id));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut registry = EndpointRegistry::new(
+        Capture(tx),
+        7,
+        EndpointNegotiation::new(vec![], vec![files::LINK_IMAGE.into()]),
+    );
+    shell.open_terminal_link(&mut registry, params, "/other/b.png".into(), true);
+    let pending = rx.try_recv().unwrap();
+    let mut updated = surface();
+    updated.surface_revision += 1;
+    updated.panes[0].content_revision += 2;
+    shell.set_pane_surface(updated);
+    assert!(shell.expire_terminal_link(std::time::Instant::now()));
+    assert!(!shell.expects_terminal_link(&endpoint, 7, pending.id));
+    assert!(rx.try_recv().is_err());
+}

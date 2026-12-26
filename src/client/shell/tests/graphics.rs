@@ -660,3 +660,47 @@ fn file_preview_graphics_are_local_and_restore_terminal_pixels_after_replacement
     let restored = state.compose(106, 30).unwrap();
     assert!(is_placed(&restored.graphics.into_inline_bytes(), origin));
 }
+
+#[test]
+fn file_preview_gif_refreshes_both_outputs_and_releases_on_disconnect() {
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+    let mut shell = super::dock::open_dock();
+    let data = preview::animation::tests::sample(2, gif::Repeat::Infinite);
+    shell.show_link_message("sample.gif".into(), "Loading…".into());
+    shell
+        .file_preview
+        .as_mut()
+        .unwrap()
+        .show(preview::decode_remote_gif(&data, &AtomicBool::new(false)));
+    let first = shell.compose(106, 30).unwrap();
+    assert!(frame_rows(&first.frame).join(" ").contains('▀'));
+    let now = Instant::now();
+    let ms = Duration::from_millis;
+    assert_eq!(shell.preview_deadline(now, true), Some(now + ms(40)));
+    assert!(shell.tick_preview(now + ms(40)));
+    let second = shell.compose(106, 30).unwrap();
+    assert!(first
+        .frame
+        .cells
+        .iter()
+        .zip(&second.frame.cells)
+        .any(|(a, b)| b.symbol == "▀" && (a.symbol != b.symbol || a.fg != b.fg || a.bg != b.bg)));
+    shell.set_preview_profile(Ok(()));
+    shell.set_graphics_cell_size(8, 16, true);
+    let kitty = shell.compose(106, 30).unwrap().graphics.into_inline_bytes();
+    assert!(String::from_utf8_lossy(&kitty).contains("a=t"));
+    assert_eq!(shell.preview_deadline(now + ms(50), false), None);
+    assert!(!shell.tick_preview(now + ms(200)));
+    assert_eq!(
+        shell.preview_deadline(now + ms(200), true),
+        Some(now + ms(280))
+    );
+    assert!(shell.tick_preview(now + ms(280)));
+    let next = shell.compose(106, 30).unwrap().graphics.into_inline_bytes();
+    assert!(String::from_utf8_lossy(&next).contains("a=t"));
+    shell.mark_endpoint_disconnected(&crate::client::endpoint::ClientEndpointId::Local);
+    assert!(shell.file_preview.is_none());
+    assert!(shell.preview_deadline(now + ms(300), true).is_none());
+    assert!(!shell.tick_preview(now + ms(400)));
+}

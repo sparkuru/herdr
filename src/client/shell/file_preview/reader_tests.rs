@@ -440,3 +440,172 @@ fn goto_and_block_indent_use_source_columns_and_keep_the_final_line_outside_the_
     key(&mut p, KeyCode::BackTab);
     assert!(!p.dirty());
 }
+
+fn fallback_reader(
+    open_error: Option<&str>,
+    read: Result<crate::protocol::files::Data, String>,
+) -> FilePreview {
+    use crate::client::shell::{tests::snapshot, ClientShellConfig};
+    let (title, text, line) = crate::client::remote_browser::preview_reply(open_error, read);
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    shell.set_snapshot(Box::new(snapshot()));
+    shell.dock_available = true;
+    shell.dock_visible = true;
+    shell.dock_focused = true;
+    shell.dock_instance_id = Some("native".into());
+    shell.dock_layout_size = Some((106, 30));
+    shell.show_remote_text(title, text, line);
+    shell.file_preview.take().unwrap()
+}
+
+fn visible_body(r: &Reader, area: Rect) -> String {
+    let mut buf = Buffer::empty(area);
+    r.paint(&mut buf, area, &Palette::catppuccin(), &r.path);
+    let body = r.layout(area).body;
+    (body.y..body.bottom())
+        .flat_map(|y| (body.x..body.right()).map(move |x| (x, y)))
+        .map(|pos| buf[pos].symbol())
+        .collect()
+}
+
+#[test]
+fn read_only_click_preserves_the_system_error_and_scrolls_in_a_narrow_reader() {
+    let area = Rect::new(0, 0, 24, 4);
+    let reason = "Open file for reading and writing: Permission denied (os error 13)";
+    let mut p = fallback_reader(
+        Some(reason),
+        Ok(crate::protocol::files::Data::Text {
+            lines: vec!["original".into()],
+            truncated: false,
+        }),
+    );
+    let r = p.reader_mut().unwrap();
+    r.doc.message = "Copied".into();
+    let _ = r.mouse(area, event(DOWN, 2, area.bottom() - 1), 1);
+    let _ = r.mouse(area, event(UP, 2, area.bottom() - 1), 1);
+    assert_eq!(r.doc.message, reason);
+    assert!(visible_body(r, area).contains("Open file"));
+    for _ in 0..8 {
+        let _ = r.mouse(area, event(MouseEventKind::ScrollDown, 4, 1), 3);
+    }
+    assert!(visible_body(r, area).contains("13)"));
+    let _ = r.key(&TerminalKey::new(KeyCode::Esc, KeyModifiers::empty()));
+    assert_eq!(r.doc.current.text, "original");
+    assert!(!r.doc.editable() && !r.doc.dirty);
+    assert!(matches!(r.popup, Popup::None));
+}
+
+#[test]
+fn truncated_legacy_and_failed_reads_reach_the_details_button() {
+    use crate::protocol::files::Data;
+    let text = |truncated| {
+        Ok(Data::Text {
+            lines: vec!["preview".into()],
+            truncated,
+        })
+    };
+    for (reason, read, expected) in [
+        (Some("Edit exceeds 64 KiB"), text(true), "Truncated preview"),
+        (None, text(false), "Server does not support editing"),
+        (
+            Some("Open failed"),
+            Err("Permission denied".into()),
+            "Read file: Permission denied",
+        ),
+    ] {
+        let mut p = fallback_reader(reason, read);
+        let layout = reader(&p).layout(AREA);
+        let y = AREA.bottom() - 1;
+        let x = (0..AREA.width)
+            .find(|&x| matches!(layout.hit(x, y), Some((Action::Details, _))))
+            .unwrap();
+        click(&mut p, x, y);
+        let r = reader(&p);
+        assert!(matches!(r.popup, Popup::Notice(0)));
+        let painted = visible_body(r, AREA);
+        assert!(painted.contains(expected), "{painted}");
+        if let Some(reason) = reason {
+            assert!(painted.contains(reason));
+        }
+        assert!(!r.doc.writable());
+    }
+}
+
+#[test]
+fn inspecting_a_failed_save_preserves_draft_and_cannot_resubmit() {
+    let mut p = editing("base");
+    p.paste("draft");
+    let Intent::Save(request) = ctrl(&mut p, 's') else {
+        panic!("expected save")
+    };
+    assert!(matches!(ctrl(&mut p, 's'), Intent::Handled));
+    assert!(reader(&p).doc.saving());
+    let reason = "Write file: No space left on device. Compare before retrying";
+    let _ = p.saved(&request, Err(reason.into()));
+    key(&mut p, KeyCode::F(1));
+    assert!(matches!(reader(&p).popup, Popup::Notice(0)));
+    assert!(matches!(ctrl(&mut p, 's'), Intent::Handled));
+    assert!(reader(&p).doc.message.contains(reason));
+    assert_eq!(reader(&p).doc.current.text, "draftbase");
+    assert!(p.dirty() && !reader(&p).doc.saving());
+}
+
+#[test]
+fn unknown_save_is_visible_without_input_and_details_do_not_retry() {
+    let mut p = editing("base");
+    p.paste("draft");
+    let Intent::Save(request) = ctrl(&mut p, 's') else {
+        panic!("expected save")
+    };
+    let reason = "Save result unknown. Reopen and compare before retrying";
+    assert!(matches!(
+        p.saved(&request, Err(reason.into())),
+        Intent::Handled
+    ));
+    let area = Rect::new(0, 0, 28, 9);
+    let layout = reader(&p).layout(area);
+    p.reader_mut().unwrap().scroll(layout.body, 0);
+    let visible = visible_body(reader(&p), area);
+    assert!(visible.contains("unknown"));
+    assert!(visible.contains("retrying"));
+    let y = area.bottom() - 1;
+    let x = (0..area.width)
+        .find(|&x| matches!(layout.hit(x, y), Some((Action::Details, _))))
+        .unwrap();
+    let _ = p.mouse(area, event(DOWN, x, y), 1);
+    assert!(matches!(reader(&p).popup, Popup::Notice(0)));
+    assert!(matches!(ctrl(&mut p, 's'), Intent::Handled));
+    key(&mut p, KeyCode::Esc);
+    assert_eq!(reader(&p).doc.current.text, "draftbase");
+    assert!(p.dirty() && !reader(&p).doc.saving());
+}
+
+#[test]
+fn truncated_title_survives_long_feedback_and_keeps_details_clickable() {
+    for width in [14, 18, 24, 52] {
+        let area = Rect::new(0, 0, width, 12);
+        let mut p = fallback_reader(
+            Some("Edit exceeds 64 KiB"),
+            Ok(crate::protocol::files::Data::Text {
+                lines: vec!["remote-only content".into()],
+                truncated: true,
+            }),
+        );
+        let title = p.title.clone();
+        let r = p.reader_mut().unwrap();
+        let layout = r.layout(area);
+        r.scroll(layout.body, 0);
+        let mut buf = Buffer::empty(area);
+        r.paint(&mut buf, area, &Palette::catppuccin(), &title);
+        let header: String = (0..width).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(header.contains("[truncated]"), "{width}: {header}");
+        let y = area.bottom() - 1;
+        let x = (0..width)
+            .find(|&x| matches!(layout.hit(x, y), Some((Action::Details, _))))
+            .unwrap();
+        let _ = p.mouse(area, event(DOWN, x, y), 1);
+        let _ = p.mouse(area, event(UP, x, y), 1);
+        assert!(matches!(reader(&p).popup, Popup::Notice(0)));
+        assert!(reader(&p).doc.message.contains("64 KiB"));
+    }
+}

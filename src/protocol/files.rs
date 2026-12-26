@@ -14,6 +14,8 @@ pub(crate) const LOCAL_CAPABILITY: &str = "files.local.v1";
 pub(crate) const WATCH: &str = "files.watch.v1";
 pub(crate) const WATCH_LIMIT: usize = 128;
 pub(crate) const SEARCH_OPTIONS: &str = "files.search.options.v1";
+pub(crate) const LINK_IMAGE: &str = "files.link.image.chunk.v1";
+pub(crate) const GIF: &str = "files.image.gif.v1";
 pub(crate) const LINK_PREVIEW: &str = "files.link.preview.v1";
 pub(crate) const IMAGE_CHUNK: &str = "files.image.chunk.v1";
 pub(crate) const IMAGE: &str = "files.image.v1";
@@ -54,6 +56,10 @@ pub(crate) enum Query {
     },
     Read {
         path: String,
+    },
+    GifChunk {
+        path: String,
+        offset: u64,
     },
     ImageChunk {
         path: String,
@@ -159,6 +165,12 @@ pub(crate) enum Action {
         batch: u64,
         operation: u64,
         request: BatchRequest,
+    },
+    LinkImageChunk {
+        params: crate::api::schema::PaneLinkActivateParams,
+        url: String,
+        offset: u64,
+        gif: bool,
     },
     LinkPreview {
         params: crate::api::schema::PaneLinkActivateParams,

@@ -746,10 +746,11 @@ impl ClientShellState {
                     Ok(crate::api::schema::ResponseResult::PaneLinkActivated {
                         url: Some(url),
                         handled: false,
-                    }) if file_links
-                        && replay.is_some()
+                    }) if replay.is_some()
                         && params.content_revision.is_some()
-                        && crate::app::actions::file_link::parse(&url).is_some() =>
+                        && crate::app::actions::file_link::parse(&url).is_some_and(|file| {
+                            file_links || super::preview::is_preview_path(&file.path)
+                        }) =>
                     {
                         self.url_click_consumes_until_up = completed_before_release;
                         (

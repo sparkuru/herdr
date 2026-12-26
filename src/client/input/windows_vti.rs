@@ -600,7 +600,9 @@ impl WindowsInputPump {
                 if let Some(decoded) = decoded {
                     *text = decoded;
                 } else {
-                    decode_windows_terminal_paste_enters(text);
+                    // Win32 key records already yielded clipboard text. Only
+                    // the legacy CR fallback applies to that source.
+                    decode_windows_terminal_paste_enters(text, !self.paste_from_win32_key_records);
                 }
                 self.paste_from_win32_key_records = false;
             }
@@ -766,13 +768,40 @@ fn parse_win32_paste_record(report: &str) -> Option<WindowsKeyRecord> {
     (record.repeat_count == 1).then_some(record)
 }
 
-fn decode_windows_terminal_paste_enters(text: &mut String) {
+fn decode_windows_terminal_paste_enters(text: &mut String, allow_ctrl_lf: bool) {
     const ENTER_REPORT_PAIR: &str = "\x1b[13;28;13;1;0;1_\x1b[13;28;13;0;0;1_";
+    const CTRL_LF: &str = concat!(
+        "\x1b[17;29;0;1;8;1_",
+        "\x1b[13;28;10;1;8;1_",
+        "\x1b[13;28;10;0;8;1_",
+        "\x1b[17;29;0;0;0;1_",
+    );
 
-    // Windows Terminal can encode pasted newlines as an adjacent unmodified
-    // Enter press/release pair. Keep every other report-shaped payload opaque.
-    if text.contains(ENTER_REPORT_PAIR) {
-        *text = text.replace(ENTER_REPORT_PAIR, "\r");
+    // Literal ESC sequences in mixed text are indistinguishable from host
+    // reports, so accept only the exact contiguous sequences observed.
+    let mut decoded = None;
+    let mut start = 0;
+    let mut cursor = 0;
+    while let Some(offset) = text[cursor..].find('\x1b') {
+        cursor += offset;
+        let rest = &text[cursor..];
+        let (report, newline) = if rest.starts_with(ENTER_REPORT_PAIR) {
+            (ENTER_REPORT_PAIR, '\r')
+        } else if allow_ctrl_lf && rest.starts_with(CTRL_LF) {
+            (CTRL_LF, '\n')
+        } else {
+            cursor += 1;
+            continue;
+        };
+        let output = decoded.get_or_insert_with(|| String::with_capacity(text.len()));
+        output.push_str(&text[start..cursor]);
+        output.push(newline);
+        cursor += report.len();
+        start = cursor;
+    }
+    if let Some(mut output) = decoded {
+        output.push_str(&text[start..]);
+        *text = output;
     }
 }
 
@@ -2286,6 +2315,129 @@ mod tests {
                 crate::protocol::ClientInputEvent::Paste { text },
                 crate::protocol::ClientInputEvent::Paste { text: "a".into() },
             ]
+        );
+    }
+
+    const CTRL_LF_REPORTS: &str = concat!(
+        "\x1b[17;29;0;1;8;1_",
+        "\x1b[13;28;10;1;8;1_",
+        "\x1b[13;28;10;0;8;1_",
+        "\x1b[17;29;0;0;0;1_",
+    );
+    const CR_REPORTS: &str = "\x1b[13;28;13;1;0;1_\x1b[13;28;13;0;0;1_";
+
+    #[test]
+    fn vti_bracketed_paste_recovers_ctrl_lf_in_mixed_text() {
+        assert_eq!(CTRL_LF_REPORTS.len(), 66);
+        // Plain text on both sides rules out the all-record WezTerm decoder.
+        let framed = format!("\x1b[200~A{CTRL_LF_REPORTS}B\x1b[201~");
+        assert_eq!(
+            translate(framed.chars().map(key_char)),
+            [crate::protocol::ClientInputEvent::Paste {
+                text: "A\nB".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn vti_bracketed_paste_waits_across_ctrl_lf_splits_and_idle() {
+        let framed = format!("\x1b[200~A{CTRL_LF_REPORTS}B\x1b[201~");
+        // Idle is unambiguous once the opening marker is complete.
+        for split in "\x1b[200~".len()..framed.len() {
+            let mut translator = WindowsInputTranslator::default();
+            let (first, second) = framed.split_at(split);
+            for record in first.chars().map(key_char) {
+                assert!(translator.translate(record).is_empty(), "split {split}");
+            }
+            assert!(translator.idle().is_empty(), "split {split}");
+            let mut events: Vec<_> = second
+                .chars()
+                .flat_map(|ch| translator.translate(key_char(ch)))
+                .collect();
+            events.extend(translator.idle());
+            assert_eq!(
+                events,
+                [crate::protocol::ClientInputEvent::Paste {
+                    text: "A\nB".into(),
+                }],
+                "split {split}"
+            );
+        }
+    }
+
+    #[test]
+    fn vti_bracketed_paste_keeps_literal_ctrl_lf_reports_after_win32_decoding() {
+        let text = format!("A{CTRL_LF_REPORTS}B");
+        let framed = format!("\x1b[200~{text}{CR_REPORTS}\x1b[201~");
+        // Encoded markers retain the legacy CR fallback. Raw markers around
+        // a fully serialized payload must decode the clipboard exactly once.
+        let mut records = win32_input_mode_encoded_key_bytes(framed.as_bytes());
+        let serialized = serialized_paste_text(&text);
+        records.extend(
+            format!("\x1b[200~{serialized}\x1b[201~")
+                .chars()
+                .map(key_char),
+        );
+        assert_eq!(
+            translate(records),
+            [
+                crate::protocol::ClientInputEvent::Paste {
+                    text: format!("{text}\r"),
+                },
+                crate::protocol::ClientInputEvent::Paste { text },
+            ]
+        );
+    }
+
+    #[test]
+    fn vti_bracketed_paste_preserves_ctrl_lf_near_matches() {
+        let reports: Vec<_> = CTRL_LF_REPORTS.split_inclusive('_').collect();
+        let [down, press, release, up] = reports[..] else {
+            panic!("expected four reports");
+        };
+        for payload in [
+            format!("{down}{press}{up}"),
+            format!("{down}{release}{press}{up}"),
+            format!("{down}{press}{press}{release}{up}"),
+            format!("{down}{press}x{release}{up}"),
+            CTRL_LF_REPORTS.trim_end_matches('_').to_owned(),
+            CTRL_LF_REPORTS.replace(";28;", ";29;"),
+            CTRL_LF_REPORTS.replace(";8;", ";4;"),
+            CTRL_LF_REPORTS.replace(";1_", ";2_"),
+            CTRL_LF_REPORTS.replace('\x1b', "\\x1b"),
+            "\x1b[99;42z".into(),
+        ] {
+            let text = format!("A{payload}B");
+            let framed = format!("\x1b[200~{text}\x1b[201~");
+            assert_eq!(
+                translate(framed.chars().map(key_char)),
+                [crate::protocol::ClientInputEvent::Paste { text }]
+            );
+        }
+    }
+
+    #[test]
+    fn vti_ctrl_lf_reports_outside_bracketed_paste_match_physical_ctrl_enter() {
+        assert_eq!(
+            translate_with_provenance(CTRL_LF_REPORTS.chars().map(key_char)),
+            translate_with_provenance([
+                key_vk_with_scan_unicode(0x0d, 0x1c, '\n', 0x0008),
+                key_vk_up_with_scan_unicode(0x0d, 0x1c, '\n', 0x0008),
+            ])
+        );
+    }
+
+    #[test]
+    fn vti_bracketed_paste_preserves_mixed_line_endings_and_unicode() {
+        let body = "# 中文🙂\r\n- item\n".repeat(256);
+        let lf = CTRL_LF_REPORTS;
+        let cr = CR_REPORTS;
+        let framed = format!("\x1b[200~{lf}{body}{cr}{lf}{lf}{cr}B{lf}\x1b[201~");
+        assert_eq!(
+            translate(framed.encode_utf16().map(|unit| key_vk_with_utf16(0, unit))),
+            [crate::protocol::ClientInputEvent::Paste {
+                text: format!("\n{body}\r\n\n\rB\n"),
+            }]
         );
     }
 

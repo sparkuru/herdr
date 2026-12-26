@@ -200,11 +200,17 @@ def compatibility(p, text, scenario):
     if scenario == "old-client":
         p.expect("legacy-preview", r"fn main\(\)", "row005", " Esc ")
     else:
-        text = p.expect("fallback", "Read only", "1 │fn main", "row005")
-        p.hit(text, r"Read only(?= ▾)")
-        p.expect("read-only", "Requires complete versioned source", absent=("Editing ▾",))
-        p.send("C-s")
-        p.expect("no-write", "Read only", "1 │fn main", absent=("Editing ▾", "Saved"))
+        mode = "Read only ▾"
+        unexpected = ("Editing ▾", "Saved", "Requires complete versioned source")
+        text = p.expect("fallback", mode, "1 │fn main", "row005")
+        p.hit(text, mode)
+        p.expect("read-only", mode, "Details", "Server does not support editing",
+                 absent=(*unexpected, "1 │fn main"))
+        p.send("Escape")
+        p.expect("details-closed", mode, "1 │fn main", "Ln 1, Col 1 ", absent=unexpected)
+        # Wait for navigation after Ctrl+S so a pre-save frame cannot pass.
+        p.send("C-s", "Down")
+        p.expect("no-write", mode, "1 │fn main", "Ln 2, Col 1 ", absent=unexpected)
     p.digest("unchanged", BASE)
 
 
@@ -266,7 +272,15 @@ def recover(p, peers, shell, scenario):
     if scenario != "draft-conflict":
         p.send("C-s")
         if conflict:
-            p.expect("save-refused", "(?i)conflict", "SSH_DRAFT", "Editing")
+            # The automatic error covers the first line. Enter Details so
+            # Escape dismisses the notice instead of opening Discard.
+            reason = re.escape("Save failed: Edit conflict: file changed. Reopen and compare")
+            p.expect("save-refused", reason, "Editing ▾", "Details", absent=("Saved",))
+            p.send("F1")
+            p.expect("conflict-details", reason, "Editing ▾", absent=("Saved",))
+            p.send("Escape")
+            p.expect("conflict-draft", r"\{\}SSH_DRAFT", "Editing ▾", "● .*sample",
+                     absent=("Save failed", "Saved", "Discard", "Cancel"))
         else:
             p.expect("saved", "Saved", "SSH_DRAFT", absent=("● .*sample",))
     p.digest("final", CHANGED if conflict else DRAFT)

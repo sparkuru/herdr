@@ -14,6 +14,10 @@ pub(super) fn next_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+pub(super) fn wake_files() {
+    transfer::READY.notify_one();
+}
+
 pub(super) async fn transfer_ready() {
     transfer::READY.notified().await;
 }
@@ -100,6 +104,7 @@ impl FileConnection {
             || self.subscription.as_ref().is_some_and(|s| s.due(now))
             || self.editor.due(now)
             || self.transfer.as_ref().is_some_and(|t| now >= t.deadline)
+            || self.browser.copy_due(now)
             || self.browser_due(now)
             || (self.pending.is_none() && self.browser.diff_due(now))
     }
@@ -165,7 +170,8 @@ impl FileConnection {
     }
 
     fn cancel(&mut self, endpoints: &mut EndpointRegistry) {
-        if self.pending.take().is_some() {
+        if let Some((request, _, _)) = self.pending.take() {
+            self.browser.copy_request_failed(request.id);
             self.send(endpoints, Action::Cancel);
         }
     }
@@ -318,6 +324,8 @@ impl FileConnection {
                     self.hidden_token = Some(token);
                     return;
                 }
+                self.browser
+                    .copy_context_reply(request.id, token, &root, pinned);
                 if let Some(hidden) = self.hidden_token.take() {
                     // A hidden tools probe can describe the directory before
                     // the user's first cd. Preserve the new search, never its
@@ -346,7 +354,10 @@ impl FileConnection {
                 self.token = None;
                 self.browser.error(message);
             }
-            _ => self.browser.error("Invalid file response".into()),
+            _ => {
+                self.browser.copy_request_failed(request.id);
+                self.browser.error("Invalid file response".into());
+            }
         }
     }
 
@@ -383,6 +394,7 @@ impl FileConnection {
         let mut editing = false;
         let mut images = false;
         let mut image_chunks = false;
+        let mut gif = false;
         let mut manifest = false;
         let mut download = false;
         let mut upload = false;
@@ -403,6 +415,7 @@ impl FileConnection {
             editing = connection
                 .negotiation
                 .supports_capability(files::edit::CAPABILITY);
+            gif = connection.negotiation.supports_capability(files::GIF);
             images = connection.negotiation.supports_capability(files::IMAGE);
             image_chunks = connection
                 .negotiation
@@ -508,6 +521,7 @@ impl FileConnection {
         self.browser.set_diff_support(diff);
         self.browser.images = images;
         self.browser.image_chunks = image_chunks;
+        self.browser.gif = gif;
         self.browser
             .command_support(commands, self.focus.as_deref());
         self.browser.set_manifest_support(manifest);
@@ -534,6 +548,9 @@ impl FileConnection {
             }
         }
         self.browser.watch_supported = watching && files;
+        self.browser.copy_token = self.token.filter(|_| {
+            files && self.hidden_token.is_none() && self.pinned == self.browser.pinned()
+        });
         self.browser.reconcile(shell, size, flags, &mut result);
         self.drive_watch(endpoints, watching && files, now);
         self.drive_editor(
@@ -655,6 +672,12 @@ impl FileConnection {
         if self.pending.is_some() {
             return result;
         }
+        if self.browser.copy_needs_context() {
+            self.send(endpoints, Action::Context);
+            self.browser
+                .copy_context_sent(self.pending.as_ref().map(|(r, _, _)| r.id));
+            return result;
+        }
         if let Some((insert, operations)) = self.browser.take_staged_action() {
             if let Some(token) = self.token.filter(|_| stage && !operations.is_empty()) {
                 let action = if insert {
@@ -698,7 +721,7 @@ impl FileConnection {
                 Action::Context
             } else if let Some(query) = self.browser.next_query() {
                 if let Query::Read { path } = &query {
-                    if self.browser.take_editable_read() && editing && flags[1] {
+                    if self.browser.take_editable_read(editing && flags[1]) {
                         self.send(
                             endpoints,
                             Action::Edit {

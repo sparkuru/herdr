@@ -23,6 +23,7 @@ pub(super) fn hunk(header: &str) -> Option<(usize, usize)> {
 pub(super) enum Action {
     Close,
     Edit,
+    Details,
     Save,
     Undo,
     Redo,
@@ -123,12 +124,15 @@ impl Reader {
             }
         };
         button(&mut header, if narrow { "×" } else { " × " }, Close, false);
-        button(
-            &mut header,
-            if narrow { " Find " } else { " ⌕ Find " },
-            Find,
-            self.popup.search(),
-        );
+        // Keep the truncation marker visible before allocating space for Find.
+        let find = if narrow { " Find " } else { " ⌕ Find " };
+        if !self.path.starts_with("[truncated] ")
+            || usize::from(header.width) >= "[truncated]".width() + find.width()
+        {
+            button(&mut header, find, Find, self.popup.search());
+        } else if usize::from(header.width) > "[truncated]".width() {
+            button(&mut header, "⌕", Find, self.popup.search());
+        }
         if self.doc.editing || self.doc.dirty {
             button(&mut header, " Save ", Save, self.doc.dirty);
             if header.width >= 16 {
@@ -157,6 +161,19 @@ impl Reader {
                 Edit,
                 self.doc.editing,
             );
+            if self.read_only_reason.is_some() || self.save_error() {
+                let label = if footer.width >= 9 {
+                    " Details "
+                } else {
+                    " … "
+                };
+                layout.right(
+                    &mut footer,
+                    label,
+                    Details,
+                    matches!(self.popup, Popup::Notice(_)),
+                );
+            }
             let language = self.syntax().map_or("Plain Text", |s| s.name);
             let encoding = self.doc.current.encoding.name();
             layout.right(
@@ -455,7 +472,12 @@ impl Reader {
             ""
         };
         let truncated = title.starts_with("[truncated] ");
-        let warning = if truncated { "[truncated] " } else { "" };
+        let warning = match (truncated, layout.title.width) {
+            (false, _) => "",
+            (true, 0..=8) => "!",
+            (true, 9..=10) => "Truncated",
+            (true, _) => "[truncated] ",
+        };
         let status = if !self.doc.message.is_empty() {
             self.doc.message.clone()
         } else if self.selected > 0 {
@@ -465,7 +487,12 @@ impl Reader {
         } else {
             String::new()
         };
-        if !self.doc.message.is_empty() && status.width() > usize::from(layout.status.width) {
+        // Details owns the full diagnostic. A long reason must not replace
+        // the warning or the filename of an incomplete preview.
+        if !truncated
+            && !self.doc.message.is_empty()
+            && status.width() > usize::from(layout.status.width)
+        {
             put(
                 buf,
                 layout.title,
@@ -481,7 +508,7 @@ impl Reader {
             let available = usize::from(slot.width).saturating_sub(flag.width() + warning.width());
             let framed = available >= 10;
             let path = crate::client::remote_browser::path_tail(
-                title.trim_start_matches("[truncated] "),
+                title.strip_prefix("[truncated] ").unwrap_or(title),
                 if framed { available - 4 } else { available },
             );
             let label = if framed {
@@ -560,7 +587,7 @@ impl Reader {
                 if self.diff.is_some() {
                     "No textual changes"
                 } else {
-                    "Empty file"
+                    self.read_only_reason.as_deref().unwrap_or("Empty file")
                 },
                 muted,
             );
@@ -605,5 +632,6 @@ impl Reader {
                 put(buf, area, &control.label, style);
             }
         }
+        self.paint_notice(buf, body, p);
     }
 }

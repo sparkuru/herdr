@@ -137,3 +137,13 @@ Ctrl-click toggles one item. Shift-click extends a range in visible tree order. 
 For `files.upload.tree.v1`, Scan authorizes reading the listed local sources. Only the subsequent confirmation approves the reviewed entries, including empty directories. Reject changed sources and existing targets. Stage stays independent. A lost final receipt is never a reason for automatic retry.
 
 Subscribe to the root and expanded directories while Files is visible. Coalesce notifications, preserve scroll and marks, and stop obsolete subscriptions on hide, collapse, focus changes and disconnect. Keep manual refresh available. Verify with the lab workbench, continuity and profile scripts, including both directions of A → B → A and a real root change.
+
+## Local file copies
+
+1. Scope. Only the native local Files provider handles a file drop or an internal Copy and Paste. Ordinary pane input, editor pastes, Search, plugin panels and Transfers retain their routes.
+2. Interfaces. Scope binds generation, boot, workspace, pane, root, pin and token. Sources captures a batch and Review prepares the absolute destination. Confirmation consumes one review.
+3. Contract. Check the live context again before starting a background job. Preserve the source and publish each regular file exclusively. Keep source identity handles and check the destination directory by identity.
+4. Errors. A stale confirmation does no work. A name collision, cancellation or access failure stops the batch and reports completed names. Preserve earlier copies.
+5. Cases. A quoted local path with a space can enter review while Files has focus. The same text pasted into the terminal cannot write a file.
+6. Tests. Exercise workspace_local_copy, pane changes, cancellation, replacement, a late collision and refresh with and without watch events.
+7. Guardrail. Route a completed directory through the existing invalidation path. Do not clear unrelated selections or turn a remote drop into a local operation.

@@ -886,6 +886,20 @@ async fn run_client_loop(
             pending_activation.is_some(),
         );
         let timer_delay = image_receipts.tick(state, &write_stream, now, timer_delay);
+        let timer_delay = state
+            .shell
+            .as_mut()
+            .and_then(|shell| {
+                shell.preview_deadline(
+                    now,
+                    !state.presentation_frozen
+                        && pending_activation.is_none()
+                        && write_stream.active_surface_available(),
+                )
+            })
+            .map_or(timer_delay, |deadline| {
+                timer_delay.min(deadline.saturating_duration_since(now))
+            });
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
         #[cfg(unix)]
         let timer_deadline = preview_probe
@@ -2318,7 +2332,7 @@ async fn run_client_loop(
                                 if let Some(shell) = state.shell.as_mut().filter(|s| {
                                     s.expects_terminal_link(&endpoint_id, generation, reply.id)
                                 }) {
-                                    shell.finish_terminal_link(reply.result);
+                                    shell.finish_terminal_link(&mut write_stream, reply.result);
                                     if let Some(frame) =
                                         shell.compose(state.reported_size.0, state.reported_size.1)
                                     {
@@ -2670,6 +2684,7 @@ async fn run_client_loop(
                         outcome.repaint |= notification_repaint
                             | shell.expire_terminal_link(now)
                             | shell.poll_file_preview()
+                            | shell.tick_preview(now)
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)
                             | shell.tick_endpoint_error(now);

@@ -130,6 +130,12 @@ fn ctrl_click_routes_link_activation_through_endpoint_then_client_host() {
             )
             .1
     };
+    for url in ["/other/clip.gif", "file:///tmp/a.png"] {
+        assert!(activate(&mut state, url, true).is_empty());
+        assert!(
+            matches!(&activate(&mut state,url,false)[..], [ClientShellAction::PreviewFileLink { url: target, .. }] if target==url)
+        );
+    }
     for url in [
         "https://example.test",
         "file:///C:/Code/note.md",
