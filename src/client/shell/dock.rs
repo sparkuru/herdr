@@ -1,6 +1,14 @@
 use super::*;
 use crossterm::event::{KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkspaceSearch {
+    Unavailable,
+    Available,
+    Requested,
+    Selected,
+}
+
 const OUTSIDE_DOCK: ClientMousePosition = ClientMousePosition::Cell {
     column: u16::MAX,
     row: u16::MAX,
@@ -28,6 +36,46 @@ impl ClientShellState {
         self.snapshot.as_deref()
     }
 
+    pub(crate) fn files_generation(&self) -> Option<u64> {
+        self.active_snapshot_generation
+            .filter(|_| self.active_endpoint_id.is_local())
+    }
+
+    pub(crate) fn set_dock_file_rows(&mut self, rows: std::ops::Range<u16>) {
+        self.dock_file_rows = rows;
+    }
+
+    // Internal native dock coordinates only. Synthetic releases use OUTSIDE_DOCK.
+    pub(crate) const FILES_PANE_DROP: ClientMousePosition = ClientMousePosition::Cell {
+        column: u16::MAX,
+        row: u16::MAX - 1,
+    };
+
+    fn files_pane_target(&self) -> Option<(&str, Rect)> {
+        let snapshot = self.snapshot.as_ref()?;
+        let surface = self.pane_surface.as_ref()?;
+        if self.files_generation()? != self.pane_surface_generation?
+            || surface.boot_id != snapshot.boot_id
+            || surface.projection_revision != snapshot.revision
+            || surface.popup.is_some()
+            || self.overlay.is_some()
+            || self.file_preview.is_some()
+            || self.dock_menu_open
+            || self.popup_pending
+            || self.mode != ClientShellMode::Terminal
+            || !self.dock_is_focused()
+        {
+            return None;
+        }
+        let pane = snapshot.focused_pane_id.as_deref()?;
+        let hit = self
+            .hits
+            .panes
+            .iter()
+            .find(|hit| !hit.popup && hit.pane_id == pane)?;
+        Some((pane, hit.inner_rect))
+    }
+
     pub(crate) fn set_remote_dock_frame(
         &mut self,
         frame: Option<FrameData>,
@@ -35,6 +83,7 @@ impl ClientShellState {
         divider_row: Option<u16>,
         path_input: bool,
     ) {
+        self.dock_file_rows = 0..0;
         self.dock_menu_open = menu_open;
         self.dock_transfer_divider = divider_row;
         self.dock_path_input = path_input;
@@ -115,6 +164,11 @@ impl ClientShellState {
         rows: u16,
         outcome: &mut ClientShellInput,
     ) {
+        if self.dock_layout_size != Some((cols, rows)) {
+            if let Some(preview) = &mut self.file_preview {
+                preview.cancel_capture();
+            }
+        }
         let previous = self
             .dock_layout_size
             .map(|(old_cols, old_rows)| self.layout(old_cols, old_rows).dock_surface);
@@ -285,11 +339,61 @@ impl ClientShellState {
         )
     }
 
+    pub(crate) fn set_search_available(&mut self, available: bool, outcome: &mut ClientShellInput) {
+        if available == (self.workspace_search != WorkspaceSearch::Unavailable) {
+            return;
+        }
+        self.workspace_search = if available {
+            WorkspaceSearch::Available
+        } else {
+            WorkspaceSearch::Unavailable
+        };
+        outcome.repaint = true;
+    }
+
+    pub(crate) fn dock_search_selected(&self) -> bool {
+        matches!(
+            self.workspace_search,
+            WorkspaceSearch::Requested | WorkspaceSearch::Selected
+        )
+    }
+
+    pub(super) fn request_workspace_search(&mut self, outcome: &mut ClientShellInput) {
+        if self.workspace_search == WorkspaceSearch::Unavailable {
+            return;
+        }
+        self.workspace_search = WorkspaceSearch::Requested;
+        self.set_dock_notice(None);
+        self.set_dock_visible(true, outcome);
+        self.dock_focus_when_ready = self.dock_instance_id.is_none();
+        self.set_dock_focused(true, outcome);
+        outcome.repaint = true;
+    }
+
+    // The browser owns the tab. Only mirror focus for input during dock startup.
+    pub(crate) fn sync_workspace_search(&mut self, selected: bool) -> bool {
+        let requested = self.workspace_search == WorkspaceSearch::Requested;
+        if self.workspace_search != WorkspaceSearch::Unavailable {
+            self.workspace_search = if selected || requested {
+                WorkspaceSearch::Selected
+            } else {
+                WorkspaceSearch::Available
+            };
+        }
+        requested
+    }
+
     pub(super) fn dock_shortcut_available(&self) -> bool {
         let key = crate::input::TerminalKey::new(
             KeyCode::Char('u'),
             crossterm::event::KeyModifiers::empty(),
         );
+        self.workspace_fits()
+            && !self.config.keybinds.matches_prefix(&key)
+            && crate::input::resolve_prefix_binding(&self.config.keybinds.keybinds, &key).is_none()
+    }
+
+    pub(super) fn workspace_fits(&self) -> bool {
         self.dock_available
             && self.dock_layout_size.is_some_and(|(cols, rows)| {
                 !self
@@ -305,8 +409,6 @@ impl ClientShellState {
                     .dock_surface
                     .is_empty()
             })
-            && !self.config.keybinds.matches_prefix(&key)
-            && crate::input::resolve_prefix_binding(&self.config.keybinds.keybinds, &key).is_none()
     }
 
     pub(super) fn dock_input_target(&self) -> Option<ClientInputTarget> {
@@ -343,6 +445,9 @@ impl ClientShellState {
     pub(crate) fn set_dock_focused(&mut self, focused: bool, outcome: &mut ClientShellInput) {
         let focused =
             focused && self.dock_available && self.dock_visible && self.dock_instance_id.is_some();
+        if focused {
+            self.focus_browser();
+        }
         if self.dock_focused == focused {
             return;
         }
@@ -479,7 +584,18 @@ impl ClientShellState {
             let id = gesture.instance_id.clone();
             let rect = gesture.rect;
             let geometry = gesture.pixel_geometry;
-            let (position, geometry) = if gesture.native_tree
+            let pane_drop = gesture.native_tree
+                && self.hits.dock_surface == rect
+                && mouse.kind == MouseEventKind::Up(MouseButton::Left)
+                && mouse.modifiers.is_empty()
+                && gesture.last_event.kind == MouseEventKind::Drag(MouseButton::Left)
+                && gesture.tree_target.as_ref().is_some_and(|(pane, area)| {
+                    self.files_pane_target() == Some((pane.as_str(), *area))
+                        && super::contains(*area, (mouse.column, mouse.row))
+                });
+            let (position, geometry) = if pane_drop {
+                (Self::FILES_PANE_DROP, None)
+            } else if gesture.native_tree
                 && (self.hits.dock_surface != rect
                     || !super::contains(rect, (mouse.column, mouse.row)))
             {
@@ -498,10 +614,18 @@ impl ClientShellState {
             }
             return true;
         }
-        matches!(
+        let conflicting = matches!(
             mouse.kind,
             MouseEventKind::Down(_) | MouseEventKind::Drag(_) | MouseEventKind::Up(_)
-        )
+        );
+        if gesture.native_tree && conflicting {
+            let id = gesture.instance_id.clone();
+            let mut release = gesture.last_event;
+            release.kind = MouseEventKind::Up(gesture.button);
+            self.dock_mouse_gesture = None;
+            self.push_dock_mouse_event(&id, release, OUTSIDE_DOCK, None, outcome);
+        }
+        conflicting
     }
 
     // The native surface owns its popup. Report leaving only once, and consume
@@ -581,15 +705,24 @@ impl ClientShellState {
                 self.native_dock_pointer = true;
                 let (position, _) = self.dock_mouse_position(rect, mouse, None);
                 self.push_dock_mouse_event(&instance_id, mouse, position, None, outcome);
+                let row = mouse.row - rect.y;
+                let divider = self.dock_transfer_divider == Some(row);
+                let tree = mouse.modifiers.is_empty()
+                    && mouse.column > rect.x
+                    && (self.dock_file_rows.contains(&row)
+                        || self
+                            .dock_transfer_divider
+                            .is_some_and(|y| (2..y).contains(&row)));
                 if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                     && !self.dock_menu_open
                     && !outcome.native_menu_press
-                    && self
-                        .dock_transfer_divider
-                        .is_some_and(|divider| (2..=divider).contains(&(mouse.row - rect.y)))
+                    && (divider || tree)
                 {
                     self.dock_mouse_gesture = Some(ClientDockMouseGesture {
-                        native_tree: self.dock_transfer_divider != Some(mouse.row - rect.y),
+                        tree_target: self
+                            .files_pane_target()
+                            .map(|(id, rect)| (id.to_owned(), rect)),
+                        native_tree: !divider,
                         instance_id,
                         rect,
                         button: MouseButton::Left,
@@ -622,6 +755,7 @@ impl ClientShellState {
                     self.push_dock_mouse_event(&instance_id, mouse, position, geometry, outcome);
                     self.dock_mouse_gesture = Some(ClientDockMouseGesture {
                         native_tree: false,
+                        tree_target: None,
                         instance_id,
                         rect,
                         button,

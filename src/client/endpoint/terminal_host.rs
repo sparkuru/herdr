@@ -702,6 +702,10 @@ mod tests {
             );
             host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
             assert_eq!(host.remote.is_some(), expected_native);
+            if !expected_native {
+                assert!(!shell.handle_input_bytes(b"\x02/").resize);
+                assert!(!shell.dock_search_selected());
+            }
             if expected_native {
                 let messages = sent.lock().unwrap();
                 assert_eq!(messages.len(), 2);
@@ -1089,7 +1093,7 @@ mod tests {
                 host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
             }
             assert_eq!(controls().len(), 2);
-            shell.toggle_dock_activity(true, &mut ClientShellInput::default());
+            assert!(shell.handle_input_bytes(b"\x02/").resize);
             host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
             assert!(shell.dock_search_selected());
             assert!(matches!(request(2).action, Action::Context));
@@ -1187,7 +1191,7 @@ mod tests {
         let mut outcome = ClientShellInput::default();
         shell.set_dock_visible(false, &mut outcome);
         host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
-        shell.toggle_dock_activity(true, &mut outcome);
+        assert!(shell.handle_input_bytes(b"\x02/").resize);
         host.reconcile(&mut shell, &mut endpoints, (106, 30), false);
         assert!(matches!(last().action, Action::Context));
         deliver(&mut host, reply().result.unwrap());

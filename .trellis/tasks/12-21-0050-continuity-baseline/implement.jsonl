@@ -4,3 +4,5 @@
 {"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "0050 runtime continuity and compatibility — architecture"}
 {"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "0050 runtime continuity and compatibility — native-uiux"}
 {"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "0050 runtime continuity and compatibility — fork-release"}
+{"file": ".trellis/spec/trellis-plus/remote-ssh.md", "reason": "SSH baseline"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "Review explicit commit scope and preserve unrelated work during closeout"}

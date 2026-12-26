@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "Workspace integration index"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "Workspace integration development-principles"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "Workspace integration development"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Workspace integration architecture"}
+{"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "Workspace integration native-uiux"}
+{"file": ".trellis/spec/trellis-plus/remote-ssh.md", "reason": "Workspace integration remote-ssh"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "Workspace integration fork-release"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "Review explicit commit scope and preserve unrelated work during closeout"}

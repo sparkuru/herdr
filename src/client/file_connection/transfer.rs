@@ -1,11 +1,13 @@
 //! One blocking worker per client. Each chunk is consumed before the next
 //! request is issued, independently of the browser's single-flight lane.
+pub(in crate::client) mod upload;
+use super::ownership::{destination, Claim};
 use super::{next_id, ClientShellState, EndpointRegistry, EndpointSendOutcome, FileConnection};
 use crate::client::endpoint::ClientEndpointId;
 use crate::client::remote_browser::TransferAction;
 use crate::platform::workspace_files::PendingFile;
 use crate::protocol::{
-    files::{self, Action, Payload, Receipt, Reply, Request, Transfer, CHUNK},
+    files::{self, Action, BatchRequest, Payload, Receipt, Reply, Request, Transfer, CHUNK},
     ClientMessage,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -31,7 +33,7 @@ enum Event {
     Done(io::Result<()>),
 }
 
-fn rate_limit() -> Option<u64> {
+pub(super) fn rate_limit() -> Option<u64> {
     std::env::var("HERDR_TRANSFER_KIB_PER_SECOND")
         .ok()?
         .parse::<u64>()
@@ -49,12 +51,24 @@ fn invalid() -> io::Error {
     io::Error::other("Invalid transfer response")
 }
 
-fn local_path(value: &str) -> io::Result<&Path> {
+pub(super) fn local_path(value: &str) -> io::Result<(&Path, &Path)> {
     let path = Path::new(value);
     if !path.is_absolute() || value.chars().any(char::is_control) || path.file_name().is_none() {
         return Err(io::Error::other("Choose an absolute local file path"));
     }
-    Ok(path)
+    // Keep the drive or UNC share with the root. All remaining components
+    // must pass through the platform's no-follow walker, including on Linux.
+    let root = path.ancestors().last().ok_or(io::ErrorKind::InvalidInput)?;
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
+    if !relative
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok((root, relative))
 }
 
 impl Worker {
@@ -100,7 +114,16 @@ impl Worker {
         }
     }
 
+    #[cfg(test)]
     fn run(&self, action: TransferAction) -> io::Result<()> {
+        self.run_reviewed(action, None)
+    }
+
+    fn run_reviewed(
+        &self,
+        action: TransferAction,
+        reviewed: Option<upload::Source>,
+    ) -> io::Result<()> {
         let stage = matches!(action, TransferAction::Stage { .. });
         let action = match action {
             TransferAction::Stage { local } => TransferAction::Upload {
@@ -145,12 +168,8 @@ impl Worker {
         let since = Instant::now();
         match action {
             TransferAction::Download { remote, local } => {
-                let path = local_path(&local)?;
-                // Keep every parent component inside the no-follow walker.
-                let relative = path
-                    .strip_prefix("/")
-                    .map_err(|_| io::ErrorKind::InvalidInput)?;
-                let mut dest = PendingFile::create(Path::new("/"), relative)?;
+                let (root, relative) = local_path(&local)?;
+                let mut dest = PendingFile::create(root, relative)?;
                 let Receipt::Ready { size } =
                     self.step(Transfer::Download { path: remote }, 0, 0)?
                 else {
@@ -180,7 +199,16 @@ impl Worker {
                 dest.commit()
             }
             TransferAction::Upload { directory, local } => {
-                let path = local_path(&local)?;
+                let (root, path) = local_path(&local)?;
+                if let Some(entry) = &reviewed {
+                    if destination(&directory, &local).as_ref() != Some(&entry.path) {
+                        return Err(upload::changed());
+                    }
+                    if entry.directory {
+                        entry.check(&local)?;
+                        return self.finish(0);
+                    }
+                }
                 let source_error = |err: io::Error| {
                     if err.kind() == io::ErrorKind::NotFound {
                         io::Error::new(err.kind(), "Local source not found")
@@ -188,24 +216,24 @@ impl Worker {
                         io::Error::new(err.kind(), format!("Local source · {err}"))
                     }
                 };
-                if !path.symlink_metadata().map_err(source_error)?.is_file() {
-                    return Err(io::Error::other("Choose a regular file without links"));
-                }
-                let mut source = crate::platform::open_preview_file(path).map_err(source_error)?;
+                let mut source =
+                    crate::platform::workspace_files::read(root, path).map_err(source_error)?;
                 let metadata = source.metadata()?;
                 if !metadata.is_file() {
                     return Err(io::Error::other("Expected a regular file"));
                 }
                 let size = metadata.len();
-                let name = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .ok_or(io::ErrorKind::InvalidInput)?;
-                let path = if directory.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{directory}/{name}")
+                let modified = metadata.modified().ok();
+                let unchanged = || {
+                    crate::platform::workspace_files::same_staged_file(&source, Path::new(&local))
                 };
+                if let Some(entry) = &reviewed {
+                    entry.check(&local)?;
+                    if entry.size != size || !unchanged() {
+                        return Err(upload::changed());
+                    }
+                }
+                let path = destination(&directory, &local).ok_or(io::ErrorKind::InvalidInput)?;
                 if !crate::remote_files::valid(&path) {
                     return Err(io::Error::other("Unsupported destination path"));
                 }
@@ -222,6 +250,9 @@ impl Worker {
                 while offset < size {
                     let count = (size - offset).min(CHUNK as u64) as usize;
                     source.read_exact(&mut buffer[..count])?;
+                    if let Some(entry) = &reviewed {
+                        entry.check_chunk(offset, &buffer[..count])?;
+                    }
                     self.throttle(since, offset + count as u64, rate)?;
                     let request = Transfer::Write {
                         offset,
@@ -234,8 +265,18 @@ impl Worker {
                     }
                     offset = next;
                 }
-                if source.metadata()?.len() != size {
-                    return Err(io::Error::other("Upload source changed"));
+                let after = source.metadata()?;
+                if after.len() != size
+                    || after.modified().ok() != modified
+                    || !crate::platform::workspace_files::same_staged_file(
+                        &source,
+                        Path::new(&local),
+                    )
+                {
+                    return Err(upload::changed());
+                }
+                if let Some(entry) = &reviewed {
+                    entry.check(&local)?;
                 }
                 if stage {
                     return match self.step(Transfer::Finish { offset: size }, size, size)? {
@@ -252,7 +293,35 @@ impl Worker {
     }
 }
 
+pub(super) fn dispatch(
+    endpoints: &mut EndpointRegistry,
+    identity: &(u64, String),
+    action: Action,
+) -> Option<u64> {
+    if !endpoints.accepts(&ClientEndpointId::Local, identity.0) {
+        return None;
+    }
+    let request = Request {
+        boot: identity.1.clone(),
+        id: next_id(),
+        action,
+    };
+    let data = serde_json::to_string(&request).ok()?;
+    if data.len() > files::REQUEST_LIMIT {
+        return None;
+    }
+    let message = ClientMessage::EndpointControl {
+        kind: files::REQUEST.into(),
+        data,
+    };
+    (endpoints.send_to(&ClientEndpointId::Local, &message) == EndpointSendOutcome::Sent)
+        .then_some(request.id)
+}
+
 pub(super) struct Active {
+    batch: Option<u64>,
+    directory: bool,
+    gate: Option<SyncSender<()>>,
     identity: (u64, String),
     token: u64,
     operation: u64,
@@ -271,6 +340,7 @@ pub(super) struct Active {
     progress_at: Instant,
     started: bool,
     finishing: bool,
+    uncertain: bool,
     cancelling: Option<String>,
 }
 
@@ -279,6 +349,8 @@ impl Active {
         action: TransferAction,
         identity: (u64, String),
         token: u64,
+        mut claim: Option<Claim>,
+        endpoints: &mut EndpointRegistry,
         now: Instant,
     ) -> io::Result<Self> {
         let permit = WORKER
@@ -288,18 +360,43 @@ impl Active {
         let upload = stage || matches!(action, TransferAction::Upload { .. });
         let (events, rx) = mpsc::sync_channel(1);
         let (tx, replies) = mpsc::sync_channel(1);
+        let (gate, approved) = mpsc::sync_channel(1);
+        let reviewed = claim.as_mut().and_then(|c| c.source.take());
+        let directory = reviewed.as_ref().is_some_and(|entry| entry.directory);
+        let batch = claim.as_ref().map(|c| c.batch);
+        let operation = claim.as_ref().map_or_else(next_id, |c| c.operation);
         std::thread::Builder::new()
             .name("files-transfer".into())
             .spawn(move || {
+                // Even empty directory creation waits for the scoped approval.
+                if batch.is_some() && approved.recv().is_err() {
+                    return;
+                }
                 let worker = Worker { events, replies };
-                let result = worker.run(action);
+                let result = worker.run_reviewed(action, reviewed);
                 drop(permit);
                 let _ = worker.emit(Event::Done(result));
             })?;
+        let pending = if let Some(claim) = claim {
+            let action = Action::Batch {
+                batch: claim.batch,
+                operation,
+                request: claim.request,
+            };
+            Some(
+                dispatch(endpoints, &identity, action)
+                    .ok_or_else(|| io::Error::other("Transfer approval unavailable"))?,
+            )
+        } else {
+            None
+        };
         Ok(Self {
+            batch,
+            directory,
+            gate: batch.map(|_| gate),
             identity,
             token,
-            operation: next_id(),
+            operation,
             upload,
             stage,
             saved: false,
@@ -309,12 +406,13 @@ impl Active {
             sample_offset: 0,
             events: rx,
             replies: Some(tx),
-            pending: None,
+            pending,
             reply: None,
             deadline: now + TIMEOUT,
             progress_at: now,
             started: false,
             finishing: false,
+            uncertain: false,
             cancelling: None,
         })
     }
@@ -329,31 +427,25 @@ impl Active {
     }
 
     fn send(&mut self, endpoints: &mut EndpointRegistry, step: Transfer) -> bool {
-        if !endpoints.accepts(&ClientEndpointId::Local, self.identity.0) {
-            return false;
-        }
-        let request = Request {
-            boot: self.identity.1.clone(),
-            id: next_id(),
-            action: Action::Transfer {
+        let action = match self.batch {
+            Some(batch) => Action::Batch {
+                batch,
+                operation: self.operation,
+                request: if self.directory && matches!(step, Transfer::Finish { offset: 0 }) {
+                    BatchRequest::CreateDirectory
+                } else {
+                    BatchRequest::Step(step)
+                },
+            },
+            None => Action::Transfer {
                 token: self.token,
                 operation: self.operation,
                 step,
             },
         };
-        let Ok(data) = serde_json::to_string(&request) else {
-            return false;
-        };
-        let message = ClientMessage::EndpointControl {
-            kind: files::REQUEST.into(),
-            data,
-        };
-        if endpoints.send_to(&ClientEndpointId::Local, &message) != EndpointSendOutcome::Sent {
-            return false;
-        }
-        self.pending = Some(request.id);
-        self.started = true;
-        true
+        self.pending = dispatch(endpoints, &self.identity, action);
+        self.started |= self.pending.is_some();
+        self.pending.is_some()
     }
 
     // A Finish already sent can have committed even if Cancel is acknowledged.
@@ -368,6 +460,7 @@ impl Active {
         if !self.started {
             return Some(reason);
         }
+        self.uncertain = self.finishing;
         self.retry &= !self.finishing;
         let reason = if self.finishing {
             "Result unknown · check destination".into()
@@ -376,6 +469,7 @@ impl Active {
         };
         if !self.send(endpoints, Transfer::Cancel) {
             self.retry = false;
+            self.uncertain = true;
             return Some(format!("{reason} · cleanup unknown"));
         }
         self.cancelling = Some(reason);
@@ -395,9 +489,28 @@ impl Active {
                 None if now < self.deadline => None,
                 _ => {
                     self.retry = false;
+                    self.uncertain = true;
                     Some(format!("{reason} · cleanup unknown"))
                 }
             };
+        }
+        if self.gate.is_some() {
+            if now >= self.deadline {
+                browser.stop_batch();
+                return Some("Transfer approval timed out".into());
+            }
+            let reply = self.reply.take()?;
+            let gate = self.gate.take()?;
+            if !matches!(reply, Ok(Payload::BatchAccepted)) || gate.send(()).is_err() {
+                browser.stop_batch();
+                self.retry = false;
+                return Some(
+                    reply
+                        .err()
+                        .unwrap_or_else(|| "Transfer approval rejected".into()),
+                );
+            }
+            self.deadline = now + TIMEOUT;
         }
         if let Some(reply) = self.reply.take() {
             match reply {
@@ -505,64 +618,136 @@ impl FileConnection {
         upload: bool,
         now: Instant,
     ) {
-        let action = self.browser.take_transfer_action();
+        if self.drive_recovery(endpoints, download, upload, now) {
+            return;
+        }
+        let background = self.ownership.background();
+        let action = if let Some(view) = background {
+            if self.browser.take_transfer_action().is_some() {
+                self.browser.stop_batch();
+                self.browser.path_notice("Transfer busy in another pane");
+            }
+            view.take_transfer_action()
+        } else {
+            self.browser.take_transfer_action()
+        };
+        let revoked = self.ownership.batch.as_ref().is_some_and(|b| {
+            b.revoked
+                || (b.tree && !self.ownership.tree)
+                || !self.ownership.supported
+                || if b.upload { !upload } else { !download }
+        });
         let Some(mut active) = self.transfer.take() else {
             let Some(action) = action else { return };
-            let supported = match action {
-                TransferAction::Download { .. } | TransferAction::BatchDownload { .. } => download,
-                TransferAction::Upload { .. } => upload,
-                TransferAction::Stage { .. } => self.browser.stage_supported(),
-                TransferAction::Cancel => return,
-            };
-            let (Some(token), Some(identity)) = (self.token, self.identity.clone()) else {
-                self.browser.stop_batch();
-                self.browser.path_notice("Folder changed");
-                return;
-            };
-            let background_download = self.browser.approved_batch()
-                && matches!(action, TransferAction::BatchDownload { .. });
-            if !supported
-                || (!shell.dock_is_focused() && !self.browser.approved_batch())
-                || (!self.browser.visible() && !background_download)
-            {
-                self.browser.stop_batch();
-                self.browser.path_notice("Transfer unavailable");
+            let continuing = self.ownership.batch.is_some();
+            let browser = self.ownership.background().unwrap_or(&mut self.browser);
+            if revoked || matches!(action, TransferAction::Cancel) {
+                browser.stop_batch();
+                browser.path_notice(if revoked {
+                    "Transfer target changed"
+                } else {
+                    "Cancelled"
+                });
+                self.release_batch(endpoints);
                 return;
             }
-            self.browser.begin_transfer(action.clone());
-            match Active::start(action, identity, token, now) {
-                Ok(active) => {
-                    self.transfer = Some(active);
+            if !continuing {
+                let stage = matches!(action, TransferAction::Stage { .. });
+                let supported = match action {
+                    TransferAction::Download { .. } | TransferAction::BatchDownload { .. } => {
+                        download
+                    }
+                    TransferAction::Upload { .. } => upload,
+                    TransferAction::Stage { .. } => browser.stage_supported(),
+                    TransferAction::Cancel => return,
+                };
+                let background_download = browser.approved_batch()
+                    && matches!(action, TransferAction::BatchDownload { .. });
+                if !supported
+                    || self.token.is_none()
+                    || self.identity.is_none()
+                    || (!shell.dock_is_focused() && !browser.approved_batch())
+                    || (!browser.visible() && !background_download)
+                {
+                    browser.stop_batch();
+                    browser.path_notice("Transfer unavailable");
+                    return;
                 }
-                Err(error) => {
+                if self.ownership.supported && !stage {
                     if self
-                        .browser
-                        .end_transfer(error.to_string(), false, true, None)
+                        .ownership
+                        .approve(self.token, &action, &self.browser)
+                        .is_none()
                     {
+                        self.browser.stop_batch();
+                        self.browser.path_notice("Transfer source unavailable");
+                        return;
+                    }
+                    self.browser.own_transfers(true);
+                    if self.start_recovery(&action, now) {
+                        return;
+                    }
+                }
+            }
+            let Some(identity) = self.identity.clone() else {
+                return;
+            };
+            let claim = self.ownership.batch.as_mut().and_then(|b| b.claim(&action));
+            let scoped = self.ownership.batch.is_some();
+            let token = self
+                .ownership
+                .batch
+                .as_ref()
+                .map(|b| b.token)
+                .or(self.token);
+            let browser = self.ownership.background().unwrap_or(&mut self.browser);
+            browser.begin_transfer(action.clone());
+            let started = match token {
+                Some(token) if !scoped || claim.is_some() => {
+                    Active::start(action, identity, token, claim, endpoints, now)
+                }
+                _ => Err(io::Error::other("Transfer approval changed")),
+            };
+            match started {
+                Ok(active) => self.transfer = Some(active),
+                Err(error) => {
+                    if scoped {
+                        browser.stop_batch();
+                    }
+                    if browser.end_transfer(error.to_string(), false, true, None) {
                         READY.notify_one();
+                    } else {
+                        self.release_batch(endpoints);
                     }
                 }
             }
             return;
         };
         let changed = self.identity.as_ref() != Some(&active.identity)
-            || self.token != Some(active.token)
-            || self.browser.pinned() != self.pinned
-            || if active.stage {
-                !self.browser.stage_supported()
-            } else if active.upload {
-                !upload
+            || if let Some(id) = active.batch {
+                revoked || self.ownership.batch.as_ref().is_none_or(|b| b.id != id)
             } else {
-                !download
+                self.token != Some(active.token)
+                    || self.browser.pinned() != self.pinned
+                    || if active.stage {
+                        !self.browser.stage_supported()
+                    } else if active.upload {
+                        !upload
+                    } else {
+                        !download
+                    }
             };
+        let browser = self.ownership.background().unwrap_or(&mut self.browser);
         let outcome = if active.cancelling.is_none()
             && (changed || matches!(action, Some(TransferAction::Cancel)))
         {
-            self.browser.stop_batch();
+            browser.stop_batch();
             active.retry = false;
             active.stop(
                 endpoints,
-                if changed {
+                if changed && active.batch.is_none() && !active.stage {
+                    "Transfer stopped · server requires original focus"
+                } else if changed {
                     "Transfer target changed"
                 } else {
                     "Cancelled"
@@ -571,27 +756,75 @@ impl FileConnection {
                 now,
             )
         } else {
-            active.poll(endpoints, now, &mut self.browser)
+            active.poll(endpoints, now, browser)
         };
         if let Some(message) = outcome {
             if active.saved && active.upload && !active.stage && !changed {
-                self.browser.upload_saved();
+                browser.refresh_uploaded_root();
+            }
+            if active.directory && !active.saved {
+                // No descendant may fall through to an existing or substituted folder.
+                browser.stop_batch();
+            }
+            if active.uncertain {
+                active.retry = false;
+                browser.stop_batch();
             }
             let staged = active
                 .staged_path
                 .filter(|_| active.saved)
                 .map(|path| (active.operation, path));
-            if self
-                .browser
-                .end_transfer(message, active.saved, active.retry, staged)
-            {
+            if browser.end_transfer(message, active.saved, active.retry, staged) {
                 READY.notify_one();
+            } else {
+                self.release_batch(endpoints);
             }
         } else {
             if active.cancelling.is_some() {
-                self.browser.set_transfer_status(Some("Cancelling…".into()));
+                browser.set_transfer_status(Some("Cancelling…".into()));
             }
             self.transfer = Some(active);
+        }
+    }
+
+    // Retire before switching generation. A temporarily unavailable endpoint
+    // can still have a live server grant, so release using the old identity.
+    pub(super) fn retire_transfers(&mut self, endpoints: &mut EndpointRegistry) {
+        if self.recovery.detach() {
+            self.ownership = Default::default();
+            return;
+        }
+        if let Some(mut active) = self.transfer.take() {
+            self.transfer_interruption = Some(if active.finishing {
+                "Transfer result unknown · check destination"
+            } else {
+                "Transfer stopped · connection changed"
+            });
+            if active.batch.is_none() && active.started && active.cancelling.is_none() {
+                let _ = active.send(endpoints, Transfer::Cancel);
+            }
+        } else if self.ownership.batch.is_some() {
+            self.transfer_interruption = Some("Transfer stopped · connection changed");
+        }
+        self.release_batch(endpoints);
+        self.ownership = Default::default();
+    }
+
+    pub(super) fn release_batch(&mut self, endpoints: &mut EndpointRegistry) {
+        self.ownership
+            .background()
+            .unwrap_or(&mut self.browser)
+            .own_transfers(false);
+        if let (Some(batch), Some(identity)) = (self.ownership.batch.take(), &self.identity) {
+            let _ = dispatch(
+                endpoints,
+                identity,
+                Action::Batch {
+                    batch: batch.id,
+                    operation: 0,
+                    request: BatchRequest::Release,
+                },
+            );
         }
     }
 }
@@ -638,6 +871,41 @@ mod tests {
         drop(tx);
         drop(rx);
         handle.join().unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remote_workspace_transfer_keeps_local_drive_and_unc_roots() {
+        for root in [r"C:\", r"\\?\C:\", r"\\host\share\", r"\\?\UNC\host\share\"] {
+            let full = format!(r"{root}dir\file");
+            let (anchor, tail) = local_path(&full).unwrap();
+            assert_eq!(anchor, Path::new(root));
+            assert_eq!(tail, Path::new(r"dir\file"));
+        }
+        for bad in [r"C:file", r"\file", r"C:\..\file"] {
+            assert!(local_path(bad).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_workspace_transfer_refuses_linked_upload_ancestors_before_sending() {
+        let root = Fixture::new();
+        let outside = Fixture::new();
+        fs::write(outside.0.join("secret"), b"private").unwrap();
+        std::os::unix::fs::symlink(&outside.0, root.0.join("link")).unwrap();
+        let local = root.0.join("link/secret").to_str().unwrap().to_owned();
+        for action in [
+            TransferAction::Stage {
+                local: local.clone(),
+            },
+            TransferAction::Upload {
+                directory: String::new(),
+                local,
+            },
+        ] {
+            assert!(run(action, |_| panic!("unexpected transfer")).is_err());
+        }
     }
 
     #[test]
@@ -794,3 +1062,9 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), data);
     }
 }
+
+#[cfg(test)]
+mod ownership_tests;
+
+#[cfg(test)]
+mod matrix;

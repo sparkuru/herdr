@@ -1,4 +1,11 @@
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(herdr_pty_supervisor)");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+        && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+    {
+        println!("cargo:rustc-cfg=herdr_pty_supervisor");
+    }
+
     println!("cargo:rerun-if-env-changed=HERDR_FORK_VERSION");
     if let Some(version) = std::env::var_os("HERDR_FORK_VERSION") {
         let version = version.to_str().expect("HERDR_FORK_VERSION must be UTF-8");

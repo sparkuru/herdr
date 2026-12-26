@@ -3,6 +3,7 @@
 use crate::platform::workspace_files::{self, PendingFile};
 use crate::protocol::files::{Receipt, Transfer, CHUNK};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::{
     fs::File,
@@ -22,6 +23,12 @@ pub(super) struct Channel {
 }
 
 impl Channel {
+    pub(super) fn busy(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|(_, _, slot)| !slot.try_lock().is_ok_and(|s| s.active.is_none()))
+    }
+
     pub(super) fn admit(
         &mut self,
         token: u64,
@@ -35,10 +42,8 @@ impl Channel {
             if operation <= self.last {
                 return Err("Stale transfer");
             }
-            if let Some((_, _, slot)) = &self.current {
-                if !slot.try_lock().is_ok_and(|s| s.active.is_none()) {
-                    return Err("Transfer busy");
-                }
+            if self.busy() {
+                return Err("Transfer busy");
             }
             self.last = operation;
             self.current = Some((
@@ -71,6 +76,7 @@ impl Channel {
 #[derive(Default)]
 pub(super) struct Slot {
     active: Option<Stream>,
+    verified: Option<(crate::protocol::files::Commitment, Sha256)>,
     staging: super::staging::Staging,
 }
 
@@ -88,6 +94,10 @@ enum Direction {
 }
 
 impl Slot {
+    pub(super) fn expect_upload(&mut self, digest: crate::protocol::files::Commitment) {
+        self.verified = Some((digest, Sha256::new()));
+    }
+
     pub(super) fn step(
         &mut self,
         root: &Path,
@@ -165,6 +175,9 @@ impl Slot {
                     return Err(invalid());
                 }
                 file.file.write_all(&bytes)?;
+                if let Some((_, hash)) = &mut self.verified {
+                    hash.update(&bytes);
+                }
                 stream.offset += bytes.len() as u64;
                 Receipt::Written {
                     offset: stream.offset,
@@ -173,6 +186,12 @@ impl Slot {
             (Transfer::Finish { offset }, _) if remaining == 0 && offset == stream.size => {
                 match stream.file {
                     Direction::Upload(file, entry) => {
+                        if let Some((expected, hash)) = self.verified.take() {
+                            let actual: [u8; 32] = hash.finalize().into();
+                            if actual != expected {
+                                return Err(io::Error::other("Upload content differs from review"));
+                            }
+                        }
                         file.commit()?;
                         if let Some(entry) = entry {
                             return Ok(Receipt::Staged {

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 mod diff;
+pub(crate) mod edit;
 mod literal;
 mod manifest;
 

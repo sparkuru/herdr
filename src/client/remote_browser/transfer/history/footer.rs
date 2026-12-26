@@ -20,7 +20,16 @@ impl Transfers {
             x += width + if size.cols < 14 { 1 } else { 2 };
         };
         if self.reviewing() {
-            push("Confirm all", Key::Enter);
+            if self.upload_review.scanning() {
+                push("Scanning", Key::Enter);
+            } else if self.tree
+                && self.review.as_ref().is_some_and(|r| r.directory.is_some())
+                && self.upload_review.ready.is_empty()
+            {
+                push("Scan", Key::Enter);
+            } else {
+                push("Confirm all", Key::Enter);
+            }
             push("Back", Key::Esc);
         } else if self.show_pending_downloads() {
             push("Download", Key::Char('d'));

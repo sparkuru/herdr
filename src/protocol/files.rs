@@ -1,4 +1,7 @@
 //! Optional JSON controls carried by the existing endpoint connection.
+pub(crate) mod edit;
+pub(crate) mod resume;
+
 use serde::{Deserialize, Serialize};
 
 pub(crate) const CAPABILITIES: [&str; 4] = [
@@ -8,6 +11,8 @@ pub(crate) const CAPABILITIES: [&str; 4] = [
     "files.search.v1",
 ];
 pub(crate) const LOCAL_CAPABILITY: &str = "files.local.v1";
+pub(crate) const WATCH: &str = "files.watch.v1";
+pub(crate) const WATCH_LIMIT: usize = 128;
 pub(crate) const SEARCH_OPTIONS: &str = "files.search.options.v1";
 pub(crate) const LINK_PREVIEW: &str = "files.link.preview.v1";
 pub(crate) const IMAGE_CHUNK: &str = "files.image.chunk.v1";
@@ -15,6 +20,7 @@ pub(crate) const IMAGE: &str = "files.image.v1";
 pub(crate) const DOWNLOAD_MANIFEST: &str = "files.download.manifest.v1";
 pub(crate) const GIT_DIFF: &str = "files.git.diff.v1";
 pub(crate) const SEARCH_LITERAL: &str = "files.search.literal.v1";
+pub(crate) const PATH_BATCH: &str = "files.path.batch.v1";
 pub(crate) const PATH_CAPABILITY: &str = "files.path.v1";
 pub(crate) const REQUEST: &str = "endpoint.files.request.v1";
 pub(crate) const RESPONSE: &str = "endpoint.files.response.v1";
@@ -132,6 +138,28 @@ pub(crate) struct Request {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Action {
+    ResumeContext,
+    Resume {
+        batch: u64,
+        operation: u64,
+        command: Box<resume::Command>,
+    },
+    // Some(paths) opens a subscription, including "" for the root.
+    // None waits for the next batch. Some([]) releases the subscription.
+    Watch {
+        token: u64,
+        subscription: u64,
+        directories: Option<Vec<String>>,
+    },
+    Edit {
+        token: u64,
+        step: edit::Step,
+    },
+    Batch {
+        batch: u64,
+        operation: u64,
+        request: BatchRequest,
+    },
     LinkPreview {
         params: crate::api::schema::PaneLinkActivateParams,
         url: String,
@@ -178,6 +206,11 @@ pub(crate) enum Action {
         token: u64,
         selection: PathSelection,
     },
+    // Ordered root-relative names. Always insert absolute arguments in one paste.
+    PathBatch {
+        token: u64,
+        paths: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +226,16 @@ pub(crate) struct Reply {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Payload {
+    ResumeContext {
+        token: u64,
+        root: String,
+        pinned: bool,
+        runtime: Option<Commitment>,
+    },
+    Resumed(Box<resume::Response>),
+    Invalidated(Vec<String>),
+    Edit(edit::Response),
+    BatchAccepted,
     Transfer(Receipt),
     Context {
         token: u64,
@@ -207,6 +250,9 @@ pub(crate) enum Payload {
 pub(crate) const COMMAND: &str = "files.command.v1";
 pub(crate) const STAGE: &str = "files.stage.v1";
 pub(crate) const DOWNLOAD: &str = "files.download.v1";
+pub(crate) const UPLOAD_TREE: &str = "files.upload.tree.v1";
+pub(crate) const UPLOAD_LIMIT: u64 = 256 * 1024 * 1024;
+pub(crate) const UPLOAD_ITEMS: usize = 4096;
 pub(crate) const UPLOAD: &str = "files.upload.v1";
 // Encoded uploads must fit the existing 16 KiB Files control envelope.
 pub(crate) const CHUNK: usize = 8192;
@@ -230,4 +276,69 @@ pub(crate) enum Receipt {
     Written { offset: u64 },
     Finished,
     Cancelled,
+}
+
+/// Separate JSON operation. Never interpret a legacy Transfer as a batch step.
+pub(crate) const BATCH: &str = "files.transfer.batch.v1";
+pub(crate) type Commitment = [u8; 32];
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum BatchRequest {
+    Select {
+        // Only the first item may establish a grant, under the focused token.
+        token: Option<u64>,
+        item: BatchItem,
+        remaining: Commitment,
+    },
+    CreateDirectory,
+    Step(Transfer),
+    Release,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum BatchItem {
+    Download(String),
+    File(String, u64),
+    Directory(String),
+    Upload(String),
+    UploadDirectory(String),
+    UploadFile(String, u64, Commitment),
+}
+
+impl BatchItem {
+    // The confirmed queue can exceed the request limit. Commit to its exact
+    // order in the first request, then reveal one preimage per item. Local
+    // paths stay on the client. A zero tail terminates the chain.
+    pub(crate) fn commit(&self, operation: u64, remaining: Commitment) -> Commitment {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new()
+            .chain_update(BATCH.as_bytes())
+            .chain_update(operation.to_be_bytes())
+            .chain_update(remaining);
+        let (kind, path) = match self {
+            Self::File(path, size) => {
+                digest.update([3u8]);
+                digest.update(size.to_be_bytes());
+                return digest.chain_update(path.as_bytes()).finalize().into();
+            }
+            Self::UploadDirectory(path) => (4, path),
+            Self::UploadFile(path, size, content) => {
+                return digest
+                    .chain_update([5u8])
+                    .chain_update(size.to_be_bytes())
+                    .chain_update(content)
+                    .chain_update(path.as_bytes())
+                    .finalize()
+                    .into();
+            }
+            Self::Download(path) => (0u8, path),
+            Self::Directory(path) => (1, path),
+            Self::Upload(path) => (2, path),
+        };
+        digest
+            .chain_update([kind])
+            .chain_update(path.as_bytes())
+            .finalize()
+            .into()
+    }
 }

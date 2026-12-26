@@ -24,6 +24,9 @@ mod copy_mode;
 mod detect;
 mod events;
 mod extension_capabilities;
+#[cfg(test)]
+#[path = "client/file_connection/transfer/matrix/common.rs"]
+mod file_matrix_common;
 use ghostty_vt as ghostty;
 mod handoff_runtime;
 mod home;
@@ -513,6 +516,9 @@ fn finish_cli(outcome: io::Result<cli::CommandOutcome>) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    if let Some(result) = platform::dispatch_pty_supervisor() {
+        return result;
+    }
     let raw_args: Vec<String> = match args_as_utf8(std::env::args_os()) {
         Ok(args) => args,
         Err(err) => {

@@ -1,12 +1,32 @@
-//! Read-only preview shared by the dock and terminal link activation.
+//! Document preview shared by the dock and terminal link activation.
 use super::*;
+use crate::client::remote_browser::DocumentTitle;
 use crate::kitty_graphics::{surface::PreviewImage, HostCellSize};
 
+mod api;
+mod document;
+mod encoding;
+mod find;
+mod interaction;
+#[cfg(test)]
+mod reader_tests;
+mod route;
 mod thumbnail;
+mod view;
+
+pub(crate) use api::Intent;
 use crossterm::event::{MouseEvent, MouseEventKind};
+use document::Document;
+pub(crate) use document::{Baseline, SaveRequest};
+pub(crate) use encoding::Encoding;
+use find::Find;
+use interaction::{Drag, Popup};
 use preview::Content;
 use ratatui::widgets::{Block, Borders, Widget};
+pub(super) use route::ReaderRoute;
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
+use view::{Action, Layout};
 
 const DIFF_FOOTER: &str = " [ Prev  ] Next  Esc ";
 
@@ -24,37 +44,73 @@ pub(super) struct FilePreview {
 
 enum Body {
     Message(String),
-    Text(Reader),
+    Text(Box<Reader>),
     Image(PreviewImage),
 }
 
-// Index only rows visited by the reader. A long line never requires measuring
-// the entire document on load, render, or a window resize.
 #[derive(Default)]
 struct Reader {
-    text: String,
-    colors: Vec<(std::ops::Range<usize>, ratatui::style::Color)>,
+    doc: Document,
+    path: String,
+    detected: Option<&'static highlight::Syntax>,
+    language: usize,
+    colors: Vec<(Range<usize>, ratatui::style::Color)>,
     diff: Option<Vec<usize>>,
+    numbers: Vec<(Option<usize>, Option<usize>)>,
+    digits: usize,
     target_line: Option<std::ops::RangeInclusive<usize>>,
     target_column: Option<usize>,
     width: u16,
+    height: usize,
     starts: Vec<usize>,
     top: usize,
+    find: Find,
+    popup: Popup,
+    return_to: Popup,
+    prompt: TextEditor,
+    choice: usize,
+    drag: Option<Drag>,
+    click: Option<(std::time::Instant, usize)>,
+    hover: Option<Action>,
+    close_after_save: bool,
+    confirm_visible: bool,
+    column: usize,
+    selected: usize,
+    goal: Option<usize>,
 }
 
 impl Reader {
     fn source(path: &str, text: String, start: usize) -> Self {
-        // Search results append the target line to the display title.
         let path = path
             .rsplit_once(':')
             .filter(|(_, line)| line.parse::<usize>().is_ok())
             .map_or(path, |(name, _)| name);
-        Self {
-            colors: highlight::highlight(path, &text),
-            text,
-            starts: vec![start],
+        Self::new(path, Document::preview(text, start))
+    }
+
+    fn new(path: &str, doc: Document) -> Self {
+        let mut reader = Self {
+            starts: vec![doc.current.cursor],
+            digits: doc.lines.len().to_string().len(),
+            doc,
+            path: path.into(),
             ..Default::default()
+        };
+        reader.recolor();
+        reader
+    }
+
+    fn syntax(&self) -> Option<&'static highlight::Syntax> {
+        match self.language {
+            0 => self.detected,
+            1 => None,
+            i => highlight::SYNTAXES.get(i - 2),
         }
+    }
+
+    fn recolor(&mut self) {
+        self.detected = highlight::detect(&self.path, &self.doc.current.text);
+        self.colors = highlight::spans(self.syntax(), &self.doc.current.text);
     }
 
     fn linked(
@@ -66,25 +122,30 @@ impl Reader {
         let Some(line) = line else {
             return Some(Self::source(path, text, 0));
         };
-        let start = if line <= 1 {
-            0
-        } else {
-            text.match_indices('\n').nth(line - 2)?.0 + 1
-        };
-        let row = text[start..].split('\n').next()?;
-        let end = start + row.len();
-        let target_column = column.and_then(|n| {
-            row.grapheme_indices(true)
+        let mut reader = Self::source(path, text, 0);
+        let index = line.saturating_sub(1);
+        let start = *reader.doc.lines.get(index)?;
+        let end = reader.doc.end(index);
+        let target = column.and_then(|n| {
+            reader.doc.current.text[start..end]
+                .grapheme_indices(true)
                 .nth(n.saturating_sub(1))
                 .map(|(i, _)| start + i)
         });
-        let mut reader = Self::source(path, text, start);
+        reader.starts[0] = start;
         reader.target_line = Some(start..=end);
-        reader.target_column = target_column;
+        reader.target_column = target;
+        reader.doc.current.position(target.unwrap_or(start), false);
+        reader.measure();
         Some(reader)
     }
 
     fn patch(text: String, palette: &Palette, anchor: usize) -> Self {
+        let doc = Document::preview(text, 0);
+        let text = &doc.current.text;
+        let mut numbers = Vec::new();
+        let mut pair = None;
+        let mut largest = 1;
         let mut hunks = Vec::new();
         let mut colors = Vec::new();
         let mut pos = 0;
@@ -93,6 +154,22 @@ impl Reader {
             if pos <= anchor {
                 start = pos;
             }
+            let mut number = (None, None);
+            if line.starts_with("@@") {
+                pair = view::hunk(line);
+            } else if let Some((old, new)) = &mut pair {
+                if line.starts_with([' ', '-']) {
+                    number.0 = Some(*old);
+                    largest = largest.max(*old);
+                    *old = old.saturating_add(1);
+                }
+                if line.starts_with([' ', '+']) {
+                    number.1 = Some(*new);
+                    largest = largest.max(*new);
+                    *new = new.saturating_add(1);
+                }
+            }
+            numbers.push(number);
             let color = if line.starts_with("@@") {
                 hunks.push(pos);
                 Some(palette.accent)
@@ -108,8 +185,12 @@ impl Reader {
             }
             pos += line.len();
         }
+        let mut doc = doc;
+        doc.current.position(start, false);
         Self {
-            text,
+            doc,
+            numbers,
+            digits: largest.to_string().len(),
             colors,
             diff: Some(hunks),
             starts: vec![start],
@@ -129,18 +210,23 @@ impl Reader {
                 .map(|i| &hunks[i])
         };
         if let Some(&pos) = target {
-            self.starts = vec![pos];
-            self.top = 0;
+            self.doc.current.position(pos, false);
+            self.measure();
+            self.anchor(pos);
         }
     }
 
     fn visit_row(&self, start: usize, mut visit: impl FnMut(usize, usize, &str)) -> Option<usize> {
         let mut col = 0;
-        for (offset, g) in self.text[start..].grapheme_indices(true) {
+        for (offset, g) in self.doc.current.text[start..].grapheme_indices(true) {
             if matches!(g, "\n" | "\r\n" | "\r") {
                 return Some(start + offset + g.len());
             }
-            let cells = if g == "\t" { 4 - col % 4 } else { g.width() };
+            let cells = if g == "\t" {
+                4 - col % 4
+            } else {
+                g.width().max(1)
+            };
             if col + cells > usize::from(self.width) && col != 0 {
                 return Some(start + offset);
             }
@@ -154,99 +240,78 @@ impl Reader {
         None
     }
 
-    fn draw_row(&self, start: usize, buffer: &mut Buffer, x: u16, y: u16, style: Style) {
-        let mut idx = self.colors.partition_point(|(r, _)| r.end <= start);
-        let mut row = String::new();
-        let mut runs = Vec::new();
-        let mut last = None;
-        let mut marker = None;
-        self.visit_row(start, |pos, col, g| {
-            if self.target_column == Some(pos) && col < self.width as usize {
-                marker = Some((col as u16, g.width() as u16));
-            }
-            while self.colors.get(idx).is_some_and(|(r, _)| r.end <= pos) {
-                idx += 1;
-            }
-            let color = self
-                .colors
-                .get(idx)
-                .filter(|(r, _)| r.contains(&pos))
-                .map(|(_, c)| *c);
-            if color != last {
-                runs.push((col, color));
-                last = color;
-            }
-            row.push_str(g);
-        });
-        buffer.set_stringn(x, y, row, self.width.into(), style);
-        let mut prev = None;
-        let mut from = 0;
-        for (col, color) in runs.into_iter().chain([(usize::from(self.width), None)]) {
-            if let Some(fg) = prev {
-                let end = col.min(self.width as usize);
-                if end > from {
-                    buffer.set_style(
-                        Rect::new(x + from as u16, y, (end - from) as u16, 1),
-                        style.fg(fg),
-                    );
-                }
-            }
-            prev = color;
-            from = col;
+    fn anchor(&mut self, byte: usize) {
+        if self.width == 0 {
+            self.starts = vec![byte];
+            self.top = 0;
+        } else {
+            self.top = self.row(byte);
         }
-        if let Some((col, width)) = marker {
-            buffer.set_style(
-                Rect::new(x + col, y, width.min(self.width - col), 1),
-                Style::default().add_modifier(Modifier::REVERSED),
-            );
+    }
+
+    fn row(&self, pos: usize) -> usize {
+        self.starts.partition_point(|&p| p <= pos).saturating_sub(1)
+    }
+
+    // Allow the last visual row to reach the middle without adding document rows.
+    fn max_top(&self) -> usize {
+        self.starts.len().saturating_sub(self.height / 2 + 1)
+    }
+
+    fn scroll_thumb(&self) -> Range<usize> {
+        let last = self.max_top();
+        if last == 0 {
+            return 0..0;
         }
+        let size = (self.height * self.height / (last + self.height)).max(1);
+        let start = self.top.min(last) * (self.height - size) / last;
+        start..start + size
     }
 
     fn scroll(&mut self, area: Rect, lines: isize) {
         if area.is_empty() {
             return;
         }
+        let cursor = self.doc.current.cursor;
+        let initial = self.width == 0;
+        let resize = self.width != area.width || self.height != usize::from(area.height);
+        let keep_cursor = resize
+            && self.width != 0
+            && (self.top..self.top + self.height).contains(&self.row(cursor));
+        if self.height != usize::from(area.height) {
+            self.drag = None;
+        }
+        self.height = usize::from(area.height);
         if self.width != area.width {
-            let anchor = self.starts.get(self.top).copied().unwrap_or(0);
-            let initial = self.width == 0;
+            let anchor = self.starts[self.top];
             self.width = area.width;
-            let mut anchor = anchor;
-            if initial {
-                if let Some(column) = self.target_column {
-                    while let Some(next) = self.visit_row(anchor, |_, _, _| {}) {
-                        if next > column {
-                            break;
-                        }
-                        anchor = next;
-                    }
-                }
-            }
-            self.starts = vec![anchor];
-            self.top = 0;
-        }
-        if lines < 0 && self.starts.first() != Some(&0) && self.top < lines.unsigned_abs() {
-            // After resizing, rebuild only the prefix needed to scroll back.
-            let anchor = self.starts[0];
-            self.starts = vec![0];
-            self.top = 0;
-            while let Some(next) = self.visit_row(self.starts[self.top], |_, _, _| {}) {
-                if next > anchor {
-                    break;
-                }
+            self.starts.clear();
+            self.starts.push(0);
+            let mut pos = 0;
+            while let Some(next) = self.visit_row(pos, |_, _, _| {}) {
                 self.starts.push(next);
-                self.top += 1;
+                pos = next;
             }
+            self.top = self.row(if initial {
+                self.target_column.unwrap_or(anchor)
+            } else {
+                anchor
+            });
+            self.drag = None;
         }
-        let target = self.top.saturating_add_signed(lines);
-        let page = usize::from(area.height);
-        while self.starts.len() < target + page {
-            let Some(next) = self.visit_row(self.starts[self.starts.len() - 1], |_, _, _| {})
-            else {
-                break;
-            };
-            self.starts.push(next);
+        if keep_cursor {
+            let row = self.row(cursor);
+            self.top = self.top.min(row).max((row + 1).saturating_sub(self.height));
         }
-        self.top = target.min(self.starts.len().saturating_sub(page));
+        if resize && !initial {
+            self.top = self.top.min(self.max_top());
+        }
+        if lines != 0 {
+            self.top = self
+                .top
+                .saturating_add_signed(lines)
+                .min(self.max_top().max(self.top));
+        }
     }
 }
 
@@ -259,13 +324,16 @@ impl FilePreview {
     }
 
     pub(super) fn show(&mut self, content: Result<Content, String>) {
+        if self.dirty() {
+            return;
+        }
         self.cached = None;
         self.body = match content {
             Err(message) => Body::Message(message),
             Ok(Content::Text(_)) if self.standalone || preview::is_preview_path(&self.title) => {
                 Body::Message("Expected a PNG or JPEG image".into())
             }
-            Ok(Content::Text(text)) => Body::Text(Reader::source(&self.title, text, 0)),
+            Ok(Content::Text(text)) => Body::Text(Box::new(Reader::source(&self.title, text, 0))),
             Ok(Content::Image {
                 width,
                 height,
@@ -293,7 +361,9 @@ impl FilePreview {
         {
             let bounds = Rect::new(0, 0, area.width, area.height);
             if let Body::Text(reader) = &mut self.body {
-                reader.scroll(bounds.inner(ratatui::layout::Margin::new(1, 1)), 0);
+                let layout = reader.layout(bounds);
+                reader.scroll(layout.body, 0);
+                reader.confirm_visible = reader.popup == Popup::Confirm && !layout.panel.is_empty();
             }
             self.cached = Some((
                 palette.clone(),
@@ -317,6 +387,15 @@ impl FilePreview {
         let mut buffer = Buffer::empty(bounds);
         let style = Style::default().fg(palette.text).bg(palette.panel_bg);
         let muted = style.fg(palette.overlay1);
+        if let Body::Text(reader) = &self.body {
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(muted)
+                .style(style)
+                .render(bounds, &mut buffer);
+            reader.paint(&mut buffer, bounds, palette, &self.title);
+            return FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
+        }
         let (warning, path) = self
             .title
             .strip_prefix("[truncated] ")
@@ -341,19 +420,7 @@ impl FilePreview {
             .border_style(muted)
             .style(style)
             .title(title)
-            .title_bottom(
-                ratatui::text::Line::styled(
-                    if matches!(&self.body, Body::Text(r) if r.diff.is_some())
-                        && footer_start(bounds).is_some()
-                    {
-                        DIFF_FOOTER
-                    } else {
-                        " Esc "
-                    },
-                    muted,
-                )
-                .right_aligned(),
-            );
+            .title_bottom(ratatui::text::Line::styled(" Esc ", muted).right_aligned());
         let inner = block.inner(bounds);
         block.render(bounds, &mut buffer);
         if !inner.is_empty() {
@@ -364,31 +431,7 @@ impl FilePreview {
                     .render(area, buffer);
             };
             match (&self.body, graphics) {
-                (Body::Text(reader), _) if reader.text.is_empty() => draw_message(
-                    &mut buffer,
-                    inner,
-                    if reader.diff.is_some() {
-                        "No textual changes"
-                    } else {
-                        "Empty file"
-                    },
-                ),
-                (Body::Text(reader), _) => {
-                    for (y, &start) in (inner.y..inner.bottom()).zip(&reader.starts[reader.top..]) {
-                        let row_style = if reader
-                            .target_line
-                            .as_ref()
-                            .is_some_and(|range| range.contains(&start))
-                        {
-                            let marked = style.bg(palette.surface1);
-                            buffer.set_style(Rect::new(inner.x, y, inner.width, 1), marked);
-                            marked
-                        } else {
-                            style
-                        };
-                        reader.draw_row(start, &mut buffer, inner.x, y, row_style);
-                    }
-                }
+                (Body::Text(_), _) => unreachable!("text rendered above"),
                 (Body::Image(_), Ok(())) => {}
                 (Body::Message(message), _) => draw_message(&mut buffer, inner, message),
                 (Body::Image(image), Err(cell)) => {
@@ -422,8 +465,10 @@ impl ClientShellState {
     }
 
     fn show_link_body(&mut self, title: String, body: Body) {
-        self.preview_worker.cancel();
-        self.file_preview = Some(FilePreview {
+        if self.document_dirty() {
+            return;
+        }
+        self.replace_preview(FilePreview {
             standalone: true,
             title,
             body,
@@ -443,6 +488,7 @@ impl ClientShellState {
         column: Option<usize>,
     ) {
         let body = Reader::linked(&title, text, line, column)
+            .map(Box::new)
             .map(Body::Text)
             .unwrap_or_else(|| Body::Message("Line outside available preview".into()));
         self.show_link_body(title, body);
@@ -451,6 +497,9 @@ impl ClientShellState {
     /// The connection must also be a native local provider. Direct SSH
     /// sessions share the default endpoint id with local sessions.
     pub(crate) fn show_link_image(&mut self, path: String) {
+        if self.document_dirty() {
+            return;
+        }
         if self.active_endpoint_id != ClientEndpointId::Local {
             return;
         }
@@ -474,86 +523,68 @@ impl ClientShellState {
             .request_workspace(root.to_owned(), relative.into());
     }
 
-    fn dismiss_preview(&mut self, outcome: &mut ClientShellInput) {
-        if self.link_preview_visible() {
-            self.clear_file_preview();
-            outcome.repaint = true;
-        } else {
-            self.set_dock_focused(false, outcome);
-        }
-    }
-
-    pub(crate) fn clear_file_preview(&mut self) {
-        self.terminal_link = None;
-        if self.file_preview.take().is_some() {
-            self.preview_worker.cancel();
-        }
-    }
-
     /// Only the native local browser may use this root-relative loader.
     pub(crate) fn show_workspace_image(&mut self, root: &str, relative: String) {
-        if !self.dock_is_focused() || self.active_endpoint_id != ClientEndpointId::Local {
-            return;
+        if self.dock_is_focused()
+            && self.active_endpoint_id == ClientEndpointId::Local
+            && self.image_placeholder(relative.clone(), "Loading…".into())
+        {
+            self.preview_worker
+                .request_workspace(root.into(), relative.into());
         }
-        self.file_preview = Some(FilePreview {
-            standalone: false,
-            title: relative.clone(),
-            body: Body::Message("Loading…".into()),
-            cached: None,
-        });
-        self.preview_worker
-            .request_workspace(root.into(), relative.into());
     }
 
-    pub(crate) fn show_image_status(&mut self, title: String, message: String) {
-        if !self.dock_is_focused() {
-            return;
-        }
-        self.file_preview = Some(FilePreview {
+    fn image_placeholder(&mut self, title: String, message: String) -> bool {
+        self.replace_preview(FilePreview {
             standalone: false,
             title,
             body: Body::Message(message),
             cached: None,
-        });
+        })
+    }
+
+    pub(crate) fn show_image_status(&mut self, title: String, message: String) {
+        if self.dock_is_focused() && !self.document_dirty() {
+            self.image_placeholder(title, message);
+        }
     }
 
     pub(crate) fn show_remote_image(&mut self, title: String, image: super::preview::RemoteImage) {
-        if !self.dock_is_focused() {
-            return;
+        if self.dock_is_focused() && self.image_placeholder(title, "Decoding image…".into()) {
+            self.preview_worker.request_bytes(image);
         }
-        self.show_image_status(title, "Decoding image…".into());
-        self.preview_worker.request_bytes(image);
     }
 
-    /// Remote contents are already in memory. Never send an endpoint path
-    /// through the local preview worker, even on the default connection.
-    pub(crate) fn show_remote_text(&mut self, title: String, text: String, line: usize) {
+    /// Remote contents are already in memory. Never resolve an endpoint path locally.
+    pub(crate) fn show_remote_text(&mut self, title: DocumentTitle, text: String, line: usize) {
         if !self.dock_is_focused() {
             return;
         }
-        self.preview_worker.cancel();
-        // Anchor at a logical line before wrapping. The reader builds the
-        // preceding rows lazily only when scrolling back above this anchor.
-        let start = if line < 2 {
-            0
-        } else {
-            text.match_indices('\n')
-                .nth(line - 2)
-                .map_or(0, |(i, _)| i + 1)
-        };
-        self.file_preview = Some(FilePreview {
+        let mut preview = FilePreview {
             standalone: false,
-            body: Body::Text(Reader::source(&title, text, start)),
-            title,
+            body: Body::Text(Box::new(Reader::source(&title.key, text, 0))),
+            title: title.display,
             cached: None,
-        });
+        };
+        if line > 1 {
+            preview.locate(line, 1);
+        }
+        self.replace_preview(preview);
     }
 
     pub(crate) fn git_diff_visible(&self) -> bool {
-        matches!(&self.file_preview,Some(FilePreview{body:Body::Text(r),..}) if r.diff.is_some())
+        // Keep the browser's diff watch alive while awaiting a switch decision.
+        self.reader_route
+            .next
+            .as_ref()
+            .or(self.file_preview.as_ref())
+            .is_some_and(|preview| matches!(&preview.body, Body::Text(r) if r.diff.is_some()))
     }
 
     pub(crate) fn show_git_diff(&mut self, title: String, text: String, preserve: bool) {
+        if preserve && self.document_dirty() {
+            return;
+        }
         if !self.dock_is_focused() {
             return;
         }
@@ -564,133 +595,27 @@ impl ClientShellState {
             }) if preserve && r.diff.is_some() => r.starts[r.top],
             _ => 0,
         };
-        self.preview_worker.cancel();
-        self.file_preview = Some(FilePreview {
+        self.replace_preview(FilePreview {
             standalone: false,
             title,
-            body: Body::Text(Reader::patch(text, &self.config.palette, anchor)),
+            body: Body::Text(Box::new(Reader::patch(text, &self.config.palette, anchor))),
             cached: None,
         });
     }
 
     pub(crate) fn poll_file_preview(&mut self) -> bool {
-        let Some(preview) = &mut self.file_preview else {
+        let Some(preview) = self
+            .reader_route
+            .next
+            .as_mut()
+            .or(self.file_preview.as_mut())
+        else {
             return false;
         };
         let Some(content) = self.preview_worker.poll() else {
             return false;
         };
         preview.show(content);
-        true
-    }
-
-    fn scroll_preview(&mut self, amount: isize, pages: bool, outcome: &mut ClientShellInput) {
-        let Some((cols, rows)) = self.last_composed_size else {
-            return;
-        };
-        let inner = self
-            .layout(cols, rows)
-            .pane_surface
-            .inner(ratatui::layout::Margin::new(1, 1));
-        if let Some(FilePreview {
-            body: Body::Text(reader),
-            cached,
-            ..
-        }) = &mut self.file_preview
-        {
-            let lines = if pages {
-                amount * isize::try_from(inner.height).unwrap_or(1)
-            } else {
-                amount
-            };
-            reader.scroll(inner, lines);
-            *cached = None;
-            outcome.repaint = true;
-        }
-    }
-
-    fn jump_preview(&mut self, forward: bool, outcome: &mut ClientShellInput) {
-        if let Some(FilePreview {
-            body: Body::Text(r),
-            cached,
-            ..
-        }) = &mut self.file_preview
-        {
-            r.jump(forward);
-            *cached = None;
-            outcome.repaint = true;
-        }
-    }
-
-    pub(super) fn preview_key(
-        &mut self,
-        key: &crate::input::TerminalKey,
-        outcome: &mut ClientShellInput,
-    ) -> bool {
-        if self.file_preview.is_none() || !key.modifiers.is_empty() {
-            return false;
-        }
-        match key.code {
-            KeyCode::Esc => self.dismiss_preview(outcome),
-            KeyCode::Char(c @ ('[' | ']')) if self.git_diff_visible() => {
-                self.jump_preview(c == ']', outcome);
-            }
-            KeyCode::Up if self.link_preview_visible() => self.scroll_preview(-1, false, outcome),
-            KeyCode::Down if self.link_preview_visible() => self.scroll_preview(1, false, outcome),
-            KeyCode::PageUp => self.scroll_preview(-1, true, outcome),
-            KeyCode::PageDown => self.scroll_preview(1, true, outcome),
-            _ => return false,
-        }
-        true
-    }
-
-    pub(super) fn preview_mouse(
-        &mut self,
-        mouse: MouseEvent,
-        outcome: &mut ClientShellInput,
-    ) -> bool {
-        let Some((cols, rows)) = self.last_composed_size else {
-            return false;
-        };
-        if self.file_preview.is_none() {
-            return false;
-        }
-        let area = self.layout(cols, rows).pane_surface;
-        if !super::contains(area, (mouse.column, mouse.row)) {
-            return false;
-        }
-        match mouse.kind {
-            MouseEventKind::Down(button) => {
-                self.preview_release = Some(button);
-                if self.git_diff_visible()
-                    && button == crossterm::event::MouseButton::Left
-                    && mouse.row == area.bottom() - 1
-                {
-                    if let Some(offset) =
-                        footer_start(area).and_then(|x| mouse.column.checked_sub(x))
-                    {
-                        if offset < 16 {
-                            self.jump_preview(offset >= 8, outcome);
-                            return true;
-                        }
-                    }
-                }
-                self.dismiss_preview(outcome);
-            }
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let amount = self.config.mouse_scroll_lines.clamp(1, 100) as isize;
-                self.scroll_preview(
-                    if mouse.kind == MouseEventKind::ScrollUp {
-                        -amount
-                    } else {
-                        amount
-                    },
-                    false,
-                    outcome,
-                );
-            }
-            _ => {}
-        }
         true
     }
 }
@@ -707,7 +632,7 @@ mod tests {
         let area = Rect::new(0, 0, 5, 1);
         reader.scroll(area, 0);
         let start = reader.starts[reader.top];
-        assert_eq!(&reader.text[start..], "文\nlast");
+        assert_eq!(&reader.doc.current.text[start..], "文\nlast");
         assert!(reader.target_line.as_ref().unwrap().contains(&start));
         let mut buf = Buffer::empty(area);
         reader.draw_row(start, &mut buf, 0, 0, Style::default());
@@ -727,7 +652,7 @@ mod tests {
         let area = Rect::new(0, 0, 8, 2);
         reader.scroll(area, 0);
         let mut buf = Buffer::empty(area);
-        for (y, &pos) in reader.starts.iter().take(2).enumerate() {
+        for (y, &pos) in reader.starts.iter().skip(reader.top).take(2).enumerate() {
             reader.draw_row(pos, &mut buf, 0, y as u16, Style::default());
         }
         assert_eq!(buf[(4, 0)].symbol(), "l");
@@ -755,3 +680,6 @@ mod tests {
         assert_eq!(refreshed.starts[0], 0);
     }
 }
+
+#[cfg(test)]
+mod profile;

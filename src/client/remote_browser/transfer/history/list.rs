@@ -93,9 +93,11 @@ impl RemoteBrowser {
         let active = t.current.is_some();
         let queued = t.queue.len();
         let summary = if let Some(review) = &t.review {
-            let n = review.paths.len();
+            let n = t.review_count(review);
             if w < 22 {
                 n.to_string()
+            } else if t.tree && review.directory.is_some() {
+                format!("{n} items")
             } else if n == 1 {
                 "1 file".into()
             } else {
@@ -153,16 +155,30 @@ impl RemoteBrowser {
             if let Some(message) = &self.message {
                 line(buffer, 2, message, normal.fg(palette.yellow));
             } else {
-                line(buffer, 2, "256 MiB max", muted);
+                line(
+                    buffer,
+                    2,
+                    t.upload_review.summary.as_deref().unwrap_or("256 MiB max"),
+                    muted,
+                );
             }
-            for (index, y) in review.visible(t.selected, h) {
+            for (index, y) in review.visible(t.review_count(review), t.selected, h) {
                 let style = if index == t.selected {
                     normal.bg(palette.active_row_bg)
                 } else {
                     normal
                 };
                 buffer.set_style(Rect::new(0, y, w, 1), style);
-                line(buffer, y, &path_label(&review.paths[index], w), style);
+                if let Some(source) = t.upload_review.ready.get(index) {
+                    let label = if source.directory {
+                        format!("{}/", source.path)
+                    } else {
+                        format!("{} · {} B", source.path, source.size)
+                    };
+                    line(buffer, y, &path_label(&label, w), style);
+                } else {
+                    line(buffer, y, &path_label(&review.paths[index], w), style);
+                }
             }
             return;
         }

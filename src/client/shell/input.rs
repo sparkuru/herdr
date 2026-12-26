@@ -195,6 +195,9 @@ impl ClientShellState {
     }
 
     fn prepare_committed_text(&mut self, text: &str, outcome: &mut ClientShellInput) -> bool {
+        if self.preview_paste(text, outcome) {
+            return true;
+        }
         if !(self.mode == ClientShellMode::Navigate && self.workspace_preview_action_blocked())
             && self.insert_copy_search_text(text)
         {
@@ -240,12 +243,6 @@ impl ClientShellState {
                 },
                 other => other,
             };
-            if self.link_preview_visible()
-                && self.overlay.is_none()
-                && matches!(&event, RawInputEvent::Paste(_) | RawInputEvent::Text(_))
-            {
-                continue;
-            }
             if self.handle_machine_badge_event(&event, &mut outcome) {
                 continue;
             }
@@ -337,6 +334,10 @@ impl ClientShellState {
                         .push(ClientMessage::ClientShellFocus { focused: true });
                 }
                 RawInputEvent::OuterFocusLost => {
+                    if let Some(preview) = &mut self.file_preview {
+                        preview.cancel_capture();
+                        outcome.repaint = true;
+                    }
                     outcome.repaint |= self.clear_link_hover();
                     outcome.repaint |= self.sidebar_pointer.take().is_some_and(|point| {
                         super::render::sidebar_hover_rect(&self.hits, point).is_some()
@@ -539,7 +540,7 @@ impl ClientShellState {
                     ClientInputTarget::Pane(_) | ClientInputTarget::Dock(_)
                 ) && (self.popup_pending
                     || self.popup_terminal_id.is_some());
-                if !pane_blocked_by_popup {
+                if !pane_blocked_by_popup && self.preview_focus().is_none() {
                     self.push_pane_key(target, key, outcome);
                 }
             }
@@ -667,6 +668,10 @@ impl ClientShellState {
         if matches!(key.code, KeyCode::Modifier(_)) {
             return None;
         }
+        if self.preview_focus().is_some() {
+            self.preview_key(key, outcome);
+            return None;
+        }
         self.word_selection_gesture = None;
         if self.mode != ClientShellMode::Copy
             && self.copy_or_terminal_mode() != ClientShellMode::Copy
@@ -695,10 +700,6 @@ impl ClientShellState {
 
         match self.mode {
             ClientShellMode::Terminal => {
-                if self.link_preview_visible() {
-                    self.preview_key(key, outcome);
-                    return None;
-                }
                 if self.dock_path_input && self.dock_is_focused() {
                     return self.focused_terminal_target();
                 }
@@ -742,6 +743,17 @@ impl ClientShellState {
                     self.mode = return_mode;
                     outcome.repaint = true;
                     self.record_binding(binding, outcome);
+                    return None;
+                }
+                if key.kind == KeyEventKind::Press
+                    && key.code == KeyCode::Char('/')
+                    && key.modifiers.is_empty()
+                    && return_mode == ClientShellMode::Terminal
+                    && self.workspace_fits()
+                {
+                    self.mode = return_mode;
+                    outcome.repaint = true;
+                    self.request_workspace_search(outcome);
                     return None;
                 }
                 if key.kind == KeyEventKind::Press
@@ -1127,6 +1139,7 @@ impl ClientShellState {
             } else {
                 None
             },
+            preview_generation: self.preview_focus(),
             retained_selection: self
                 .selection
                 .as_ref()
@@ -1168,7 +1181,7 @@ impl ClientShellState {
         if self.popup_pending || self.overlay.is_some() || self.mode != ClientShellMode::Terminal {
             return None;
         }
-        if self.dock_is_focused() || self.search_opening() {
+        if self.file_preview.is_some() || self.dock_is_focused() || self.search_opening() {
             return None;
         }
         self.focused_pane_id()
@@ -1235,8 +1248,12 @@ impl ClientShellState {
     }
 
     fn search_opening(&self) -> bool {
+        // Until the browser consumes the request, the old tab may still
+        // interpret pasted query text as file actions.
         self.dock_search_selected()
-            && self.dock_focus_when_ready
+            && (self.dock_focus_when_ready
+                || (self.workspace_search == dock::WorkspaceSearch::Requested
+                    && self.dock_is_focused()))
             && self.dock_notice.is_none()
             && self
                 .dock_layout_size
@@ -1244,7 +1261,7 @@ impl ClientShellState {
     }
 
     fn focused_terminal_target(&self) -> Option<ClientInputTarget> {
-        // A query typed before the search PTY opens must never reach the shell.
+        // A query typed before the native dock opens must never reach the shell.
         if self.search_opening() {
             return None;
         }

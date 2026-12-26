@@ -1,9 +1,9 @@
 # 0050 运行时连续性、跨 Workspace 传输与 Files 多选
 
-用户在 0045 报告从 A 切到 B 再返回后，勾选消失，下载无进度、历史和目标文件。以下为源码核查和拟议验收标准，尚未现场复现。以下原始场景先在同一客户端与同一远端连接内验证，再扩展至交接和重连。
+用户在 0045 报告从 A 切到 B 再返回后，勾选消失，下载无进度、历史和目标文件。以下是立项时的源码核查与验收标准。2026-12-26 已现场复现并复测，见 01 和 07 的 verification.md。以下原始场景先在同一客户端与同一远端连接内验证，再扩展至交接和重连。
 
 ## P1 已确认传输连续性
-- src/client/file_connection.rs:340–355 在焦点面板变化时重置浏览器并清除 token。src/client/remote_browser/transfer/history.rs:198 清除队列、进度和历史。src/client/file_connection/transfer.rs:548–573 因 token 不符停止任务。src/server/headless/files.rs:223,351–394 还会按当前焦点核对归属和 token。普通上传共用此路径，实际影响待复测。
+- src/client/file_connection.rs:340–355 在焦点面板变化时重置浏览器并清除 token。src/client/remote_browser/transfer/history.rs:198 清除队列、进度和历史。src/client/file_connection/transfer.rs:548–573 因 token 不符停止任务。src/server/headless/files.rs:223,351–394 还会按当前焦点核对归属和 token。普通上传共用此路径，基线双向复现。
 - A 确认多文件下载或普通上传后，在首文件传输中切到 B 并浏览不同目录。返回 A 可见持续推进或完成的任务，后续文件按序完成，历史保留。逐项核对原目标、大小、摘要，B 无误写。覆盖单文件、目录、切换标签和面板。
 - 主动取消仍生效。断线、原目标失效或能力撤销须安全终止并说明原因，不重放结果未知的操作。此为 02 的安全基线。06 在新连接重新授权并核对结果后才允许恢复。
 

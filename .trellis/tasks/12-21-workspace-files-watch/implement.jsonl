@@ -3,3 +3,6 @@
 {"file": ".trellis/spec/trellis-plus/development.md", "reason": "Files watch: development"}
 {"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Files watch: architecture"}
 {"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "Files watch: native-uiux"}
+{"file": ".trellis/spec/trellis-plus/remote-ssh.md", "reason": "Workspace integration remote-ssh"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "Workspace integration fork-release"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "Review explicit commit scope and preserve unrelated work during closeout"}

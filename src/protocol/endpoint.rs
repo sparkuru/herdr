@@ -209,6 +209,7 @@ impl EndpointServerWelcome {
                     super::files::PATH_CAPABILITY.into(),
                     super::files::COMMAND.into(),
                     super::files::DOWNLOAD.into(),
+                    super::files::BATCH.into(),
                     super::files::DOWNLOAD_MANIFEST.into(),
                     super::files::LOCAL_CAPABILITY.into(),
                     super::files::SEARCH_OPTIONS.into(),
@@ -219,8 +220,21 @@ impl EndpointServerWelcome {
                     super::files::LINK_PREVIEW.into(),
                     super::image_receipt::CAPABILITY.into(),
                 ];
+                if cfg!(unix) {
+                    capabilities.push(super::files::PATH_BATCH.into());
+                }
+                if crate::platform::workspace_files::resume::SUPPORTED {
+                    capabilities.push(super::files::resume::CAPABILITY.into());
+                }
+                if crate::platform::workspace_files::CAN_WATCH {
+                    capabilities.push(super::files::WATCH.into());
+                }
+                if super::files::edit::SUPPORTED {
+                    capabilities.push(super::files::edit::CAPABILITY.into());
+                }
                 if crate::platform::workspace_files::CAN_RECEIVE {
                     capabilities.push(super::files::UPLOAD.into());
+                    capabilities.push(super::files::UPLOAD_TREE.into());
                     capabilities.push(super::files::STAGE.into());
                 }
                 capabilities
@@ -458,6 +472,7 @@ mod tests {
                 super::super::files::PATH_CAPABILITY.to_string(),
                 super::super::files::COMMAND.to_string(),
                 super::super::files::DOWNLOAD.to_string(),
+                super::super::files::BATCH.to_string(),
                 super::super::files::DOWNLOAD_MANIFEST.to_string(),
                 super::super::files::LOCAL_CAPABILITY.to_string(),
                 super::super::files::SEARCH_OPTIONS.to_string(),
@@ -468,8 +483,21 @@ mod tests {
                 super::super::files::LINK_PREVIEW.to_string(),
                 super::super::image_receipt::CAPABILITY.to_string(),
             ];
+            if cfg!(unix) {
+                expected.push(super::super::files::PATH_BATCH.to_string());
+            }
+            if crate::platform::workspace_files::resume::SUPPORTED {
+                expected.push(super::super::files::resume::CAPABILITY.to_string());
+            }
+            if crate::platform::workspace_files::CAN_WATCH {
+                expected.push(super::super::files::WATCH.to_string());
+            }
+            if super::super::files::edit::SUPPORTED {
+                expected.push(super::super::files::edit::CAPABILITY.to_string());
+            }
             if crate::platform::workspace_files::CAN_RECEIVE {
                 expected.push(super::super::files::UPLOAD.to_string());
+                expected.push(super::super::files::UPLOAD_TREE.to_string());
                 expected.push(super::super::files::STAGE.to_string());
             }
             expected

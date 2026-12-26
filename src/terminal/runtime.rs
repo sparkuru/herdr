@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+#[cfg(herdr_pty_supervisor)]
+use crate::platform::pty_supervisor::runtime as supervised;
+
 use crate::render_signal::RenderSignal;
 
 use bytes::Bytes;
@@ -14,14 +17,35 @@ use crate::layout::PaneId;
 /// The PTY implementation still delegates to the legacy pane runtime while the
 /// migration proceeds, but production code now depends on this terminal-layer
 /// type instead of the pane module's implementation detail.
-pub struct TerminalRuntime(crate::pane::PaneRuntime);
+pub struct TerminalRuntime(
+    crate::pane::PaneRuntime,
+    #[cfg(herdr_pty_supervisor)] Option<supervised::Link>,
+);
 
 impl TerminalRuntime {
+    fn direct(runtime: crate::pane::PaneRuntime) -> Self {
+        Self(
+            runtime,
+            #[cfg(herdr_pty_supervisor)]
+            None,
+        )
+    }
+
+    #[cfg(herdr_pty_supervisor)]
+    pub(crate) fn supervisor(&self) -> Option<&supervised::Link> {
+        self.1.as_ref()
+    }
+
     pub(crate) fn runtime_identity(&self) -> crate::pane::RuntimeIdentity {
         self.0.runtime_identity()
     }
 
     pub fn shutdown(self) {
+        #[cfg(herdr_pty_supervisor)]
+        if self.1.is_some() {
+            self.0.preserve_for_handoff();
+            return;
+        }
         self.0.shutdown();
     }
 
@@ -32,22 +56,45 @@ impl TerminalRuntime {
 
     #[cfg(unix)]
     pub fn preserve_for_handoff(self) {
+        #[cfg(herdr_pty_supervisor)]
+        if let Some(mut link) = self.1 {
+            link.release();
+        }
         self.0.preserve_for_handoff()
     }
 
     #[cfg(unix)]
     pub fn assume_handoff_ownership(&mut self) {
+        #[cfg(herdr_pty_supervisor)]
+        if let Some(link) = self.1.as_mut() {
+            link.own();
+            return;
+        }
         self.0.assume_handoff_ownership();
     }
 
     #[cfg(unix)]
     pub fn set_handoff_reader_paused(&self, paused: bool) {
+        #[cfg(herdr_pty_supervisor)]
+        if let Some(link) = self.supervisor() {
+            if !paused {
+                link.resume();
+            }
+        }
         self.0.set_handoff_reader_paused(paused);
     }
 
     #[cfg(unix)]
     pub fn pause_handoff_reader(&self, timeout: std::time::Duration) -> std::io::Result<()> {
-        self.0.pause_handoff_reader(timeout)
+        self.0.pause_handoff_reader(timeout)?;
+        #[cfg(herdr_pty_supervisor)]
+        if let Some(link) = self.supervisor() {
+            if let Err(err) = link.pause() {
+                self.0.set_handoff_reader_paused(false);
+                return Err(err);
+            }
+        }
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -78,6 +125,8 @@ impl TerminalRuntime {
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
     ) -> std::io::Result<Self> {
+        #[cfg(herdr_pty_supervisor)]
+        let link = supervised::take(import.master_fd);
         crate::pane::PaneRuntime::from_handoff_fd(
             import,
             scrollback_limit_bytes,
@@ -87,7 +136,13 @@ impl TerminalRuntime {
             render_notify,
             render_dirty,
         )
-        .map(Self)
+        .map(|runtime| {
+            Self(
+                runtime,
+                #[cfg(herdr_pty_supervisor)]
+                link,
+            )
+        })
     }
 
     // Wrapper mirrors pane runtime construction arguments.
@@ -106,6 +161,24 @@ impl TerminalRuntime {
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
     ) -> std::io::Result<Self> {
+        #[cfg(herdr_pty_supervisor)]
+        if supervised::enabled() {
+            return Self::spawn_with_initial_history(
+                pane_id,
+                rows,
+                cols,
+                cwd,
+                scrollback_limit_bytes,
+                host_terminal_theme,
+                host_terminal_appearance,
+                shell_config,
+                launch_env,
+                None,
+                events,
+                render_notify,
+                render_dirty,
+            );
+        }
         crate::pane::PaneRuntime::spawn(
             pane_id,
             rows,
@@ -120,7 +193,7 @@ impl TerminalRuntime {
             render_notify,
             render_dirty,
         )
-        .map(Self)
+        .map(Self::direct)
     }
 
     // Wrapper mirrors pane runtime construction arguments.
@@ -140,6 +213,37 @@ impl TerminalRuntime {
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
     ) -> std::io::Result<Self> {
+        #[cfg(herdr_pty_supervisor)]
+        if supervised::enabled() {
+            let shell = shell_config.default_shell.trim();
+            let shell = if shell.is_empty() {
+                std::env::var("SHELL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "/bin/sh".into())
+            } else {
+                shell.to_owned()
+            };
+            let mut argv = vec![shell];
+            if matches!(shell_config.mode, crate::config::ShellModeConfig::Login) {
+                argv.push("-l".into());
+            }
+            return Self::spawn_supervised(
+                pane_id,
+                rows,
+                cols,
+                cwd,
+                &argv,
+                launch_env,
+                scrollback_limit_bytes,
+                host_terminal_theme,
+                host_terminal_appearance,
+                initial_history_ansi,
+                events,
+                render_notify,
+                render_dirty,
+            );
+        }
         crate::pane::PaneRuntime::spawn_with_initial_history(
             pane_id,
             rows,
@@ -155,7 +259,7 @@ impl TerminalRuntime {
             render_notify,
             render_dirty,
         )
-        .map(Self)
+        .map(Self::direct)
     }
 
     // Wrapper mirrors pane runtime construction arguments.
@@ -175,6 +279,34 @@ impl TerminalRuntime {
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
     ) -> std::io::Result<Self> {
+        #[cfg(herdr_pty_supervisor)]
+        if supervised::enabled() && agent_detection == crate::pane::AgentDetection::Enabled {
+            let cmd = crate::platform::pane_custom_command_pty_builder(command);
+            let argv = cmd
+                .get_argv()
+                .iter()
+                .map(|s| {
+                    s.to_str()
+                        .map(str::to_owned)
+                        .ok_or(std::io::ErrorKind::InvalidInput)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            return Self::spawn_supervised(
+                pane_id,
+                rows,
+                cols,
+                cwd,
+                &argv,
+                launch_env,
+                scrollback_limit_bytes,
+                host_terminal_theme,
+                host_terminal_appearance,
+                None,
+                events,
+                render_notify,
+                render_dirty,
+            );
+        }
         crate::pane::PaneRuntime::spawn_shell_command(
             pane_id,
             rows,
@@ -190,7 +322,7 @@ impl TerminalRuntime {
             render_notify,
             render_dirty,
         )
-        .map(Self)
+        .map(Self::direct)
     }
 
     // Wrapper mirrors pane runtime construction arguments, including detection policy.
@@ -211,6 +343,28 @@ impl TerminalRuntime {
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
     ) -> std::io::Result<Self> {
+        #[cfg(herdr_pty_supervisor)]
+        if supervised::enabled()
+            && agent_detection == crate::pane::AgentDetection::Enabled
+            && host_context_ack.is_none()
+            && !argv.is_empty()
+        {
+            return Self::spawn_supervised(
+                pane_id,
+                rows,
+                cols,
+                cwd,
+                argv,
+                launch_env,
+                scrollback_limit_bytes,
+                host_terminal_theme,
+                host_terminal_appearance,
+                None,
+                events,
+                render_notify,
+                render_dirty,
+            );
+        }
         crate::pane::PaneRuntime::spawn_argv_command(
             pane_id,
             rows,
@@ -227,7 +381,74 @@ impl TerminalRuntime {
             render_notify,
             render_dirty,
         )
-        .map(Self)
+        .map(Self::direct)
+    }
+
+    #[cfg(herdr_pty_supervisor)]
+    // Mirrors the existing terminal constructors, keeping the real actor and parser.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_supervised(
+        pane_id: PaneId,
+        rows: u16,
+        cols: u16,
+        cwd: std::path::PathBuf,
+        argv: &[String],
+        launch_env: &crate::pane::PaneLaunchEnv,
+        scrollback_limit_bytes: usize,
+        theme: crate::terminal_theme::TerminalTheme,
+        appearance: Option<crate::terminal_theme::HostAppearance>,
+        history: Option<&str>,
+        events: mpsc::Sender<AppEvent>,
+        notify: Arc<Notify>,
+        dirty: Arc<RenderSignal>,
+    ) -> std::io::Result<Self> {
+        let controller = supervised::Controller::launch(argv, rows, cols, |args| {
+            let (tx, _rx) = mpsc::channel(4);
+            crate::pane::PaneRuntime::spawn_argv_command(
+                pane_id,
+                rows,
+                cols,
+                cwd,
+                args,
+                launch_env,
+                crate::pane::AgentDetection::Disabled,
+                None,
+                0,
+                Default::default(),
+                None,
+                tx,
+                Arc::new(Notify::new()),
+                Arc::new(RenderSignal::new()),
+            )
+        })?;
+        let state = crate::handoff_runtime::HandoffRuntimeState {
+            pane_id: pane_id.raw(),
+            child_pid: controller.ticket.pid,
+            rows,
+            cols,
+            cell_width_px: 0,
+            cell_height_px: 0,
+            keyboard_protocol_flags: 0,
+            keyboard_protocol_ansi: None,
+            input_state: None,
+            terminal_title: None,
+            initial_history_ansi: history.map(str::to_owned),
+            agent_state: None,
+            program_status: None,
+        };
+        let master_fd = supervised::stage(controller.ticket.clone(), Some(controller))?;
+        let mut runtime = Self::from_handoff_fd(
+            crate::handoff_runtime::ImportedHandoffRuntime { state, master_fd },
+            scrollback_limit_bytes,
+            theme,
+            appearance,
+            events,
+            notify,
+            dirty,
+        )?;
+        runtime.assume_handoff_ownership();
+        runtime.set_handoff_reader_paused(false);
+        Ok(runtime)
     }
 
     pub fn apply_host_terminal_theme(&self, theme: crate::terminal_theme::TerminalTheme) {
@@ -284,6 +505,12 @@ impl TerminalRuntime {
     }
 
     pub fn resize(&self, rows: u16, cols: u16, cell_width_px: u32, cell_height_px: u32) {
+        #[cfg(herdr_pty_supervisor)]
+        if let Some(link) = self.supervisor() {
+            if self.0.current_size() != (rows, cols) {
+                link.resize(rows, cols, false, None);
+            }
+        }
         self.0.resize(rows, cols, cell_width_px, cell_height_px);
     }
 
@@ -294,12 +521,25 @@ impl TerminalRuntime {
         cell_width_px: u32,
         cell_height_px: u32,
     ) -> tokio::sync::oneshot::Receiver<std::io::Result<()>> {
+        #[cfg(herdr_pty_supervisor)]
+        if let Some(link) = self.supervisor() {
+            self.0.resize(rows, cols, cell_width_px, cell_height_px);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            link.resize(rows, cols, false, Some(tx));
+            return rx;
+        }
         self.0
             .resize_with_completion(rows, cols, cell_width_px, cell_height_px)
     }
 
     #[cfg(unix)]
     pub fn nudge_child_redraw_after_handoff(&self) {
+        #[cfg(herdr_pty_supervisor)]
+        if let Some(link) = self.supervisor() {
+            let (rows, cols) = self.0.current_size();
+            link.resize(rows, cols, true, None);
+            return;
+        }
         self.0.nudge_child_redraw_after_handoff();
     }
 
@@ -678,12 +918,12 @@ impl TerminalRuntime {
 
     pub(crate) fn test_with_channel(cols: u16, rows: u16) -> (Self, mpsc::Receiver<Bytes>) {
         let (runtime, rx) = crate::pane::PaneRuntime::test_with_channel(cols, rows);
-        (Self(runtime), rx)
+        (Self::direct(runtime), rx)
     }
 
     #[cfg(unix)]
     pub(crate) fn test_with_actor(actor: crate::pty::actor::PtyIoActorHandle) -> Self {
-        Self(crate::pane::PaneRuntime::test_with_actor(actor))
+        Self::direct(crate::pane::PaneRuntime::test_with_actor(actor))
     }
 
     pub(crate) fn test_with_channel_capacity(
@@ -693,11 +933,11 @@ impl TerminalRuntime {
     ) -> (Self, mpsc::Receiver<Bytes>) {
         let (runtime, rx) =
             crate::pane::PaneRuntime::test_with_channel_capacity(cols, rows, capacity);
-        (Self(runtime), rx)
+        (Self::direct(runtime), rx)
     }
 
     pub(crate) fn test_with_screen_bytes(cols: u16, rows: u16, bytes: &[u8]) -> Self {
-        Self(crate::pane::PaneRuntime::test_with_screen_bytes(
+        Self::direct(crate::pane::PaneRuntime::test_with_screen_bytes(
             cols, rows, bytes,
         ))
     }
@@ -717,7 +957,7 @@ impl TerminalRuntime {
         scrollback_limit_bytes: usize,
         bytes: &[u8],
     ) -> Self {
-        Self(crate::pane::PaneRuntime::test_with_scrollback_bytes(
+        Self::direct(crate::pane::PaneRuntime::test_with_scrollback_bytes(
             cols,
             rows,
             scrollback_limit_bytes,
@@ -739,6 +979,6 @@ impl TerminalRuntime {
             bytes,
             channel_capacity,
         );
-        (Self(runtime), rx)
+        (Self::direct(runtime), rx)
     }
 }

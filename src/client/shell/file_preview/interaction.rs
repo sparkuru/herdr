@@ -1,0 +1,800 @@
+use super::*;
+use crate::input::TerminalKey;
+use crossterm::event::{KeyEventKind, KeyModifiers, MouseButton};
+use std::time::{Duration, Instant};
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Popup {
+    #[default]
+    None,
+    Find,
+    Replace,
+    Replacement,
+    Goto,
+    Language,
+    Encoding,
+    Confirm,
+}
+
+impl Popup {
+    pub fn search(self) -> bool {
+        self == Self::Find || self.replace()
+    }
+
+    pub fn replace(self) -> bool {
+        matches!(self, Self::Replace | Self::Replacement)
+    }
+
+    pub fn menu(self) -> bool {
+        matches!(self, Self::Language | Self::Encoding)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Drag {
+    Text,
+    Lines(usize),
+    Map,
+    Bar(usize),
+}
+
+impl Reader {
+    pub(super) fn measure(&mut self) {
+        let s = &self.doc.current;
+        let start = self.doc.lines[self.doc.line(s.cursor)];
+        self.column = s.text[start..s.cursor].graphemes(true).count();
+        self.selected = s.text[s.selection()].graphemes(true).count();
+    }
+
+    fn reveal(&mut self) {
+        self.measure();
+        let cursor = self.doc.current.cursor;
+        if self.width == 0 {
+            self.anchor(cursor);
+            return;
+        }
+        let row = self.row(cursor);
+        if row < self.top || row >= self.top + self.height {
+            self.top = row.saturating_sub(self.height / 3).min(self.max_top());
+        }
+    }
+
+    fn move_to(&mut self, pos: usize, extend: bool) {
+        self.doc.break_group();
+        self.doc.current.position(pos, extend);
+        self.target_column = None;
+        self.target_line = None;
+        self.goal = None;
+        self.reveal();
+    }
+
+    pub(super) fn goto(&mut self, line: usize, column: usize) {
+        let Some(&start) = self.doc.lines.get(line.wrapping_sub(1)) else {
+            self.doc.message = "Line outside document".into();
+            return;
+        };
+        let end = self.doc.end(line - 1);
+        let pos = self.doc.current.text[start..end]
+            .grapheme_indices(true)
+            .nth(column.saturating_sub(1))
+            .map_or(end, |(i, _)| start + i);
+        self.move_to(pos, false);
+        self.target_column = Some(pos);
+        self.popup = Popup::None;
+    }
+
+    fn changed(&mut self) {
+        self.target_line = None;
+        self.target_column = None;
+        self.goal = None;
+        self.digits = self.doc.lines.len().to_string().len();
+        self.recolor();
+        let anchor = self.starts[self.top].min(self.doc.current.text.len());
+        let area = Rect::new(0, 0, self.width, self.height as u16);
+        self.width = 0;
+        self.starts.clear();
+        self.starts.push(anchor);
+        self.top = 0;
+        self.scroll(area, 0);
+        self.reveal();
+        if self.popup.search() {
+            self.scan(false);
+        } else {
+            self.find.hits.clear();
+        }
+    }
+
+    fn edit(&mut self, range: Range<usize>, value: &str, typing: bool) {
+        if self.doc.replace(range, value, typing) {
+            self.changed();
+        }
+    }
+
+    pub(super) fn insert(&mut self, value: &str, typing: bool) {
+        self.edit(self.doc.current.selection(), value, typing);
+    }
+
+    fn indent(&mut self, reverse: bool) {
+        let selection = self.doc.current.selection();
+        if !reverse && selection.is_empty() {
+            self.insert("\t", false);
+            return;
+        }
+        let first = self.doc.line(selection.start);
+        let last = self
+            .doc
+            .line(selection.end.saturating_sub(1).max(selection.start));
+        let start = self.doc.lines[first];
+        let end = self.doc.next_line(last);
+        let mut text = String::new();
+        for line in first..=last {
+            let row = &self.doc.current.text[self.doc.lines[line]..self.doc.next_line(line)];
+            if reverse {
+                let spaces = row.bytes().take(4).take_while(|&b| b == b' ').count();
+                text.push_str(row.strip_prefix('\t').unwrap_or(&row[spaces..]));
+            } else {
+                text.push('\t');
+                text.push_str(row);
+            }
+        }
+        if self.doc.replace(start..end, &text, false) {
+            if selection.is_empty() {
+                let removed = end - start - text.len();
+                self.doc
+                    .current
+                    .position(selection.start.saturating_sub(removed).max(start), false);
+            } else {
+                self.doc.current.anchor = start;
+            }
+            self.changed();
+        }
+    }
+
+    fn horizontal(&self, right: bool) -> usize {
+        let s = &self.doc.current;
+        if right {
+            s.cursor
+                + s.text[s.cursor..]
+                    .graphemes(true)
+                    .next()
+                    .map_or(0, str::len)
+        } else {
+            s.text[..s.cursor]
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(0, |(i, _)| i)
+        }
+    }
+
+    fn at_cell(&self, row: usize, column: usize) -> usize {
+        let start = self.starts[row];
+        let mut result = start;
+        self.visit_row(start, |pos, col, g| {
+            if col <= column {
+                result = pos;
+                if column >= col + g.width().max(1) {
+                    result += if self.doc.current.text.as_bytes()[pos] == b'\t' {
+                        1
+                    } else {
+                        g.len()
+                    };
+                }
+            }
+        });
+        result
+    }
+
+    fn vertical(&mut self, delta: isize, extend: bool) {
+        let cursor = self.doc.current.cursor;
+        let row = self.row(cursor);
+        let column = self.goal.unwrap_or_else(|| {
+            let mut column = 0;
+            self.visit_row(self.starts[row], |pos, col, g| {
+                if pos < cursor {
+                    column = col + g.width().max(1);
+                }
+            });
+            column
+        });
+        let target = row.saturating_add_signed(delta).min(self.starts.len() - 1);
+        let mut pos = self.at_cell(target, column);
+        if self.row(pos) > target {
+            pos = self.doc.current.text[..pos]
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(pos, |(i, _)| i);
+        }
+        self.move_to(pos, extend);
+        self.goal = Some(column);
+    }
+
+    fn scan(&mut self, focus: bool) {
+        self.find
+            .scan(&self.doc.current.text, self.doc.current.cursor);
+        if focus {
+            self.focus_hit();
+        }
+    }
+
+    fn focus_hit(&mut self) {
+        if let Some(hit) = self.find.hits.get(self.find.active) {
+            // A regex may start inside a combined character. Keep the caret
+            // on a grapheme boundary even when replacing an exact byte range.
+            let start = self.doc.lines[self.doc.line(hit.start)];
+            let pos = self.doc.current.text[start..]
+                .grapheme_indices(true)
+                .map(|(i, _)| start + i)
+                .take_while(|&i| i <= hit.start)
+                .last()
+                .unwrap_or(start);
+            self.move_to(pos, false);
+        }
+    }
+
+    // Keep the stable option id across filtering and menu scrolling.
+    pub(super) fn options(&self) -> Vec<(usize, String, bool)> {
+        let query = self.prompt.to_lowercase();
+        if self.popup == Popup::Language {
+            ["Auto Detect", "Plain Text"]
+                .into_iter()
+                .chain(highlight::SYNTAXES.iter().map(|s| s.name))
+                .enumerate()
+                .filter(|(_, name)| name.to_lowercase().contains(&query))
+                .map(|(i, name)| (i, name.to_owned(), i == self.language))
+                .collect()
+        } else {
+            ["Decode", "Save as"]
+                .into_iter()
+                .flat_map(|verb| {
+                    Encoding::ALL.into_iter().map(move |encoding| {
+                        (
+                            format!("{verb} {}", encoding.name()),
+                            self.doc.current.encoding == encoding,
+                        )
+                    })
+                })
+                .enumerate()
+                .filter(|(_, (name, _))| name.to_lowercase().contains(&query))
+                .map(|(i, (name, checked))| (i, name, checked))
+                .collect()
+        }
+    }
+
+    fn choose(&mut self, index: usize) {
+        let Some((id, _, _)) = self.options().into_iter().nth(index) else {
+            return;
+        };
+        if self.popup == Popup::Language {
+            self.language = id;
+            self.recolor();
+        } else {
+            let convert = id >= Encoding::ALL.len();
+            let encoding = Encoding::ALL[id % Encoding::ALL.len()];
+            match self.doc.encoding(encoding, convert) {
+                Ok(()) if !convert => self.changed(),
+                Ok(()) => self.doc.message = "Encoding changed · Save to apply".into(),
+                Err(e) => self.doc.message = e.into(),
+            }
+        }
+        self.popup = std::mem::take(&mut self.return_to);
+        if self.popup.search() {
+            self.scan(false);
+        }
+    }
+
+    fn open(&mut self, popup: Popup) {
+        self.doc.break_group();
+        self.return_to = if popup.menu() && self.popup.search() {
+            self.popup
+        } else {
+            Popup::None
+        };
+        self.popup = popup;
+        self.confirm_visible = false;
+        self.prompt.clear();
+        self.choice = if popup.menu() {
+            self.options()
+                .iter()
+                .position(|(_, _, checked)| *checked)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        if popup.search() {
+            let selected = &self.doc.current.text[self.doc.current.selection()];
+            if !selected.is_empty()
+                && selected.len() <= 1024
+                && !selected.contains(['\r', '\n', '\t'])
+            {
+                self.find.query = TextEditor::new(selected, true);
+            } else {
+                self.find.query = TextEditor::new(&self.find.query, true);
+            }
+            self.scan(true);
+        }
+    }
+
+    pub(super) fn close(&mut self) -> Intent {
+        self.drag = None;
+        if self.doc.saving() {
+            self.doc.message = "Waiting for save receipt".into();
+        } else if self.doc.dirty {
+            self.open(Popup::Confirm);
+        } else {
+            return Intent::Close;
+        }
+        Intent::Handled
+    }
+
+    fn activate(&mut self, action: Action) -> Intent {
+        use Action::*;
+        self.doc.break_group();
+        match action {
+            Close => return self.close(),
+            Cancel => self.popup = std::mem::take(&mut self.return_to),
+            ToggleReplace if self.doc.editable() => {
+                self.popup = if self.popup.replace() {
+                    Popup::Find
+                } else {
+                    Popup::Replace
+                };
+            }
+            Discard if self.popup == Popup::Confirm && !self.doc.saving() => {
+                self.doc.discard();
+                self.popup = Popup::None;
+                self.changed();
+                return Intent::Close;
+            }
+            Save => {
+                if let Some(request) = self.doc.save() {
+                    self.close_after_save = self.popup == Popup::Confirm;
+                    self.popup = Popup::None;
+                    self.return_to = Popup::None;
+                    return Intent::Save(request);
+                }
+            }
+            Undo | Redo => {
+                if self.doc.history(action == Redo) {
+                    self.changed();
+                }
+            }
+            Edit if self.doc.writable() => {
+                self.doc.editing = !self.doc.editing;
+                self.popup = Popup::None;
+            }
+            Edit | Encoding if !self.doc.writable() => {
+                self.doc.message = "Requires complete versioned source".into();
+            }
+            Find => self.open(Popup::Find),
+            Language => self.open(Popup::Language),
+            Encoding => self.open(Popup::Encoding),
+            Goto => self.open(Popup::Goto),
+            Query => {
+                self.popup = if self.popup.replace() {
+                    Popup::Replace
+                } else {
+                    Popup::Find
+                }
+            }
+            Replacement => self.popup = Popup::Replacement,
+            Case | Regex | Whole => {
+                match action {
+                    Case => self.find.case ^= true,
+                    Regex => self.find.regex ^= true,
+                    _ => self.find.whole ^= true,
+                }
+                self.scan(true);
+            }
+            Previous | Next if self.popup.search() => {
+                self.find.step(action == Next);
+                self.focus_hit();
+            }
+            Previous | Next => self.jump(action == Next),
+            Replace | All if self.doc.editable() => {
+                if action == All {
+                    if let Some(value) = self.find.all(&self.doc.current.text) {
+                        self.edit(0..self.doc.current.text.len(), &value, false);
+                    } else {
+                        self.doc.message = "No matches or limit exceeded".into();
+                    }
+                } else if let Some(hit) = self.find.hits.get(self.find.active).cloned() {
+                    self.edit(hit, &self.find.replacement.to_string(), false);
+                    self.focus_hit();
+                }
+            }
+            Choice(index) => self.choose(index),
+            Accept if self.popup.menu() => self.choose(self.choice),
+            Accept if self.popup == Popup::Goto => {
+                let (line, col) = self
+                    .prompt
+                    .split_once([':', ','])
+                    .unwrap_or((&self.prompt, "1"));
+                if let (Ok(line), Ok(col)) = (line.trim().parse(), col.trim().parse()) {
+                    self.goto(line, col);
+                } else {
+                    self.doc.message = "Use line:column".into();
+                }
+            }
+            _ => {}
+        }
+        Intent::Handled
+    }
+
+    fn field(&mut self) -> Option<&mut TextEditor> {
+        match self.popup {
+            Popup::Find | Popup::Replace => Some(&mut self.find.query),
+            Popup::Replacement => Some(&mut self.find.replacement),
+            Popup::Language | Popup::Encoding | Popup::Goto => Some(&mut self.prompt),
+            _ => None,
+        }
+    }
+
+    fn field_changed(&mut self, before: TextEditor) {
+        if let Some(field) = self.field() {
+            if field.len() > 1024 {
+                *field = before;
+                self.doc.message = "Input limit: 1024 bytes".into();
+            } else if matches!(self.popup, Popup::Find | Popup::Replace) {
+                self.scan(true);
+            } else {
+                self.choice = 0;
+            }
+        }
+    }
+
+    pub(super) fn paste(&mut self, value: &str) {
+        if let Some(field) = self.field() {
+            if value.len() > 1024 {
+                self.doc.message = "Input limit: 1024 bytes".into();
+                return;
+            }
+            let before = field.clone();
+            field.insert(value);
+            self.field_changed(before);
+        } else if self.popup == Popup::None && !value.is_empty() {
+            self.insert(value, false);
+        }
+    }
+
+    fn copy(&self, cut: bool) -> Intent {
+        let selection = self.doc.current.selection();
+        if selection.is_empty() || (cut && !self.doc.editable()) {
+            return Intent::Handled;
+        }
+        Intent::Copy {
+            text: self.doc.current.text[selection].to_owned(),
+            cut,
+        }
+    }
+
+    pub(super) fn key(&mut self, key: &TerminalKey) -> Intent {
+        if key.kind == KeyEventKind::Release {
+            return Intent::Handled;
+        }
+        self.doc.message.clear();
+        self.drag = None;
+        let (mut code, mods) = crate::config::normalize_key_combo((key.code, key.modifiers));
+        if let KeyCode::Char(c) = code {
+            code = KeyCode::Char(c.to_ascii_lowercase());
+        }
+        let ctrl = mods.contains(KeyModifiers::CONTROL);
+        let shift = mods.contains(KeyModifiers::SHIFT);
+        if self.popup == Popup::Confirm {
+            return match code {
+                KeyCode::Esc | KeyCode::Char('c') => self.activate(Action::Cancel),
+                KeyCode::Char('s') => self.activate(Action::Save),
+                KeyCode::Char('d') if key.kind == KeyEventKind::Press && mods.is_empty() => {
+                    self.activate(Action::Discard)
+                }
+                _ => Intent::Handled,
+            };
+        }
+        if code == KeyCode::Esc {
+            if self.popup != Popup::None {
+                return self.activate(Action::Cancel);
+            }
+            if !self.doc.current.selection().is_empty() {
+                self.move_to(self.doc.current.cursor, false);
+                return Intent::Handled;
+            }
+            return self.close();
+        }
+        if ctrl && key.generated_text.as_deref().is_none_or(str::is_empty) {
+            match code {
+                KeyCode::Char('r') if self.popup == Popup::None => {
+                    if key.kind == KeyEventKind::Press {
+                        match self.doc.recover(&crate::client::draft::root()) {
+                            Ok(()) => {
+                                self.changed();
+                                self.doc.message = "Draft restored. Review before saving".into();
+                            }
+                            Err(message) => self.doc.message = message.into(),
+                        }
+                    }
+                    return Intent::Handled;
+                }
+                KeyCode::Char('f') => return self.activate(Action::Find),
+                KeyCode::Char('h') if self.doc.editable() => {
+                    self.open(Popup::Replace);
+                    return Intent::Handled;
+                }
+                KeyCode::Char('g') => return self.activate(Action::Goto),
+                KeyCode::Char('s') => return self.activate(Action::Save),
+                KeyCode::Char('v') if self.field().is_some() || self.doc.editable() => {
+                    return Intent::Paste
+                }
+                KeyCode::Char('z') if self.popup == Popup::None => {
+                    return self.activate(if shift { Action::Redo } else { Action::Undo })
+                }
+                KeyCode::Char('y') if self.popup == Popup::None => {
+                    return self.activate(Action::Redo)
+                }
+                _ => {}
+            }
+        }
+        if self.popup != Popup::None {
+            let action = match code {
+                KeyCode::Up | KeyCode::Down if self.popup.menu() => {
+                    self.menu_step(code == KeyCode::Down);
+                    return Intent::Handled;
+                }
+                KeyCode::Enter if self.popup == Popup::Replacement => {
+                    if ctrl {
+                        Action::All
+                    } else {
+                        Action::Replace
+                    }
+                }
+                KeyCode::Enter if !self.popup.search() => Action::Accept,
+                KeyCode::Tab | KeyCode::BackTab if self.popup.replace() => {
+                    if self.popup == Popup::Replacement {
+                        Action::Query
+                    } else {
+                        Action::Replacement
+                    }
+                }
+                KeyCode::Enter if shift => Action::Previous,
+                KeyCode::Up if self.popup.search() => Action::Previous,
+                KeyCode::Enter | KeyCode::Down if self.popup.search() => Action::Next,
+                _ => {
+                    if let Some(field) = self.field() {
+                        let before = field.clone();
+                        if field.handle_key(key) == Some(true) {
+                            self.field_changed(before);
+                        }
+                    }
+                    return Intent::Handled;
+                }
+            };
+            return self.activate(action);
+        }
+        if let Some(text) = key.generated_text.as_deref().filter(|s| !s.is_empty()) {
+            if self.doc.editable() {
+                self.insert(text, true);
+                return Intent::Handled;
+            }
+        }
+        let cursor = self.doc.current.cursor;
+        let line = self.doc.line(cursor);
+        let selection = self.doc.current.selection();
+        match code {
+            KeyCode::Char('a') if ctrl => {
+                self.doc.current.anchor = 0;
+                self.move_to(self.doc.current.text.len(), true);
+            }
+            KeyCode::Char('c') if ctrl => return self.copy(false),
+            KeyCode::Char('x') if ctrl => return self.copy(true),
+            KeyCode::Char(c @ ('[' | ']')) if self.diff.is_some() => self.jump(c == ']'),
+            KeyCode::Left | KeyCode::Right => {
+                let right = code == KeyCode::Right;
+                let dest = if !shift && !selection.is_empty() {
+                    if right {
+                        selection.end
+                    } else {
+                        selection.start
+                    }
+                } else {
+                    self.horizontal(right)
+                };
+                self.move_to(dest, shift);
+            }
+            KeyCode::Home => self.move_to(if ctrl { 0 } else { self.doc.lines[line] }, shift),
+            KeyCode::End => self.move_to(
+                if ctrl {
+                    self.doc.current.text.len()
+                } else {
+                    self.doc.end(line)
+                },
+                shift,
+            ),
+            KeyCode::Up => self.vertical(-1, shift),
+            KeyCode::Down => self.vertical(1, shift),
+            KeyCode::PageUp => self.vertical(-(self.height as isize), shift),
+            KeyCode::PageDown => self.vertical(self.height as isize, shift),
+            KeyCode::Backspace | KeyCode::Delete if self.doc.editable() => {
+                let range = if !selection.is_empty() {
+                    selection
+                } else if code == KeyCode::Backspace {
+                    self.horizontal(false)..cursor
+                } else {
+                    cursor..self.horizontal(true)
+                };
+                self.edit(range, "", false);
+            }
+            KeyCode::Enter if self.doc.editable() => self.insert(self.doc.newline, false),
+            KeyCode::BackTab | KeyCode::Tab if self.doc.editable() => {
+                self.indent(shift || code == KeyCode::BackTab)
+            }
+            KeyCode::Char(_)
+                if self.doc.editable()
+                    && key.modifiers.difference(KeyModifiers::SHIFT).is_empty() =>
+            {
+                if let Some(c) = crate::input::keybind_help_text_char(key) {
+                    self.insert(&c.to_string(), true);
+                }
+            }
+            _ => {}
+        }
+        Intent::Handled
+    }
+
+    fn menu_step(&mut self, down: bool) {
+        let last = self.options().len().saturating_sub(1);
+        self.choice = self
+            .choice
+            .saturating_add_signed(if down { 1 } else { -1 })
+            .min(last);
+    }
+
+    fn select_lines(&mut self, first: usize, last: usize) {
+        if first <= last {
+            self.doc.current.anchor = self.doc.lines[first];
+            self.doc.current.cursor = self.doc.next_line(last);
+        } else {
+            self.doc.current.anchor = self.doc.next_line(first);
+            self.doc.current.cursor = self.doc.lines[last];
+        }
+        self.measure();
+    }
+
+    fn pointer(&mut self, layout: &Layout, x: u16, y: u16, down: bool) {
+        let body = layout.body;
+        let offset = usize::from(y.saturating_sub(body.y)).min(self.height.saturating_sub(1));
+        let count = self.starts.len();
+        if down {
+            if contains(layout.map, (x, y)) {
+                self.drag = Some(Drag::Map);
+            } else if contains(layout.bar, (x, y)) {
+                let thumb = self.scroll_thumb();
+                if thumb.is_empty() {
+                    return;
+                }
+                if thumb.contains(&offset) {
+                    self.drag = Some(Drag::Bar(offset - thumb.start));
+                    return;
+                }
+                self.drag = Some(Drag::Bar(thumb.len() / 2));
+            } else if contains(layout.gutter, (x, y)) {
+                if let Some(&start) = self.starts.get(self.top + offset) {
+                    self.drag = Some(Drag::Lines(self.doc.line(start)));
+                }
+            } else if contains(body, (x, y)) {
+                self.drag = Some(Drag::Text);
+            }
+        }
+        let Some(drag) = self.drag else { return };
+        match drag {
+            Drag::Map => {
+                let last = count.min(self.height) - 1;
+                let row = offset.min(last) * (count - 1) / last.max(1);
+                self.top = row.saturating_sub(self.height / 2);
+            }
+            Drag::Bar(grip) => {
+                let travel = self.height - self.scroll_thumb().len();
+                let start = offset.saturating_sub(grip).min(travel);
+                self.top = (start * self.max_top()).div_ceil(travel.max(1));
+            }
+            Drag::Text | Drag::Lines(_) => {
+                if y < body.y || y >= body.bottom() {
+                    self.scroll(body, if y < body.y { -1 } else { 1 });
+                }
+                let row = (self.top + offset).min(count - 1);
+                if let Drag::Lines(first) = drag {
+                    self.select_lines(first, self.doc.line(self.starts[row]));
+                    return;
+                }
+                let pos = if self.top + offset >= count {
+                    self.doc.current.text.len()
+                } else {
+                    self.at_cell(row, usize::from(x.saturating_sub(body.x)))
+                };
+                self.doc.current.position(pos, !down);
+                if down {
+                    let double = self
+                        .click
+                        .take()
+                        .is_some_and(|(t, p)| p == pos && t.elapsed() < Duration::from_millis(400));
+                    if double {
+                        let line = self.doc.line(pos);
+                        let start = self.doc.lines[line];
+                        let text = &self.doc.current.text[start..self.doc.end(line)];
+                        if let Some((i, word)) = text
+                            .split_word_bound_indices()
+                            .find(|(i, word)| start + i + word.len() > pos)
+                        {
+                            self.doc.current.anchor = start + i;
+                            self.doc.current.cursor = start + i + word.len();
+                        }
+                    } else {
+                        self.click = Some((Instant::now(), pos));
+                    }
+                }
+                self.measure();
+            }
+        }
+    }
+
+    pub(super) fn mouse(&mut self, area: Rect, event: MouseEvent, speed: usize) -> Intent {
+        let bounds = Rect::new(0, 0, area.width, area.height);
+        let layout = self.layout(bounds);
+        if layout.body.is_empty() {
+            self.drag = None;
+            return Intent::Handled;
+        }
+        self.scroll(layout.body, 0);
+        let x = event.column.saturating_sub(area.x);
+        let y = event.row.saturating_sub(area.y);
+        let hit = layout.hit(x, y);
+        match event.kind {
+            MouseEventKind::Moved => {
+                self.hover = hit.map(|(a, _)| a);
+                self.drag = None;
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let down = event.kind == MouseEventKind::ScrollDown;
+                if self.popup.menu() {
+                    self.menu_step(down);
+                } else if self.popup != Popup::Confirm {
+                    let step = speed.clamp(1, 100) as isize;
+                    self.scroll(layout.body, if down { step } else { -step });
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.doc.break_group();
+                self.doc.message.clear();
+                self.drag = None;
+                self.goal = None;
+                if (self.popup.menu() || self.popup == Popup::Confirm)
+                    && !contains(layout.panel, (x, y))
+                {
+                    return self.activate(Action::Cancel);
+                }
+                if let Some((action, rect)) = hit {
+                    let result = self.activate(action);
+                    if matches!(action, Action::Prompt | Action::Query | Action::Replacement) {
+                        if let Some(field) = self.field() {
+                            field.place_cursor(rect.width, x - rect.x);
+                        }
+                    }
+                    return result;
+                }
+                self.target_column = None;
+                self.target_line = None;
+                self.pointer(&layout, x, y, true);
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                self.click = None;
+                self.pointer(&layout, x, y, false);
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if matches!(self.drag.take(), Some(Drag::Text | Drag::Lines(_)))
+                    && !self.doc.editing
+                {
+                    return self.copy(false);
+                }
+            }
+            _ => self.drag = None,
+        }
+        Intent::Handled
+    }
+}

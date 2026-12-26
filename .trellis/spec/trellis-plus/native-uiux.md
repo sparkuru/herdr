@@ -8,7 +8,7 @@ Apply this contract to new desktop client controls and to native Workspace on lo
 
 | Role | Appearance and behavior |
 | --- | --- |
-| Selected tab or open activity | Fill the padded hit area with `palette.accent`, use `accent_foreground()` and bold text. Omit decorative brackets. HERDR can remain open alongside WORKSPACE or SEARCH. |
+| Selected tab or open activity | Fill the padded hit area with `palette.accent`, use `accent_foreground()` and bold text. Omit decorative brackets. HERDR can remain open alongside WORKSPACE, including its Search tab. |
 | Terminal links | Ctrl-hover and Ctrl-click use the same path boundaries. Standalone preview must work with the dock hidden, retain source syntax coloring and mark the requested line and column. Consume preview input and return to the terminal on Esc. |
 | Code preview | Cache source byte ranges once per text selection. Map colors through tab expansion and grapheme wrapping, retaining search anchors and plain text fallback. |
 | Git preview | Keep the staged flag with the path. Use green for additions and red for deletions. Keep the current view on unchanged refreshes. Support both bracket keys and the corresponding footer clicks for hunk navigation. |
@@ -62,9 +62,13 @@ Center spaces and agents. Hovering the agent heading reveals the current order, 
 
 ## Native Search
 
+- Keep the rail limited to HERDR, WORKSPACE and the menu. Inside the native Workspace toolbar use Files, Search, Git in that order. Omit Git outside repositories and keep Search in the same position. Hide unsupported actions. Reuse the same rectangles for hover, clicks and rendering.
+- Switching tabs preserves the tree, marks, pending transfers, query and per-tab scroll anchors. A changed root invalidates old search results. Only Files owns Transfers. Search input must never reach the terminal. Exercise remote_search_tabs_keep_independent_lists_marks_and_background_transfers and activity_search_switches_in_place_without_leaking_queries_to_the_console.
+
 - Use SearchLayout for drawing, option_at for both hover and clicks, and the same input origin and width for TextEditor::viewport and place_cursor. Measure display columns. Reuse ⌕ and leave a cell inside each border when space permits.
-- Keep Aa, ab and .* in equal right-aligned cells. At seven or more rows give the path the full title width and put Clear and the options on row 4. Clearing preserves modes. Compact views keep options on the title row. Truncate the scope before crowding the controls. Underline only the two letters of ab. Suppress unavailable modes.
-- Show Search... only in the empty field. Keep idle results blank and preserve capability warnings. At seven or more rows keep summary on row 5 and results from row 6 (zero-based). In compact mode keep results from row 2 and use the title's left segment for feedback.
+- Use zero-based rows inside the Workspace surface. Keep the tabs on row 0. At seven or more rows, give the path row 1 to itself. Draw the rounded upper border on row 2, the input with both sides on row 3 and the lower border on row 4. Neither border moves the caret. Put Clear and the options on row 5.
+- At height 7, reserve row 6 for a result or feedback when empty. At height 8 and above, show the summary on row 6 and results from row 7. Reserve the last row for the footer only at height 9 and above. At heights 7 and 8, limited search can show its warning beside Clear in place of unavailable modes.
+- Below seven rows keep the compact input on row 1. Show controls on row 2 from height 4 and feedback on row 3 from height 5. Start results immediately after the visible controls and feedback. Keep Aa, ab and .* in equal right-aligned cells. Underline only the two letters of ab. Clearing preserves modes. Show Search... only in the empty field and leave idle results blank.
 - Exercise remote_search_resized_headers_keep_mouse_targets_out_of_the_editor and remote_search_placeholder_and_unicode_cursor_follow_the_viewport after changing layout, including narrow widths and a wide character before the cursor.
 
 ## Transfer paste targets
@@ -93,7 +97,7 @@ Show Clear only when transfer history exists. Clear removes finished records fro
 ## Scenario: SSH download review and background transfer
 
 ### Scope / trigger
-On Linux with download support, Files uses the marked selection or the focused item. Keep checkboxes in column zero, leave a gap, then indent disclosure arrows and names. Avoid duplicating Download beside Pin. Right-clicking outside the selection targets only that row.
+On a client with download support, Files uses the marked selection or the focused item. Keep checkboxes in column zero, leave a gap, then indent disclosure arrows and names. Avoid duplicating Download beside Pin. Right-clicking outside the selection targets only that row.
 
 ### Signatures
 Negotiate files.download.manifest.v1 alongside files.download.v1. Query::DownloadManifest { paths } returns Data::DownloadManifest { items } with workspace-relative path, dir and size in bytes. Older servers keep the literal single-file destination prompt.
@@ -105,10 +109,31 @@ Freeze roots and request revision before review. Display top-level sizes and the
 Reject over 128 roots, requests over 16 KiB, manifests over 4096 entries or the endpoint reply budget, links, invalid names and incomplete scans. Surface timeouts in review. Ignore stale replies. Report conflicting names as skipped and retain batch counts beyond history eviction.
 
 ### Cases
-A folder plus its child counts once. Two selected names a/x and b/x stay distinct. Cancel before approval creates nothing. A changed server context invalidates the queue.
+A folder plus its child counts once. Two selected names a/x and b/x stay distinct. Cancel before approval creates nothing. Changing the original pane root invalidates its queue. Switching focus alone preserves approved batches when the server supports files.transfer.batch.v1.
 
 ### Required tests
 Run remote_workspace_download and remote_workspace_transfer filters for selection, sizes, cancellation, stale replies, safe creation, hidden queues and summaries. Exercise the full server-lab probe for SSH transfer hashes and reconnect.
 
 ### Wrong vs correct
 Enumerating only expanded rows loses hidden descendants. Request a bounded server manifest and validate it against the original roots before enabling confirmation.
+
+## Central reader input
+
+- Keep the gutter separator continuous through wraps and below EOF. Only real line starts get numbers. A press in the empty gutter must not copy the last line. Scrolling may bring the final visual row to the middle of the body without inserting any document rows.
+- Sample short documents at most once per visual row in the minimap. When the whole document is visible, omit viewport tint and preserve Find markers. Size and drag the scrollbar against the scrollable range, including the available space below EOF. Verify wheel, minimap and scrollbar endpoints after resizing.
+- Center the bracketed document path between muted horizontal rules when space permits. Count terminal display columns, keep the filename visible on truncation and reserve the right-side button hit areas first. Use the source root for display only. Keep the original key for syntax detection, draft recovery and save authorization.
+- Separate the mode button and save feedback with padding. Keep the exact selection reversed over a subtle background spanning the selected visual rows, including selected blank lines. Preserve the current line, gutter and minimap distinctions. Header actions must remain identifiable without hover.
+- Route text mouse presses to the reader. Body clicks place the caret, double clicks select words, gutter drags select whole logical lines and release copies source text. Capture release even across the pane edge. Exclude gutters, soft wraps and decorations. Keep image handling separate.
+- Keep Find inside the reader. Ctrl+F, Ctrl+H and Ctrl+G require reader focus. Esc unwinds temporary controls and selection before closing. A dirty document requires Save, Discard or Cancel. Never forward a consumed key, paste or mouse release to the terminal.
+- Preserve document positions when changing highlighting or resizing. Remove the minimap before crowding the text. Only a complete authorized document may enter Editing. Treat decoding original bytes and converting the save encoding as separate actions.
+- Verify reverse drags, Unicode widths, tabs, logical line numbers across wraps, stale save receipts, clipboard failures and terminal focus restoration. Use real native terminal frames as well as document unit tests.
+
+## Built-in Files selection and refresh
+
+Keep marks and the range anchor separate from download authorization. Scope them to the connection, boot, workspace, pane, root and item kind. Wait for a complete listing before pruning absent names. Never mutate an approved queue when the selection changes.
+
+Ctrl-click toggles one item. Shift-click extends a range in visible tree order. A drag to the original Unix CLI inserts absolute paths in that order through `files.path.batch.v1`. Quote each argument independently and never add a newline or an agent-specific prefix. Reject a host mismatch. A drag into Transfers retains its own review process.
+
+For `files.upload.tree.v1`, Scan authorizes reading the listed local sources. Only the subsequent confirmation approves the reviewed entries, including empty directories. Reject changed sources and existing targets. Stage stays independent. A lost final receipt is never a reason for automatic retry.
+
+Subscribe to the root and expanded directories while Files is visible. Coalesce notifications, preserve scroll and marks, and stop obsolete subscriptions on hide, collapse, focus changes and disconnect. Keep manual refresh available. Verify with the lab workbench, continuity and profile scripts, including both directions of A → B → A and a real root change.

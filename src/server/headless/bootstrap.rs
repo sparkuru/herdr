@@ -62,6 +62,43 @@ pub fn run_server() -> io::Result<()> {
 
     let result = rt.block_on(async {
         // Create the App (with AppState, event channels, etc.).
+        #[cfg(herdr_pty_supervisor)]
+        let mut recovery = reattach::recover()
+            .inspect_err(|err| warn!(%err, "failed to load supervised session"))?;
+        #[cfg(herdr_pty_supervisor)]
+        let mut app = if let Some(manifest) = recovery.as_mut() {
+            let fds = reattach::prepare(manifest, true)
+                .inspect_err(|err| warn!(%err, "failed to reclaim supervised PTYs"))?;
+            let mut imports = manifest
+                .panes
+                .drain(..)
+                .zip(fds)
+                .map(|(state, master_fd)| {
+                    (
+                        state.pane_id,
+                        crate::handoff_runtime::ImportedHandoffRuntime { master_fd, state },
+                    )
+                })
+                .collect();
+            app::App::new_from_handoff(
+                &loaded_config.config,
+                config::config_diagnostic_summary(&loaded_config.diagnostics),
+                api_rx,
+                event_hub,
+                &manifest.snapshot,
+                &mut imports,
+            )
+            .inspect_err(|err| warn!(%err, "failed to restore supervised pane runtimes"))?
+        } else {
+            app::App::try_new(
+                &loaded_config.config,
+                app::AppPolicy::PRODUCTION,
+                config::config_diagnostic_summary(&loaded_config.diagnostics),
+                api_rx,
+                event_hub,
+            )?
+        };
+        #[cfg(not(herdr_pty_supervisor))]
         let mut app = app::App::try_new(
             &loaded_config.config,
             app::AppPolicy::PRODUCTION,
@@ -85,9 +122,19 @@ pub fn run_server() -> io::Result<()> {
                 eprintln!("client socket: {}", client_socket_path().display());
                 std::process::exit(1);
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                warn!(%err, "failed to initialize headless server and client listener");
+                return Err(err);
+            }
         };
 
+        #[cfg(herdr_pty_supervisor)]
+        if let Some(manifest) = recovery {
+            server.api_window_title = manifest.api_window_title;
+            server.app.assume_handoff_ownership();
+            server.app.unpause_handoff_readers();
+            server.pending_handoff_repaint_nudge = true;
+        }
         info!(
             api_socket = %api::socket_path().display(),
             client_socket = %client_socket_path().display(),
@@ -144,6 +191,10 @@ fn run_handoff_import_server(socket_path: &Path, token: &str) -> io::Result<()> 
     let event_hub = api::EventHub::default();
     let server_stop = crate::server::shutdown::ServerStop::default();
 
+    #[cfg(herdr_pty_supervisor)]
+    if received.manifest.version == reattach::VERSION {
+        received.fds = reattach::prepare(&mut received.manifest, false)?;
+    }
     let mut imports = HashMap::new();
     for (pane, fd) in received.manifest.panes.into_iter().zip(received.fds) {
         let pane_id = pane.pane_id;
@@ -198,11 +249,32 @@ fn run_handoff_import_server(socket_path: &Path, token: &str) -> io::Result<()> 
             .host_shutdown_intent
             .set(received.manifest.host_shutdown_intent);
         crate::server::handoff::report_ready(&mut received.stream)?;
+        #[cfg(herdr_pty_supervisor)]
+        if received.manifest.version == reattach::VERSION {
+            use std::io::Write;
+            let targets = server
+                .app
+                .terminal_runtimes
+                .values()
+                .filter_map(|r| r.supervisor())
+                .map(|link| link.standby())
+                .collect::<io::Result<HashMap<_, _>>>()?;
+            serde_json::to_writer(&mut received.stream, &targets).map_err(io::Error::other)?;
+            received.stream.write_all(b"\n")?;
+        }
         crate::server::handoff::wait_committed(&mut received.stream)?;
+        #[cfg(herdr_pty_supervisor)]
+        for runtime in server.app.terminal_runtimes.values() {
+            if let Some(link) = runtime.supervisor() {
+                link.claim()?;
+            }
+        }
         server.app.assume_handoff_ownership();
         server.app.unpause_handoff_readers();
         server.pending_handoff_repaint_nudge = true;
-        if let Err(err) = crate::server::handoff::report_owned(&mut received.stream) {
+        if std::env::var("HERDR_TEST_HANDOFF_IMPORT_FAIL").as_deref() == Ok("lost_owned") {
+            let _ = received.stream.shutdown(std::net::Shutdown::Both);
+        } else if let Err(err) = crate::server::handoff::report_owned(&mut received.stream) {
             warn!(err = %err, "failed to report handoff ownership; continuing as owner");
         }
         info!("handoff import server started");

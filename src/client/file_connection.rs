@@ -1,5 +1,11 @@
 //! Single-flight browsing and an independent stop-and-wait file transfer.
+mod edit;
+mod ownership;
+mod path_batch;
+mod recovery;
 mod transfer;
+pub(super) use transfer::upload::{Scan, Source};
+mod watch;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -24,16 +30,22 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct FileConnection {
+    subscription: Option<watch::Subscription>,
+    editor: edit::Editor,
     pub(super) browser: RemoteBrowser,
     identity: Option<(u64, String)>,
     focus: Option<String>,
+    workspace: Option<String>,
+    ownership: ownership::Ownership,
     snapshot_cwd: Option<String>,
     hidden_token: Option<u64>,
     // A hidden dock may request Context and Tools once, never directory data.
     probe_started: bool,
     probe_token: Option<u64>,
     clipboard: Option<(u64, u64, String)>,
+    recovery: recovery::Recovery,
     transfer: Option<transfer::Active>,
+    transfer_interruption: Option<&'static str>,
     token: Option<u64>,
     pinned: bool,
     pending: Option<(Request, u64, Instant)>,
@@ -73,6 +85,7 @@ impl FileConnection {
     }
 
     fn folder_changed(&mut self) {
+        self.ownership.park(&mut self.browser);
         self.token = None;
         self.poll = None;
         // A cwd snapshot may arrive after the first Search keystrokes.
@@ -83,7 +96,10 @@ impl FileConnection {
     }
 
     pub(super) fn due(&self, now: Instant) -> bool {
-        self.transfer.as_ref().is_some_and(|t| now >= t.deadline)
+        self.recovery.due(now)
+            || self.subscription.as_ref().is_some_and(|s| s.due(now))
+            || self.editor.due(now)
+            || self.transfer.as_ref().is_some_and(|t| now >= t.deadline)
             || self.browser_due(now)
             || (self.pending.is_none() && self.browser.diff_due(now))
     }
@@ -104,6 +120,7 @@ impl FileConnection {
         };
         let action = match action {
             Action::Context if self.browser.local => Action::LocalContext,
+            Action::Context if self.recovery.enabled => Action::ResumeContext,
             Action::Pin { token, pinned } if self.browser.local => Action::LocalPin {
                 token,
                 pinned,
@@ -154,6 +171,17 @@ impl FileConnection {
     }
 
     pub(super) fn receive(&mut self, generation: u64, reply: Reply) {
+        if self.recovery.expects(generation, reply.id) {
+            self.recovery.receive(reply);
+            return;
+        }
+        if self.receive_watch(generation, &reply) {
+            return;
+        }
+        if self.editor.expects(generation, reply.id) {
+            self.editor.receive(reply);
+            return;
+        }
         if let Some(active) = self.transfer.as_mut() {
             if active.expects(generation, reply.id) {
                 active.receive(reply);
@@ -172,7 +200,45 @@ impl FileConnection {
         let Some((request, _, _)) = self.pending.take() else {
             return;
         };
-        match (request.action, reply.result) {
+        let response = match (request.action, reply.result) {
+            (
+                Action::ResumeContext,
+                Ok(Payload::ResumeContext {
+                    token,
+                    root,
+                    pinned,
+                    runtime,
+                }),
+            ) => {
+                self.recovery.runtime = runtime;
+                (
+                    Action::Context,
+                    Ok(Payload::Context {
+                        token,
+                        root,
+                        pinned,
+                    }),
+                )
+            }
+            pair => pair,
+        };
+        match response {
+            (
+                Action::Edit {
+                    token,
+                    step: files::edit::Step::Open { path },
+                },
+                result,
+            ) => {
+                if self.token == Some(token)
+                    && self
+                        .identity
+                        .as_ref()
+                        .is_some_and(|(_, boot)| *boot == request.boot)
+                {
+                    self.receive_document(token, path, result);
+                }
+            }
             (Action::CopyStaged { token, .. }, Ok(Payload::CopyPath(path)))
                 if self.token == Some(token)
                     && !path.is_empty()
@@ -214,7 +280,12 @@ impl FileConnection {
             {
                 self.browser.path_notice("Path queued");
             }
-            (Action::Path { .. }, Err(message)) => {
+            (Action::PathBatch { token, .. }, Ok(Payload::PathQueued))
+                if self.token == Some(token) =>
+            {
+                self.browser.path_notice("Paths queued");
+            }
+            (Action::Path { .. } | Action::PathBatch { .. }, Err(message)) => {
                 if message == "Folder changed" {
                     self.folder_changed();
                 }
@@ -251,15 +322,22 @@ impl FileConnection {
                     // A hidden tools probe can describe the directory before
                     // the user's first cd. Preserve the new search, never its
                     // previous folder's queued transfers or selection.
-                    self.browser.resume_root(pinned, root, hidden != token);
+                    if hidden == token && !self.ownership.needs_context() {
+                        self.browser.resume_root(pinned, root, false);
+                    } else {
+                        self.transfer_context(root, pinned);
+                    }
                 } else if self.token != Some(token)
                     || self.pinned != pinned
                     || self.browser.pinned() != pinned
                 {
-                    self.browser.resume_root(pinned, root, true);
+                    self.transfer_context(root, pinned);
                 }
                 self.token = Some(token);
                 self.pinned = pinned;
+                if let Some(notice) = self.transfer_interruption.take() {
+                    self.browser.path_notice(notice);
+                }
                 if pinned && !self.browser.local {
                     self.poll = None;
                 }
@@ -272,6 +350,20 @@ impl FileConnection {
         }
     }
 
+    fn transfer_context(&mut self, root: String, pinned: bool) {
+        if self.ownership.supported {
+            self.ownership.context(
+                &mut self.browser,
+                self.workspace.as_deref(),
+                self.focus.as_deref(),
+                root,
+                pinned,
+            );
+        } else {
+            self.browser.resume_root(pinned, root, true);
+        }
+    }
+
     pub(super) fn reconcile(
         &mut self,
         shell: &mut ClientShellState,
@@ -281,17 +373,23 @@ impl FileConnection {
     ) -> ClientShellInput {
         let endpoint = endpoints.active_id();
         let mut flags = [false; 4];
+        let mut watching = false;
         let mut paths = false;
+        let mut path_batch = false;
         let mut commands = false;
         let mut options = false;
         let mut literal = false;
         let mut diff = false;
+        let mut editing = false;
         let mut images = false;
         let mut image_chunks = false;
         let mut manifest = false;
         let mut download = false;
         let mut upload = false;
         let mut stage = false;
+        let mut batch = false;
+        let mut resumable = false;
+        let mut upload_tree = false;
         let identity = endpoints.connection(endpoint).and_then(|connection| {
             if blocked || !endpoint.is_local() || !endpoints.active_surface_available() {
                 return None;
@@ -301,6 +399,10 @@ impl FileConnection {
                 .negotiation
                 .supports_capability(files::SEARCH_OPTIONS);
             diff = connection.negotiation.supports_capability(files::GIT_DIFF);
+            watching = connection.negotiation.supports_capability(files::WATCH);
+            editing = connection
+                .negotiation
+                .supports_capability(files::edit::CAPABILITY);
             images = connection.negotiation.supports_capability(files::IMAGE);
             image_chunks = connection
                 .negotiation
@@ -323,6 +425,18 @@ impl FileConnection {
                         .negotiation
                         .supports_capability(files::DOWNLOAD_MANIFEST);
                 upload = connection.negotiation.supports_capability(files::UPLOAD);
+                batch = connection.negotiation.supports_capability(files::BATCH);
+                resumable = batch
+                    && crate::platform::workspace_files::resume::SUPPORTED
+                    && connection
+                        .negotiation
+                        .supports_capability(files::resume::CAPABILITY);
+                upload_tree = upload
+                    && batch
+                    && crate::platform::workspace_files::CAN_RECEIVE
+                    && connection
+                        .negotiation
+                        .supports_capability(files::UPLOAD_TREE);
                 stage = connection.negotiation.supports_capability(files::STAGE);
             }
             commands =
@@ -330,6 +444,9 @@ impl FileConnection {
             paths = connection
                 .negotiation
                 .supports_capability(files::PATH_CAPABILITY);
+            path_batch = connection
+                .negotiation
+                .supports_capability(files::PATH_BATCH);
             flags =
                 files::CAPABILITIES.map(|name| connection.negotiation.supports_capability(name));
             Some((connection.generation, boot.to_owned()))
@@ -337,10 +454,18 @@ impl FileConnection {
         let focus = shell
             .remote_dock_snapshot()
             .and_then(|s| s.focused_pane_id.clone());
-        if identity != self.identity || focus != self.focus {
+        let workspace = shell
+            .remote_dock_snapshot()
+            .and_then(|s| s.focused_workspace_id.clone());
+        if identity != self.identity || focus != self.focus || workspace != self.workspace {
+            self.stop_watch(endpoints);
             if identity == self.identity {
                 self.cancel(endpoints);
+                self.ownership.park(&mut self.browser);
+            } else {
+                self.retire_transfers(endpoints);
             }
+            self.workspace = workspace;
             self.pending = None;
             self.search = None;
             self.hidden_token = None;
@@ -354,6 +479,8 @@ impl FileConnection {
             self.poll = None;
             self.pinned = false;
         }
+        self.ownership.supported = batch;
+        self.recovery.enabled = resumable;
         let now = Instant::now();
         if self
             .pending
@@ -362,7 +489,10 @@ impl FileConnection {
         {
             let insertion = self.pending.as_ref().is_some_and(|(request, _, _)| {
                 matches!(&request.action, Action::InsertStaged { .. })
-                    || matches!(&request.action, Action::Command { .. })
+                    || matches!(
+                        &request.action,
+                        Action::Command { .. } | Action::PathBatch { .. }
+                    )
                     || matches!(&request.action, Action::Path { selection, .. } if selection.insert)
             });
             self.cancel(endpoints);
@@ -382,6 +512,8 @@ impl FileConnection {
             .command_support(commands, self.focus.as_deref());
         self.browser.set_manifest_support(manifest);
         self.browser.set_transfer_support(download, upload);
+        self.ownership.tree = upload_tree;
+        self.browser.poll_upload_review(upload_tree, self.token);
         self.browser.set_stage_support(stage);
         self.drive_transfer(endpoints, shell, download, upload, now);
         self.browser.set_search_support(options, literal);
@@ -401,7 +533,16 @@ impl FileConnection {
                     });
             }
         }
+        self.browser.watch_supported = watching && files;
         self.browser.reconcile(shell, size, flags, &mut result);
+        self.drive_watch(endpoints, watching && files, now);
+        self.drive_editor(
+            shell,
+            endpoints,
+            files && flags[1] && editing,
+            now,
+            &mut result,
+        );
         if self
             .search
             .as_ref()
@@ -425,6 +566,7 @@ impl FileConnection {
                         && matches!(
                             request.action,
                             Action::Context
+                                | Action::ResumeContext
                                 | Action::LocalContext
                                 | Action::Fetch {
                                     query: Query::Tools | Query::SearchTools,
@@ -469,6 +611,10 @@ impl FileConnection {
             self.cancel(endpoints);
         }
         self.probe_token = None;
+        if let Some(selections) = self.browser.take_path_batch() {
+            self.send_path_batch(endpoints, shell, paths && path_batch, selections);
+            return result;
+        }
         // Reopen the tree through Context even when the transfer still owns
         // a live token. resume_root compares it before retaining the queue.
         if self.hidden_token.is_some() && self.token.is_some() {
@@ -548,7 +694,21 @@ impl FileConnection {
                     return result;
                 };
                 Action::Fetch { token, query }
+            } else if self.browser.watch_queued() && self.browser_due(now) {
+                Action::Context
             } else if let Some(query) = self.browser.next_query() {
+                if let Query::Read { path } = &query {
+                    if self.browser.take_editable_read() && editing && flags[1] {
+                        self.send(
+                            endpoints,
+                            Action::Edit {
+                                token,
+                                step: files::edit::Step::Open { path: path.clone() },
+                            },
+                        );
+                        return result;
+                    }
+                }
                 if matches!(
                     query,
                     Query::Search { .. }
@@ -577,6 +737,11 @@ impl FileConnection {
         } else {
             return result;
         };
+        // A stream of background pages must not postpone cwd discovery.
+        if self.browser.watching_page() && matches!(action, Action::Fetch { .. }) {
+            self.send(endpoints, action);
+            return result;
+        }
         self.poll = (!self.pinned || self.browser.local).then_some(now + Duration::from_secs(1));
         self.send(endpoints, action);
         result

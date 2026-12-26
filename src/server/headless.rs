@@ -82,6 +82,8 @@ pub(crate) mod image_receipt;
 mod lifecycle;
 mod native_graphics;
 mod notifications;
+#[cfg(herdr_pty_supervisor)]
+mod reattach;
 mod render;
 mod retained_surface;
 mod surface_interest;
@@ -416,6 +418,7 @@ impl HeadlessServer {
     /// - Renders virtually and streams frames to clients
     pub async fn run(&mut self) -> io::Result<()> {
         crate::logging::startup("server");
+        crate::platform::workspace_files::resume::Store::start_cleanup();
 
         let server_stop = self.server_stop.clone();
         let quit_notify = self.server_event_tx.clone();
@@ -461,6 +464,11 @@ impl HeadlessServer {
                 );
                 self.initiate_shutdown();
                 continue;
+            }
+
+            #[cfg(herdr_pty_supervisor)]
+            if let Err(err) = self.checkpoint_supervisors() {
+                warn!(%err, "could not checkpoint supervised terminals");
             }
 
             // 1. Check the coalesced render signal from PTY readers and generic runtime work.
@@ -3263,6 +3271,10 @@ impl HeadlessServer {
                 }
             }
         }
+        #[cfg(herdr_pty_supervisor)]
+        if let Err(err) = self.checkpoint_supervisors() {
+            warn!(%err, "could not checkpoint supervised terminals before API reply");
+        }
         let _ = msg.respond_to.send(response);
 
         // Forward new toast state only when a client-local delivery mode is selected.
@@ -3494,6 +3506,10 @@ impl HeadlessServer {
             .session_save_deadline
             .is_some_and(|deadline| now >= deadline)
         {
+            #[cfg(herdr_pty_supervisor)]
+            if crate::platform::pty_supervisor::runtime::enabled() {
+                crate::platform::pty_supervisor::runtime::DIRTY.store(true, Ordering::Release);
+            }
             self.app.start_background_session_save();
         }
 
@@ -3542,6 +3558,16 @@ fn client_pane_input_has_interaction(events: &[protocol::ClientPaneInputEvent]) 
 
 impl Drop for HeadlessServer {
     fn drop(&mut self) {
+        // Returning an I/O error is a disconnect, not an instruction to
+        // terminate the supervised process tree. A normal stop sets shutting_down.
+        #[cfg(herdr_pty_supervisor)]
+        if !self.shutting_down && crate::platform::pty_supervisor::runtime::enabled() {
+            for (_, runtime) in self.app.terminal_runtimes.drain_for_handoff() {
+                if runtime.supervisor().is_some() {
+                    runtime.preserve_for_handoff();
+                }
+            }
+        }
         let staged_files = self
             .clients
             .drain()

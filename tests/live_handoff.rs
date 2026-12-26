@@ -33,7 +33,9 @@ struct RequestError {
 impl Drop for SpawnedHerdr {
     fn drop(&mut self) {
         let pid = self.child.process_id();
-        support::stop_spawned_herdr(&mut *self.child);
+        if matches!(self.child.try_wait(), Ok(None)) {
+            support::stop_spawned_herdr(&mut *self.child);
+        }
         unregister_spawned_herdr_pid(pid);
     }
 }
@@ -2117,4 +2119,211 @@ fn live_handoff_import_failure_rolls_back_old_server_at(failure_point: &str) {
 #[test]
 fn live_handoff_after_restored_failure_rolls_back_old_server() {
     live_handoff_import_failure_rolls_back_old_server_at("after_restored");
+}
+
+#[cfg(herdr_pty_supervisor)]
+mod supervised {
+    use super::*;
+    use serde_json::json;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::MetadataExt;
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    fn startup_log(base: &Path) -> String {
+        let app = if cfg!(debug_assertions) {
+            "herdr-dev"
+        } else {
+            "herdr"
+        };
+        let path = base.join("config").join(app).join("herdr-server.log");
+        match fs::read_to_string(&path) {
+            Ok(log) => {
+                let lines: Vec<_> = log.lines().rev().take(12).collect();
+                lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+            }
+            Err(err) => format!("{}: {err}", path.display()),
+        }
+    }
+
+    // Ping is served before recovery and before the stale client socket is
+    // replaced. Keep the successful connection for the actual handshake.
+    fn connect_client(
+        base: &Path,
+        path: &Path,
+        mut server: Option<&mut SpawnedHerdr>,
+    ) -> UnixStream {
+        let start = Instant::now();
+        loop {
+            let err = match UnixStream::connect(path) {
+                Ok(stream) => return stream,
+                Err(err) => err,
+            };
+            let status = server.as_mut().map(|s| s.child.try_wait());
+            if !matches!(
+                err.kind(),
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused
+            ) || !matches!(status, None | Some(Ok(None)))
+                || start.elapsed() >= TIMEOUT
+            {
+                let inode = fs::symlink_metadata(path).map(|meta| meta.ino());
+                panic!(
+                    "client {} unavailable after {:?}: {err}; inode={inode:?}, child={status:?}\n{}",
+                    path.display(),
+                    start.elapsed(),
+                    startup_log(base),
+                );
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn exercise(fault: &str) {
+        let _lock = test_lock();
+        let base = unique_test_dir();
+        let runtime = base.join("runtime");
+        let api = runtime.join("herdr.sock");
+        let client = runtime.join("herdr-client.sock");
+        let start = || {
+            spawn_server_with_env(
+                &base.join("config"),
+                &runtime,
+                &api,
+                &[
+                    ("HERDR_PTY_SUPERVISOR", "1"),
+                    ("HERDR_TEST_HANDOFF_IMPORT_FAIL", fault),
+                ],
+            )
+        };
+        let mut server = start();
+        wait_for_api(&api, TIMEOUT);
+        register_runtime_dir(&runtime);
+        let created = request(
+            &api,
+            json!({"id":"create","method":"workspace.create","params":{"cwd":base,"focus":true}}),
+        );
+        let pane = created["result"]["root_pane"]["pane_id"].as_str().unwrap();
+        let send = |text: &str| {
+            assert_ok(request(
+                &api,
+                json!({"id":"write","method":"pane.send_input",
+                    "params":{"pane_id":pane,"text":text,"keys":["Enter"]}}),
+            ));
+        };
+        let mut original = connect_client(&base, &client, Some(&mut server));
+        let (generation, error) = client_shell_handshake(&mut original, 1, 70, 24).unwrap();
+        assert_eq!(generation, 1);
+        assert!(error.is_none());
+        assert!(
+            wait_for_message_variant(&mut original, TIMEOUT, SERVER_MESSAGE_ENDPOINT_CONTROL,)
+                .unwrap()
+        );
+        send("secret=original-$$; echo $$ > pid; tty > tty.before; stty size > size.before; echo BEFORE-$secret");
+        let shell = wait_for_pid_marker(&base.join("pid"), TIMEOUT);
+        wait_for_output(&api, pane, &format!("BEFORE-original-{shell}"));
+        let pid = server.child.process_id().unwrap();
+        wait_for_server_ptmx_fd_count(pid, 0, TIMEOUT);
+        if fault == "crash" {
+            send("(echo ready > ready; while [ ! -f resume ]; do sleep .05; done; for n in 1 2 3; do echo DETACHED-$$-$n; done; echo done > done) &");
+            wait_for_file_contains(&base.join("ready"), "ready", TIMEOUT);
+            assert!(server.child.try_wait().unwrap().is_none());
+            assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+            server.child.wait().unwrap();
+            unregister_spawned_herdr_pid(Some(pid));
+            fs::write(base.join("resume"), "").unwrap();
+            wait_for_file_contains(&base.join("done"), "done", TIMEOUT);
+            server = start();
+        } else {
+            let result = request(
+                &api,
+                json!({"id":"replace","method":"server.live_handoff","params":{}}),
+            );
+            if fault == "after_restored" {
+                assert!(result.get("error").is_some(), "{result}");
+                assert!(server.child.try_wait().unwrap().is_none());
+            } else {
+                assert_ok(result);
+                wait_for_replacement_server_pid(&runtime, pid, TIMEOUT);
+            }
+        }
+        drop(original);
+        // On success the original child has exited and a different process
+        // owns the listener. Only monitor a child we still expect to serve.
+        let serving = matches!(fault, "crash" | "after_restored").then_some(&mut server);
+        let mut stream = connect_client(&base, &client, serving);
+        let (generation, error) = client_shell_handshake(&mut stream, 1, 92, 30)
+            .unwrap_or_else(|err| panic!("client handshake failed: {err}\n{}", startup_log(&base)));
+        assert_eq!(generation, 1);
+        assert!(error.is_none(), "client handshake rejected: {error:?}");
+        assert!(
+            wait_for_message_variant(&mut stream, TIMEOUT, SERVER_MESSAGE_ENDPOINT_CONTROL)
+                .unwrap_or_else(|err| panic!(
+                    "snapshot read failed: {err}\n{}",
+                    startup_log(&base)
+                )),
+            "no endpoint snapshot after reconnect\n{}",
+            startup_log(&base)
+        );
+        wait_for_api(&api, TIMEOUT);
+        wait_for_output(&api, pane, &format!("BEFORE-original-{shell}"));
+        if fault == "crash" {
+            for n in 1..=3 {
+                wait_for_output(&api, pane, &format!("DETACHED-{shell}-{n}"));
+            }
+        }
+        send("tty > tty.after; stty size > size.after; echo $$:$secret >> received; echo LIVE-$secret");
+        wait_for_output(&api, pane, &format!("LIVE-original-{shell}"));
+        assert_eq!(
+            fs::read_to_string(base.join("received")).unwrap(),
+            format!("{shell}:original-{shell}\n")
+        );
+        assert_eq!(
+            fs::read(base.join("tty.before")).unwrap(),
+            fs::read(base.join("tty.after")).unwrap()
+        );
+        assert_ne!(
+            fs::read_to_string(base.join("size.before")).unwrap(),
+            fs::read_to_string(base.join("size.after")).unwrap(),
+        );
+        drop(stream);
+        assert_ok(request(
+            &api,
+            json!({"id":"stop","method":"server.stop","params":{}}),
+        ));
+        let until = Instant::now() + TIMEOUT;
+        while Path::new(&format!("/proc/{shell}")).exists() {
+            assert!(Instant::now() < until, "shell survived explicit stop");
+            thread::sleep(Duration::from_millis(25));
+        }
+        let records = runtime.join("herdr.sock.pty-v1");
+        while fs::read_dir(&records).unwrap().next().is_some() {
+            assert!(
+                Instant::now() < until,
+                "supervisor records survived explicit stop"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+        drop(server);
+        cleanup_test_base(&base);
+    }
+
+    #[test]
+    fn supervised_handoff_preserves_shell() {
+        exercise("success");
+    }
+
+    #[test]
+    fn supervised_crash_preserves_shell_and_detached_output() {
+        exercise("crash");
+    }
+
+    #[test]
+    fn supervised_handoff_rollback_keeps_source() {
+        exercise("after_restored");
+    }
+
+    #[test]
+    fn supervised_handoff_missing_ack_keeps_replacement() {
+        exercise("lost_owned");
+    }
 }

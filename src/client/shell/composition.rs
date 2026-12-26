@@ -178,7 +178,6 @@ impl ClientShellState {
             &self.config,
             &mut self.hits,
             self.snapshot.as_deref(),
-            self.search_activity,
             self.activity_hover,
         );
         self.render_control_hover(&mut buffer);
@@ -370,7 +369,6 @@ impl ClientShellState {
             &self.config,
             &mut self.hits,
             self.snapshot.as_deref(),
-            self.search_activity,
             self.activity_hover,
         );
         if !layout.dock_surface.is_empty() {
@@ -654,6 +652,7 @@ impl ClientShellState {
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         let preview_graphics = self.preview_graphics();
+        let reader_focused = self.preview_focus().is_some();
         if let Some(preview) = &mut self.file_preview {
             preview.compose(
                 &mut frame,
@@ -661,6 +660,9 @@ impl ClientShellState {
                 &self.config.palette,
                 preview_graphics,
             );
+            if reader_focused {
+                frame.cursor = None;
+            }
             occlusion.start_preview(layout.pane_surface);
         }
         self.hits.notification_toast = Rect::default();

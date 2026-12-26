@@ -162,7 +162,7 @@ impl RemoteBrowser {
                 let path = std::path::Path::new(&local);
                 if !path.is_absolute()
                     || path.file_name().is_none()
-                    || local.ends_with(std::path::MAIN_SEPARATOR)
+                    || (!p.scan && local.ends_with(std::path::MAIN_SEPARATOR))
                     || matches!(
                         local.rsplit(std::path::MAIN_SEPARATOR).next(),
                         Some("." | "..")
@@ -173,6 +173,22 @@ impl RemoteBrowser {
                     return;
                 }
                 let remote = std::mem::take(&mut p.remote);
+                if p.scan {
+                    self.top = p.original_top;
+                    t.prompt = None;
+                    t.panel = true;
+                    t.review = Some(Review {
+                        directory: Some(remote),
+                        paths: vec![local],
+                    });
+                    t.upload_review.requested = true;
+                    t.selected = 0;
+                    t.footer_focus = None;
+                    t.button_hover = None;
+                    self.split.reset_focus();
+                    self.message = None;
+                    return;
+                }
                 t.action = Some(if p.upload {
                     TransferAction::Upload {
                         directory: remote,
@@ -406,7 +422,9 @@ impl Prompt {
         }
     }
     fn buttons(&self, width: u16) -> Buttons {
-        if self.upload && width < 14 {
+        if self.scan {
+            Buttons(&[("Scan", Key::Enter), ("Cancel", Key::Esc)])
+        } else if self.upload && width < 14 {
             Buttons(&[("Send", Key::Enter), ("Cancel", Key::Esc)])
         } else if self.upload {
             Buttons(&[("Upload", Key::Enter), ("Cancel", Key::Esc)])

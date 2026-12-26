@@ -466,10 +466,10 @@ impl ClientShellConfig {
         }
         .min(cols.saturating_sub(1));
         let activity_width = activity_width
-            .filter(|&width| self.mouse_capture && sidebar_width >= width && rows >= 4)
+            .filter(|&width| self.mouse_capture && sidebar_width >= width && rows >= 3)
             .unwrap_or(0);
         // Reserve the border only when it leaves every activity control usable.
-        let inset = u16::from(activity_width > 0 && rows >= 6 && cols >= sidebar_width + 3);
+        let inset = u16::from(activity_width > 0 && rows >= 5 && cols >= sidebar_width + 3);
         let rows = rows - inset * 2;
         let content = Rect::new(inset, inset, cols - inset * 2, rows);
         let available = content.width.saturating_sub(sidebar_width);

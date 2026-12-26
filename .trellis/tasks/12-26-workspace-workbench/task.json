@@ -1,0 +1,31 @@
+{
+  "id": "workspace-workbench",
+  "name": "workspace-workbench",
+  "title": "原生 Workspace、跨平台传输与编辑器联合交付",
+  "description": "协调 0050、Files 监听与新增子任务，按三平台矩阵独立验收",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P2",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-26",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-26-native-receive",
+    "12-26-workspace-tabs",
+    "12-26-document-reader",
+    "12-26-safe-save"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

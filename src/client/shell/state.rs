@@ -211,6 +211,7 @@ pub(super) struct ClientPaneMouseGesture {
 
 pub(super) struct ClientDockMouseGesture {
     pub(super) native_tree: bool,
+    pub(super) tree_target: Option<(String, Rect)>,
     pub(super) instance_id: String,
     pub(super) rect: Rect,
     pub(super) button: crossterm::event::MouseButton,
@@ -836,6 +837,7 @@ pub(super) struct ClientInputContext {
     pub(super) popup_terminal_id: Option<String>,
     pub(super) popup_pending: bool,
     pub(super) dock_instance_id: Option<String>,
+    pub(super) preview_generation: Option<u64>,
     pub(super) retained_selection: bool,
 }
 
@@ -947,13 +949,14 @@ pub(crate) struct ClientShellState {
     pub(in crate::client) staged_image: Option<StagedPaneImage>,
     pub(super) dock_available: bool,
     pub(super) terminal_link: Option<terminal_link::PendingLink>,
+    pub(super) reader_route: file_preview::ReaderRoute,
     pub(super) file_preview: Option<file_preview::FilePreview>,
     pub(super) preview_worker: preview_worker::PreviewWorker,
     pub(super) preview_profile: Result<(), &'static str>,
     pub(super) preview_pixels_measured: bool,
     pub(super) preview_cache: Option<crate::kitty_graphics::HostGraphicsCache>,
     pub(super) preview_release: Option<crossterm::event::MouseButton>,
-    pub(super) search_activity: activity::SearchActivity,
+    pub(super) workspace_search: dock::WorkspaceSearch,
     pub(super) dock_visible: bool,
     pub(super) activity_width: u16,
     pub(super) dock_width: u16,
@@ -966,6 +969,7 @@ pub(crate) struct ClientShellState {
     pub(super) dock_menu_open: bool,
     pub(super) dock_path_input: bool,
     pub(super) dock_transfer_divider: Option<u16>,
+    pub(super) dock_file_rows: std::ops::Range<u16>,
     pub(super) native_dock_pointer: bool,
     pub(super) remote_dock: Option<FrameData>,
     pub(super) dock_notice: Option<String>,
@@ -1156,13 +1160,14 @@ impl ClientShellState {
             staged_image: None,
             dock_available: false,
             terminal_link: None,
+            reader_route: Default::default(),
             file_preview: None,
             preview_worker: Default::default(),
             preview_profile: Err("Image preview requires Kitty graphics support."),
             preview_pixels_measured: false,
             preview_cache: None,
             preview_release: None,
-            search_activity: activity::SearchActivity::Unavailable,
+            workspace_search: dock::WorkspaceSearch::Unavailable,
             dock_visible: preferences.dock_visible.unwrap_or(false),
             activity_width: preferences
                 .activity_width
@@ -1181,6 +1186,7 @@ impl ClientShellState {
             dock_menu_open: false,
             dock_path_input: false,
             dock_transfer_divider: None,
+            dock_file_rows: 0..0,
             native_dock_pointer: false,
             remote_dock: None,
             dock_notice: None,
@@ -1520,6 +1526,20 @@ impl ClientShellState {
                 }))
         {
             self.clear_file_preview();
+        }
+        // A focus round trip must also retire an in-progress Files gesture.
+        if generation_changed
+            || endpoint_boot_changed
+            || self.snapshot.as_ref().is_some_and(|previous| {
+                previous.focused_pane_id != snapshot.focused_pane_id
+                    || previous.focused_workspace_id != snapshot.focused_workspace_id
+                    || previous.focused_tab_id != snapshot.focused_tab_id
+            })
+        {
+            if let Some(gesture) = self.dock_mouse_gesture.as_mut().filter(|g| g.native_tree) {
+                gesture.tree_target = None;
+                gesture.rect = Rect::default();
+            }
         }
         self.active_snapshot_generation = generation;
         self.graphics.set_scope(&graphics_scope);

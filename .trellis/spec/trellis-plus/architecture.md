@@ -172,9 +172,9 @@ When changing sidebar width or collapse state, capture the old dock rectangle be
 
 ### Workspace search surface
 
-The native browser exposes SEARCH when the target supports search or a limited fallback. Keep queries in memory and discard stale responses on directory or connection changes. Exercise `remote_workspace_hidden_probe_enables_first_search_without_enumerating_files` and `activity_search_switches_in_place_without_leaking_queries_to_the_console`.
+The native browser exposes a Search tab inside WORKSPACE when the target supports search or a limited fallback. Keep queries in memory and discard stale responses on directory or connection changes. Exercise `remote_workspace_hidden_probe_enables_first_search_without_enumerating_files` and `activity_search_switches_in_place_without_leaking_queries_to_the_console`.
 
-For local connections, auto selection prefers installed panels and otherwise uses native Files when advertised. `HERDR_WORKSPACE_PROVIDER=native` or `plugin` selects the provider for one launch. A plugin surface opens the first listed entry without assigning behavior based on its ID. Hide SEARCH during plugin ownership. Close a late instance if the panel was hidden during Open.
+For local connections, auto selection prefers installed panels and otherwise uses native Files when advertised. `HERDR_WORKSPACE_PROVIDER=native` or `plugin` selects the provider for one launch. A plugin surface opens the first listed entry without assigning behavior based on its ID. Keep the native Search tab hidden during plugin ownership. Close a late instance if the panel was hidden during Open.
 
 ### Desktop frame geometry
 
@@ -232,7 +232,7 @@ Only send `Query::Diff { path, staged }` over the JSON file controls after negot
 
 Negotiate files.path.v1 and files.command.v1 before queueing input. Check boot, root, Space, Pane and runtime identity again at delivery. Use the raw selection, quote one argument and reject control characters. A queue receipt does not confirm execution. Actions come only from the user's local configuration and require a separate confirmation to execute. clipboard.image.receipt.v1 distinguishes staging, queueing and an unknown outcome. Recheck the original file and runtime on manual recovery.
 
-files.download.v1, files.upload.v1 and files.stage.v1 are independent of preview. Use one operation per connection with one 8192-byte block in flight. Check ID, offset and final size. Publish only after completion, using a directory handle and no-replace semantics on Linux. Expire staged files after one hour or disconnect, with 64 files and 256 MiB per connection. Never replay an unknown commit. The client owns selection, progress display and bounded history. The target owns file I/O and receipts.
+files.download.v1, files.upload.v1 and files.stage.v1 are independent of preview. Use one operation per connection with one 8192-byte block in flight. Check ID, offset and final size. Publish only after completion, using a directory handle and no-replace semantics on Linux, macOS and Windows where supported. Expire staged files after one hour or disconnect, with 64 files and 256 MiB per connection. Never replay an unknown commit. The client owns selection, progress display and bounded history. The target owns file I/O and receipts.
 
 Ports bind IPv4 loopback and own only their listeners and SSH children. Workgroup open attaches normally. Explicit restore checks target, session and directories before creating a new tab from a layout allowlist. Never serialize commands, environments or active transfers. Plugin permissions are optional author declarations. CLI confirmation adds no sandbox or remote installation. Missing compatible Herdr remains a connection failure.
 
@@ -255,3 +255,47 @@ Direct SSH uses the Local registry slot. Inferring local file access from that s
 See [Pane Kitty graphics negotiation](pane-graphics.md) for PTY query replies and endpoint capability handling.
 
 See [Direct SSH identity and discovery](remote-ssh.md) for authentication, status and connection reuse.
+
+## Versioned Workspace documents
+
+### 1. Scope
+Use the built-in Local or SSH provider for editable files. A text preview, diff, link label or plugin frame alone never authorizes a write.
+
+### 2. Signatures
+Negotiate `files.edit.v1` independently over the existing JSON controls. `Action::Edit { token, step }` and `Payload::Edit` use the types in `src/protocol/files/edit.rs`. Keep generation-1 binary codecs unchanged.
+
+### 3. Contracts
+Open returns original bytes, path, size, digest and an opaque version. Bind the source to the selected endpoint, boot, pane, provider and root. Begin declares expected version, size and digest. Append accepts ordered blocks up to 8192 bytes. Only Commit may publish. Check the receipt against the operation and expected digest. Result is a lookup requiring current authorization. Ordinary Transfer still uses exclusive creation.
+
+### 4. Validation and errors
+Limit complete editable data to 64 KiB. Reject traversal, links, unsupported metadata, incomplete reads and lossy decoding. Keep edits after failed saves, external changes and disconnects. Resolve an uncertain commit before retrying. A server without this capability keeps preview and terminal access.
+
+### 5. Cases
+Changing syntax leaves bytes intact. Replacing a file with identical content under another identity invalidates the old version. An unfinished upload must never become an editable document.
+
+### 6. Tests
+Exercise `workspace_files::edit`, `remote_workspace_edit`, `reader_tests` and live save, reconnect and conflict scenarios. Compare original and resulting bytes, including BOM and mixed line endings.
+
+### 7. Wrong vs correct
+Never reconstruct a save from preview lines. Keep a complete versioned snapshot through explicit confirmation and release it only after a matching receipt or deliberate discard.
+
+## Workspace authorization and resource limits
+
+A browsing token belongs to one pane runtime and root. `files.transfer.batch.v1` authorizes a finite ordered chain of approved items. Bind each claim to the original runtime, directory and position. Keep one active transfer per connection. Park its presentation when focus leaves the originating pane. Revocation, root changes and cancellation still stop work. Do not send new actions unless the peer advertised the corresponding method.
+
+Use `files.watch.v1` for bounded directory invalidations. The client has one outstanding request per subscription. Bind replies to the request, connection generation, token and tree. The server owns native handles and limits active workers to 32 and each scope to 128 directories. Workers poll native notifications at 150 ms intervals and answer an idle request within approximately ten seconds. A registration response invalidates the initial listing to close the observation gap. Do not use a repeated full scan as a fallback.
+
+Use platform-owned no-follow operations before publishing a completed ordinary transfer. Review recursive uploads against file identity and content. Keep received names exclusive. Never transfer a platform capability by changing a frozen codec. Exercise the actual client worker and server channel with the opt-in matrix tests and report the transport used.
+
+## Supervised Linux terminals
+
+On Linux x86_64, `HERDR_PTY_SUPERVISOR=1` opts a newly started server into independent PTY ownership. The default remains direct ownership. Keep the socket and recovery data private. A live handoff must transfer a single controller lease and roll back before commit. Reconcile ambiguous acknowledgments with the holder. Preserve output positions and never replay unacknowledged terminal input. Explicit shutdown releases the original process. Validate against tests/pty_supervisor.rs and tests/live_handoff.rs with PID, TTY, variables, detached output, resize and one-time input assertions.
+
+## Recovery across connections
+
+- Require both endpoints to advertise `files.transfer.resume.v1`. Gate it to Linux. Keep ordinary no-overwrite transfers usable on other supported platforms. Never reuse a browser token on a new connection. Bind the pending plan to its SSH target, session, original runtime, root, pin and ordered work.
+- Store separate private client and server records in the state directory. Require matching ownership, identity, validity interval, offset and SHA-256 prefix before continuing. Allow one unacknowledged chunk. Recheck the open source, its version and bytes. Compare final receipts and publication identity before considering an ambiguous operation complete. Cancellation clears local eligibility even when the other side is offline. Reclaim expired detached state after one hour. Reconnection does not revive Stage.
+- Keep unsaved document state independent of transport state. After an explicit Save in the original pane, obtain a current root grant and check the baseline version again. A pending save remains bound to its original generation and token. Resolve a lost final edit receipt through inspection. Never submit the bytes again without a new user action.
+- During an interrupted session, private UTF-8 draft recovery is a local operation. Reopen the target with fresh authorization and compare the original version before applying recovery bytes. Do not put document content, credentials or supervisor tickets in logs.
+- Record original PID, TTY, variable, observed output, both transfer offsets, publication count and independent file digests. Compare host state with no concurrent Herdr tests. Distinguish endpoint negotiation from standalone matrix coverage.
+- For transfer recovery in the isolated Linux lab, use `scripts/server-lab/transfer_recovery.py` with `--window mid`, `between` or `final`. Prove the boundary from the paired records before counting a fault. At the second Open the first item must be complete. A withheld final Finish reply follows remote publication for upload but precedes local publication for download. Check one publication per file, including after reconnect, and verify that the same directory under a different workspace cannot resume the suspended task.

@@ -19,6 +19,7 @@ mod clipboard_images;
 mod config_reload;
 #[cfg(unix)]
 mod direct_graphics;
+mod draft;
 pub(crate) mod endpoint;
 mod endpoint_commands;
 mod errors;
@@ -378,12 +379,15 @@ fn run_client_with_mode(
         warn!(%err, "failed to install termination handler; terminal restore relies on TerminalGuard::Drop and the panic hook");
     }
 
+    // Keep ownership above every early return and propagated error, including
+    // terminal hangup, explicit detach and shutdown during an outstanding save.
+    let mut session = None;
     let result = rt.block_on(async {
         run_client_loop(
+            &mut session,
             initial,
             endpoint_catalog,
-            cols,
-            rows,
+            (cols, rows),
             cell_width_px,
             cell_height_px,
             exact_cell_size,
@@ -395,8 +399,28 @@ fn run_client_with_mode(
         .await
     });
 
+    let draft = session
+        .as_ref()
+        .and_then(|state| state.shell.as_ref())
+        .and_then(shell::ClientShellState::preserve_document);
+    drop(session);
     // Restore the terminal before printing any final status message.
     let terminal_restore_failed = terminal_guard.restore().is_err();
+
+    if let Some(draft) = draft {
+        match draft {
+            Ok(path) => {
+                let _ = writeln!(io::stderr(),
+                    "herdr: unsaved UTF-8 draft at {path:?}. Reopen the same file, click the reader and press Ctrl+R to recover. Compare manually if the baseline changed.");
+            }
+            Err(_) => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "herdr: could not preserve unsaved edits in private storage"
+                );
+            }
+        }
+    }
 
     if let Err(err) = result {
         let _ = writeln!(io::stderr(), "herdr: {err}");
@@ -456,10 +480,10 @@ fn graphics_owner_is_active(
 /// - server reader thread → reads ServerMessages and sends to main loop
 /// - main loop: coordinates input, output, and server communication
 async fn run_client_loop(
+    session: &mut Option<ClientState>,
     initial: Option<(LocalStream, handshake::HandshakeResult)>,
     mut endpoint_catalog: endpoint::EndpointCatalog,
-    cols: u16,
-    rows: u16,
+    (cols, rows): (u16, u16),
     initial_cell_width_px: u32,
     initial_cell_height_px: u32,
     initial_pixel_geometry_exact: bool,
@@ -474,7 +498,7 @@ async fn run_client_loop(
     let is_remote_client = is_remote_client_process();
     let local_unavailable = initial.is_none();
 
-    let mut state = ClientState {
+    let state = session.insert(ClientState {
         blit_encoder: render_ansi::BlitEncoder::new(),
         image_files: image_files::FileTransport::from_environment(),
         mouse_capture_active: config.mouse_capture_active,
@@ -514,7 +538,7 @@ async fn run_client_loop(
         draw_host_cursor,
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
-    };
+    });
     let mut federated = endpoint_catalog.has_enabled_ssh();
     if let Some(shell) = state.shell.as_mut() {
         shell.set_host_reports_key_releases(config.host_escape_disambiguation_active);
@@ -686,6 +710,9 @@ async fn run_client_loop(
     };
     let mut supervisors =
         endpoint::EndpointSupervisors::new(&endpoint_catalog.ssh, std::time::Instant::now());
+    // Direct SSH has a persistent, private forwarding listener in the parent.
+    // Register lazily so a clean standalone client retains its normal exit.
+    let mut recovery = draft::Recovery::default();
     if federated {
         supervisors.add_local(
             client_socket_path(),
@@ -755,7 +782,7 @@ async fn run_client_loop(
                             }
                         }
                         let active_removed = catalog_reload::apply_profiles(
-                            &mut state,
+                            state,
                             &mut write_stream,
                             &mut endpoint_commands,
                             &mut supervisors,
@@ -765,7 +792,7 @@ async fn run_client_loop(
                         );
                         if active_removed {
                             clear_endpoint_host_effects(
-                                &mut state,
+                                state,
                                 &host_mouse_capture_active,
                                 &host_sgr_pixels_active,
                             );
@@ -785,7 +812,7 @@ async fn run_client_loop(
                                 });
                             } else {
                                 present_handoff_unavailable(
-                                    &mut state,
+                                    state,
                                     "Local is unavailable; reconnecting".into(),
                                     None,
                                 );
@@ -801,7 +828,7 @@ async fn run_client_loop(
                         }
                     }
                 }
-                apply_client_shell_input_source_changes(&mut state, &mut prefix_input_source);
+                apply_client_shell_input_source_changes(state, &mut prefix_input_source);
                 if let Some(shell) = state.shell.as_mut() {
                     let cleanup = shell.take_pending_graphics_cleanup();
                     let frame = shell.compose(state.reported_size.0, state.reported_size.1);
@@ -834,8 +861,10 @@ async fn run_client_loop(
                     rows: state.reported_size.1,
                     cell_width_px: state.reported_cell_size.0,
                     cell_height_px: state.reported_cell_size.1,
-                    pixel_geometry_exact: state.pixel_geometry_exact,
-                    pixel_mouse: state.pixel_mouse_available(),
+                    // The supervisor treats a Local socket as a shared filesystem.
+                    // Never advertise direct graphics on a forwarded SSH socket.
+                    pixel_geometry_exact: state.pixel_geometry_exact && !is_remote_client,
+                    pixel_mouse: state.pixel_mouse_available() && !is_remote_client,
                     kitty_graphics_enabled: config.kitty_graphics_enabled,
                     surface_size: shell.surface_size(state.reported_size.0, state.reported_size.1),
                     endpoint_keybindings: config.endpoint_keybindings,
@@ -851,12 +880,12 @@ async fn run_client_loop(
                 shell.timer_delay(std::time::Instant::now())
             });
         image_receipts.recover_from_menu(
-            &mut state,
+            state,
             &mut write_stream,
             is_remote_client,
             pending_activation.is_some(),
         );
-        let timer_delay = image_receipts.tick(&mut state, &write_stream, now, timer_delay);
+        let timer_delay = image_receipts.tick(state, &write_stream, now, timer_delay);
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
         #[cfg(unix)]
         let timer_deadline = preview_probe
@@ -872,7 +901,7 @@ async fn run_client_loop(
                 ev = power_monitor.recv() => ClientLoopEvent::HostPower(ev),
                 _ = tokio::time::sleep_until(timer_deadline.into()) => ClientLoopEvent::Timer,
                 _ = file_connection::transfer_ready() => {
-                    reconcile_terminal_host(&mut state, &mut write_stream, pending_activation.is_some());
+                    reconcile_terminal_host(state, &mut write_stream, pending_activation.is_some());
                     continue;
                 },
                 ev = stdin_rx.recv(), if stdin_open => match ev {
@@ -895,7 +924,7 @@ async fn run_client_loop(
                 ev = power_monitor.recv() => ClientLoopEvent::HostPower(ev),
                 _ = tokio::time::sleep_until(timer_deadline.into()) => ClientLoopEvent::Timer,
                 _ = file_connection::transfer_ready() => {
-                    reconcile_terminal_host(&mut state, &mut write_stream, pending_activation.is_some());
+                    reconcile_terminal_host(state, &mut write_stream, pending_activation.is_some());
                     continue;
                 },
                 ev = supervisor_rx.recv() => ev.map(ClientLoopEvent::EndpointSupervisor).unwrap_or(ClientLoopEvent::Timer),
@@ -974,12 +1003,12 @@ async fn run_client_loop(
                                         |files| files.browser.offer_pane_drop(text),
                                     ) =>
                                 {
-                                    reconcile_terminal_host(&mut state, &mut write_stream, false);
+                                    reconcile_terminal_host(state, &mut write_stream, false);
                                     continue;
                                 }
                                 [crate::raw_input::RawInputEvent::Key(key)]
                                     if image_receipts.recover(
-                                        &mut state,
+                                        state,
                                         &mut write_stream,
                                         &target,
                                         key,
@@ -998,7 +1027,7 @@ async fn run_client_loop(
                         ) {
                             if let Some(image) = crate::platform::read_clipboard_image() {
                                 image_receipts.send(
-                                    &mut state,
+                                    state,
                                     &mut write_stream,
                                     target,
                                     image,
@@ -1014,7 +1043,7 @@ async fn run_client_loop(
                             read_image_file_from_terminal_drop(&data, image_bridge_active)
                         {
                             image_receipts.send(
-                                &mut state,
+                                state,
                                 &mut write_stream,
                                 target,
                                 image,
@@ -1046,7 +1075,7 @@ async fn run_client_loop(
                         );
                     }
                     if finish_ordered_raw_events(
-                        &mut state,
+                        state,
                         events,
                         &mut write_stream,
                         &mut pending_activation,
@@ -1174,7 +1203,7 @@ async fn run_client_loop(
                     continue;
                 };
                 let eligible = response.success
-                    && graphics_owner_is_active(&state, &write_stream, &owner)
+                    && graphics_owner_is_active(state, &write_stream, &owner)
                     && !state.presentation_frozen
                     && state.shell.as_ref().is_some_and(|shell| {
                         shell.accepts_direct_graphics_asset(&asset, response.image_id)
@@ -1238,7 +1267,7 @@ async fn run_client_loop(
                         (outcome, frame)
                     };
                     if finish_client_shell_input(
-                        &mut state,
+                        state,
                         outcome,
                         frame,
                         &mut write_stream,
@@ -1320,7 +1349,7 @@ async fn run_client_loop(
                                     .as_mut()
                                     .is_some_and(|files| files.browser.offer_pane_drop(text))
                                 {
-                                    reconcile_terminal_host(&mut state, &mut write_stream, false);
+                                    reconcile_terminal_host(state, &mut write_stream, false);
                                     continue;
                                 }
                             }
@@ -1329,7 +1358,7 @@ async fn run_client_loop(
                                     event.to_raw_input_event()
                                 {
                                     if image_receipts.recover(
-                                        &mut state,
+                                        state,
                                         &mut write_stream,
                                         &target,
                                         &key,
@@ -1347,7 +1376,7 @@ async fn run_client_loop(
                         ) {
                             if let Some(image) = crate::platform::read_clipboard_image() {
                                 image_receipts.send(
-                                    &mut state,
+                                    state,
                                     &mut write_stream,
                                     target,
                                     image,
@@ -1363,7 +1392,7 @@ async fn run_client_loop(
                             read_image_file_from_client_events(&events, image_bridge_active)
                         {
                             image_receipts.send(
-                                &mut state,
+                                state,
                                 &mut write_stream,
                                 target,
                                 image,
@@ -1373,7 +1402,7 @@ async fn run_client_loop(
                         }
                     }
                     if finish_ordered_raw_events(
-                        &mut state,
+                        state,
                         events
                             .iter()
                             .map(crate::protocol::ClientInputEvent::to_raw_input_event)
@@ -1402,7 +1431,7 @@ async fn run_client_loop(
                         .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
                         .flatten();
                     if finish_client_shell_input(
-                        &mut state,
+                        state,
                         outcome,
                         frame,
                         &mut write_stream,
@@ -1497,7 +1526,7 @@ async fn run_client_loop(
                 if let Some(activation) = pending_activation.as_mut() {
                     if let Err(error) = activation.update_resize(msg, &mut write_stream) {
                         rollback_endpoint_activation(
-                            &mut state,
+                            state,
                             &mut write_stream,
                             &mut pending_activation,
                             error,
@@ -1507,11 +1536,7 @@ async fn run_client_loop(
                 } else if let Err(e) = write_to_server(&mut write_stream, &msg) {
                     return Err(ClientError::ConnectionLost(e));
                 }
-                reconcile_terminal_host(
-                    &mut state,
-                    &mut write_stream,
-                    pending_activation.is_some(),
-                );
+                reconcile_terminal_host(state, &mut write_stream, pending_activation.is_some());
             }
             ClientLoopEvent::EndpointSupervisor(event) => match event {
                 endpoint::EndpointSupervisorEvent::Status {
@@ -1524,9 +1549,14 @@ async fn run_client_loop(
                         continue;
                     }
                     if status == endpoint::ClientEndpointStatus::Attention {
+                        if recovery.armed() && !federated && endpoint_id.is_local() {
+                            // Local attention has no retry deadline. Leave a recoverable
+                            // draft instead of trapping the user on a dead surface.
+                            return Err(ClientError::ConnectionLost(io::Error::other(message)));
+                        }
                         warn!(endpoint = %endpoint_id.storage_key(), generation, error = %message, "endpoint needs attention");
                     }
-                    present_endpoint_connection_failure(&mut state, &endpoint_id, status, message);
+                    present_endpoint_connection_failure(state, &endpoint_id, status, message);
                 }
                 endpoint::EndpointSupervisorEvent::Connected {
                     endpoint_id,
@@ -1590,11 +1620,13 @@ async fn run_client_loop(
                 if !endpoint_catalog.select_endpoint(&endpoint_id) {
                     continue;
                 }
-                if let Err(error) = endpoint_catalog.store_selection() {
-                    warn!(%error, "failed to persist desired endpoint selection");
+                if !is_remote_client {
+                    if let Err(error) = endpoint_catalog.store_selection() {
+                        warn!(%error, "failed to persist desired endpoint selection");
+                    }
                 }
                 begin_endpoint_activation(
-                    &mut state,
+                    state,
                     &mut write_stream,
                     &mut endpoint_commands,
                     &mut pending_activation,
@@ -1629,7 +1661,7 @@ async fn run_client_loop(
                     } = message.as_ref()
                     {
                         let owner_active =
-                            graphics_owner_is_active(&state, &write_stream, &endpoint_id);
+                            graphics_owner_is_active(state, &write_stream, &endpoint_id);
                         state.receive_graphics_retirement(
                             &endpoint_id,
                             generation,
@@ -1682,7 +1714,7 @@ async fn run_client_loop(
                         let message = "server sent an unnegotiated binary endpoint snapshot";
                         if federated || !endpoint_id.is_local() {
                             if handle_endpoint_attention(
-                                &mut state,
+                                state,
                                 &mut write_stream,
                                 &mut endpoint_commands,
                                 &mut supervisors,
@@ -1693,7 +1725,7 @@ async fn run_client_loop(
                                 message.into(),
                             ) {
                                 clear_endpoint_host_effects(
-                                    &mut state,
+                                    state,
                                     &host_mouse_capture_active,
                                     &host_sgr_pixels_active,
                                 );
@@ -1712,7 +1744,7 @@ async fn run_client_loop(
                             if matches!(progress, Some(endpoint::SurfaceActivationProgress::Ready))
                             {
                                 if let Some(event) = complete_endpoint_activation(
-                                    &mut state,
+                                    state,
                                     &mut write_stream,
                                     &mut pending_activation,
                                     &mut endpoint_commands,
@@ -1731,10 +1763,7 @@ async fn run_client_loop(
                         } else {
                             None
                         };
-                        apply_client_shell_input_source_changes(
-                            &mut state,
-                            &mut prefix_input_source,
-                        );
+                        apply_client_shell_input_source_changes(state, &mut prefix_input_source);
                         if let Some(frame) = composed {
                             state.present_frame(frame);
                         }
@@ -1764,10 +1793,7 @@ async fn run_client_loop(
                             Some(shell::ClientPaneSurfacePatchOutcome::Applied(None)) => true,
                             Some(shell::ClientPaneSurfacePatchOutcome::Rejected) | None => false,
                         };
-                        apply_client_shell_input_source_changes(
-                            &mut state,
-                            &mut prefix_input_source,
-                        );
+                        apply_client_shell_input_source_changes(state, &mut prefix_input_source);
                         if compose_fallback {
                             let composed = state.shell.as_mut().and_then(|shell| {
                                 shell.compose(state.reported_size.0, state.reported_size.1)
@@ -1860,7 +1886,7 @@ async fn run_client_loop(
                                         && state.disabled_native_graphics.get(&endpoint_id)
                                             != Some(&generation)
                                         && graphics_owner_is_active(
-                                            &state,
+                                            state,
                                             &write_stream,
                                             &endpoint_id,
                                         )
@@ -2035,7 +2061,7 @@ async fn run_client_loop(
                         }) {
                             if !final_chunk {
                                 rollback_endpoint_activation(
-                                    &mut state,
+                                    state,
                                     &mut write_stream,
                                     &mut pending_activation,
                                     "endpoint returned a chunked activation acknowledgement".into(),
@@ -2056,7 +2082,7 @@ async fn run_client_loop(
                             match progress {
                                 Some(endpoint::SurfaceActivationProgress::Ready) => {
                                     if let Some(event) = complete_endpoint_activation(
-                                        &mut state,
+                                        state,
                                         &mut write_stream,
                                         &mut pending_activation,
                                         &mut endpoint_commands,
@@ -2069,7 +2095,7 @@ async fn run_client_loop(
                                     source_release_rejected,
                                 }) => {
                                     rollback_endpoint_activation(
-                                        &mut state,
+                                        state,
                                         &mut write_stream,
                                         &mut pending_activation,
                                         message,
@@ -2125,10 +2151,7 @@ async fn run_client_loop(
                         if let Some(shell) = state.shell.as_mut() {
                             shell.reconcile_input_source();
                         }
-                        apply_client_shell_input_source_changes(
-                            &mut state,
-                            &mut prefix_input_source,
-                        );
+                        apply_client_shell_input_source_changes(state, &mut prefix_input_source);
                         let (replay_mouse, dispatch_repaint) = dispatch_client_shell_actions(
                             actions,
                             &mut endpoint_commands,
@@ -2160,7 +2183,7 @@ async fn run_client_loop(
                                 (outcome, frame)
                             };
                             if finish_client_shell_input(
-                                &mut state,
+                                state,
                                 outcome,
                                 frame,
                                 &mut write_stream,
@@ -2195,7 +2218,7 @@ async fn run_client_loop(
                         );
                     }
                     ServerMessage::ReloadSoundConfig => apply_reload(
-                        &mut state,
+                        state,
                         &mut write_stream,
                         &mut pending_activation,
                         &host_mouse_capture_active,
@@ -2254,7 +2277,7 @@ async fn run_client_loop(
                     ServerMessage::ClientShellKeyboardReportAll { enabled } => {
                         if state.shell.is_some() {
                             state.pane_keyboard_report_all = enabled;
-                            sync_client_shell_keyboard_report_all(&mut state)?;
+                            sync_client_shell_keyboard_report_all(state)?;
                         }
                     }
                     ServerMessage::EndpointControl { kind, data } => {
@@ -2269,7 +2292,7 @@ async fn run_client_loop(
                             if matches!(progress, Some(endpoint::SurfaceActivationProgress::Ready))
                             {
                                 if let Some(event) = complete_endpoint_activation(
-                                    &mut state,
+                                    state,
                                     &mut write_stream,
                                     &mut pending_activation,
                                     &mut endpoint_commands,
@@ -2280,7 +2303,7 @@ async fn run_client_loop(
                             continue;
                         }
                         if kind == crate::protocol::image_receipt::RESPONSE {
-                            image_receipts.receive(&mut state, &endpoint_id, generation, &data);
+                            image_receipts.receive(state, &endpoint_id, generation, &data);
                             continue;
                         }
                         if kind == crate::protocol::files::RESPONSE {
@@ -2311,7 +2334,7 @@ async fn run_client_loop(
                                 {
                                     files.receive(generation, reply);
                                     reconcile_terminal_host(
-                                        &mut state,
+                                        state,
                                         &mut write_stream,
                                         pending_activation.is_some(),
                                     );
@@ -2378,11 +2401,11 @@ async fn run_client_loop(
                                         let _ = write_stream.send(&resize);
                                     }
                                     if outcome.repaint {
-                                        repaint_terminal_host(&mut state);
+                                        repaint_terminal_host(state);
                                     }
                                 }
                                 reconcile_terminal_host(
-                                    &mut state,
+                                    state,
                                     &mut write_stream,
                                     pending_activation.is_some(),
                                 );
@@ -2399,7 +2422,7 @@ async fn run_client_loop(
                                     )
                                 });
                                 if repaint {
-                                    repaint_terminal_host(&mut state);
+                                    repaint_terminal_host(state);
                                 }
                                 continue;
                             }
@@ -2413,7 +2436,7 @@ async fn run_client_loop(
                                     || !endpoint::protocol_failure_is_fatal(&endpoint_id) =>
                             {
                                 if handle_endpoint_attention(
-                                    &mut state,
+                                    state,
                                     &mut write_stream,
                                     &mut endpoint_commands,
                                     &mut supervisors,
@@ -2424,7 +2447,7 @@ async fn run_client_loop(
                                     message,
                                 ) {
                                     clear_endpoint_host_effects(
-                                        &mut state,
+                                        state,
                                         &host_mouse_capture_active,
                                         &host_sgr_pixels_active,
                                     );
@@ -2446,7 +2469,7 @@ async fn run_client_loop(
                             })
                             .flatten();
                         install_client_shell_snapshot(
-                            &mut state,
+                            state,
                             &endpoint_id,
                             snapshot,
                             projection_pending,
@@ -2454,7 +2477,7 @@ async fn run_client_loop(
                             &mut prefix_input_source,
                         )?;
                         reconcile_terminal_host(
-                            &mut state,
+                            state,
                             &mut write_stream,
                             pending_activation.is_some(),
                         );
@@ -2463,7 +2486,7 @@ async fn run_client_loop(
                             Some(endpoint::SurfaceActivationProgress::Ready)
                         ) {
                             if let Some(event) = complete_endpoint_activation(
-                                &mut state,
+                                state,
                                 &mut write_stream,
                                 &mut pending_activation,
                                 &mut endpoint_commands,
@@ -2474,9 +2497,7 @@ async fn run_client_loop(
                         write_stream.mark_ready(&endpoint_id, generation);
                         supervisors.mark_ready(&endpoint_id, generation, now);
                         if endpoint_id.is_local() {
-                            if let Some(event) =
-                                take_ready_local_activation(&mut state, &write_stream)
-                            {
+                            if let Some(event) = take_ready_local_activation(state, &write_stream) {
                                 scheduled_activation = Some(event);
                                 continue;
                             }
@@ -2541,11 +2562,7 @@ async fn run_client_loop(
                     .as_ref()
                     .is_some_and(|files| files.due(now))
                 {
-                    reconcile_terminal_host(
-                        &mut state,
-                        &mut write_stream,
-                        pending_activation.is_some(),
-                    );
+                    reconcile_terminal_host(state, &mut write_stream, pending_activation.is_some());
                 }
                 write_stream.tick_health(now);
                 for failure in write_stream.take_failures() {
@@ -2559,14 +2576,34 @@ async fn run_client_loop(
                         error = %failure.message,
                         "endpoint transport failed"
                     );
-                    if !federated && failure.endpoint_id.is_local() {
+                    if !federated
+                        && failure.endpoint_id.is_local()
+                        && !recovery.arm(
+                            &mut supervisors,
+                            failure.generation,
+                            now,
+                            state
+                                .shell
+                                .as_ref()
+                                .is_some_and(shell::ClientShellState::document_dirty),
+                        )
+                    {
                         return Err(ClientError::ConnectionLost(io::Error::new(
                             failure.kind,
                             failure.message,
                         )));
                     }
+                    if let Some(shell) = state.shell.as_mut() {
+                        shell.document_connection_lost(&failure.endpoint_id);
+                    }
+                    let notice = if recovery.armed() && !federated {
+                        "reconnecting with unsaved edits. Ctrl+Q exits with a private draft"
+                            .to_owned()
+                    } else {
+                        format!("{}; reconnecting", failure.message)
+                    };
                     if handle_endpoint_disconnect(
-                        &mut state,
+                        state,
                         &mut write_stream,
                         &mut endpoint_commands,
                         &mut supervisors,
@@ -2574,10 +2611,10 @@ async fn run_client_loop(
                         &failure.endpoint_id,
                         failure.generation,
                         now,
-                        &format!("{}; reconnecting", failure.message),
+                        &notice,
                     ) {
                         clear_endpoint_host_effects(
-                            &mut state,
+                            state,
                             &host_mouse_capture_active,
                             &host_sgr_pixels_active,
                         );
@@ -2599,7 +2636,7 @@ async fn run_client_loop(
                         .map(|shell| shell.endpoint_label(&endpoint_id).to_owned())
                         .unwrap_or_else(|| "Endpoint".into());
                     rollback_endpoint_activation(
-                        &mut state,
+                        state,
                         &mut write_stream,
                         &mut pending_activation,
                         format!("{label} did not produce a coherent surface in time"),
@@ -2669,7 +2706,7 @@ async fn run_client_loop(
                         &event_tx,
                     );
                     if finish_client_shell_input(
-                        &mut state,
+                        state,
                         outcome,
                         frame,
                         &mut write_stream,

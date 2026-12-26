@@ -57,3 +57,7 @@
 - Fork exclusions remove the upstream-tracked paths listed in `AGENTS.md` while preserving ignored local Trellis skills and unrelated worktree data.
 - On 2026-12-08 the user accepted automatic Space and Agent sidebar colors. Its implementation and verification evidence are archived in `.trellis/tasks/archive/2026-12/12-08-space-auto-colors/`.
 - The archived fork-release task records the former packaging workflow and its cross-build validation. On 2026-12-10 the user retired its `release.sh` entry point; current build guidance and update/remote safety contracts live in `.trellis/spec/trellis-plus/fork-release.md`. Application self-update remains disabled.
+
+## 2026-12-26 Workspace development
+
+The user authorized unattended implementation and isolated three-device validation of the bounded [workbench request](tasks/12-26-workspace-workbench/request.md). Follow the [integration record](tasks/12-26-workspace-workbench/verification.md), [0050](tasks/12-21-workspace-transfer-continuity/prd.md) and [Files watch](tasks/12-21-workspace-files-watch/prd.md). Keep installed services, application update restrictions and generation 1 intact. Desktop file copying and terminal image preview remain separate. The user subsequently approved acceptance, local commits and archiving of completed work. Push, release and replacement of existing installations remain outside scope.

@@ -10,10 +10,10 @@ pub(super) struct SearchLayout {
     icon: bool,
     pub start: u16,
     pub end: u16,
-    title_width: u16,
     option_width: u16,
     options_x: u16,
     controls_y: u16,
+    summary_y: Option<u16>,
     clear: &'static str,
 }
 
@@ -196,7 +196,7 @@ impl RemoteBrowser {
     }
 
     pub(super) fn search_layout(&self, w: u16, h: u16) -> SearchLayout {
-        let option_width = if self.search_options && !self.limited {
+        let option_width = if h >= 4 && self.search_options && !self.limited {
             match w {
                 18.. => 4,
                 9..=17 => 3,
@@ -213,21 +213,28 @@ impl RemoteBrowser {
         let x = inset + if icon { prefix } else { 0 };
         let options_x = w - option_width * OPTIONS.len() as u16;
         let clear = match (h, options_x) {
-            (7.., 5..) => "Clear",
+            (4.., 5..) => "Clear",
             _ => "",
         };
+        // Keep the tab strip, path and framed field on separate rows. Reserve
+        // one result before spending extra height on a summary or footer.
+        let (input_y, controls_y) = if h >= 7 { (3, 5) } else { (1, 2) };
+        let summary_y = match h {
+            8.. => Some(6),
+            5..=6 => Some(3),
+            _ => None,
+        };
         SearchLayout {
-            input: Rect::new(
-                x,
-                if h >= 7 { 2 } else { 1 },
-                w.saturating_sub(inset + x),
-                1,
-            ),
+            input: Rect::new(x, input_y, w.saturating_sub(inset + x), 1),
             icon,
-            start: if h >= 7 { 6 } else { 2 },
-            end: h - u16::from(h >= 8),
-            title_width: if h >= 7 { w } else { options_x },
-            controls_y: if h >= 7 { 4 } else { 0 },
+            start: if h < 4 {
+                2
+            } else {
+                summary_y.unwrap_or(controls_y) + 1
+            },
+            end: h - u16::from(h >= 9),
+            controls_y,
+            summary_y,
             clear,
             options_x,
             option_width,
@@ -268,19 +275,32 @@ impl RemoteBrowser {
         } else {
             muted
         };
-        let title_width = usize::from(layout.title_width);
         let limited = "Rust literal · no rg · fixed excludes";
-        // Compact surfaces have just two rows above results. Let feedback
-        // temporarily replace the title, never the editor or mode controls.
-        if h < 7 && !summary.is_empty() {
-            buffer.set_stringn(0, 0, summary, title_width, summary_style);
-        } else if self.limited && h < 8 {
-            line(buffer, 0, limited, warning);
-        } else if title_width > 0 {
-            let title = path_tail(&clean(&self.root), title_width);
-            buffer.set_stringn(0, 0, title, title_width, accent);
+        let input = layout.input;
+        if input.y > 1 {
+            let title = path_tail(&clean(&self.root), usize::from(w));
+            line(buffer, 1, &title, accent);
+            let bar = "─".repeat(usize::from(w - 2));
+            line(buffer, input.y - 1, &format!("╭{bar}╮"), muted);
+            line(buffer, input.y + 1, &format!("╰{bar}╯"), muted);
         }
         let y = layout.controls_y;
+        if self.limited && matches!(h, 7 | 8) {
+            // Limited search has no mode buttons, leaving room beside Clear.
+            let x = layout.clear.width() as u16 + 1;
+            if x < w {
+                buffer.set_string(x, y, limited, warning);
+            }
+        }
+        if let Some(row) = layout.summary_y {
+            if self.limited && h < 7 && self.message.is_none() {
+                line(buffer, row, limited, warning);
+            } else {
+                line(buffer, row, summary, summary_style);
+            }
+        } else if h == 7 && self.rows.is_empty() {
+            line(buffer, layout.start, summary, summary_style);
+        }
         if !layout.clear.is_empty() {
             let style = if self.search.is_empty() {
                 muted
@@ -312,13 +332,6 @@ impl RemoteBrowser {
             }
         }
 
-        let input = layout.input;
-        if h >= 7 {
-            let bar = "─".repeat(usize::from(w - 2));
-            line(buffer, 1, &format!("╭{bar}╮"), muted);
-            line(buffer, 3, &format!("╰{bar}╯"), muted);
-            line(buffer, layout.start - 1, summary, summary_style);
-        }
         buffer.set_string(0, input.y, "│", muted);
         buffer.set_string(w - 1, input.y, "│", muted);
         if layout.icon {
@@ -349,9 +362,9 @@ impl RemoteBrowser {
                 }
             }
         }
-        if h >= 8 && self.limited {
+        if layout.end < h && self.limited {
             line(buffer, h - 1, limited, warning);
-        } else if h >= 8 && !self.search.is_empty() {
+        } else if layout.end < h && !self.search.is_empty() {
             let text = match self.rows.get(self.selected) {
                 Some(Row::Match(path, n, _)) => format!("{}:{n}", clean(path)),
                 Some(Row::Group { path, .. }) => clean(path),

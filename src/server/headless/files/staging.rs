@@ -28,12 +28,7 @@ impl Entry {
 
 impl Drop for Entry {
     fn drop(&mut self) {
-        if self.owned() {
-            let _ = std::fs::remove_file(&self.path);
-        }
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::remove_dir(dir);
-        }
+        crate::platform::workspace_files::remove_stage(&self.path, self.original.take());
     }
 }
 
@@ -134,6 +129,45 @@ impl Staging {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_files_stage_cleanup_after_cancel_and_commit() {
+        use crate::platform::workspace_files::{PendingFile, CAN_RECEIVE};
+        if !CAN_RECEIVE {
+            return;
+        }
+        let staging = Staging::default();
+        for publish in [false, true] {
+            let mut entry = staging.reserve(12, 4, "demo", 0).unwrap();
+            let dir = entry.path.parent().unwrap().to_owned();
+            let pending = PendingFile::create(&dir, std::path::Path::new("demo")).unwrap();
+            entry.original = Some(pending.file.try_clone().unwrap());
+            if publish {
+                pending.commit().unwrap();
+                assert!(entry.owned());
+            } else {
+                drop(pending);
+            }
+            drop(entry);
+            assert!(!dir.exists());
+        }
+    }
+
+    #[test]
+    fn workspace_files_stage_preserves_replaced_empty_directory() {
+        if !crate::platform::workspace_files::CAN_RECEIVE {
+            return;
+        }
+        let entry = Staging::default().reserve(12, 4, "demo", 0).unwrap();
+        let dir = entry.path.parent().unwrap().to_owned();
+        let moved = dir.with_extension("moved");
+        std::fs::rename(&dir, &moved).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        drop(entry);
+        assert!(dir.is_dir());
+        std::fs::remove_dir(dir).unwrap();
+        std::fs::remove_dir(moved).unwrap();
+    }
 
     #[tokio::test]
     async fn workspace_files_stage_retention_begins_at_commit_and_preserves_replacements() {

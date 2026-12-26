@@ -6,7 +6,7 @@ mod pending;
 use std::time::{Duration, Instant};
 
 pub(super) const MAX_BATCH: usize = 16;
-const MAX_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_BYTES: u64 = crate::protocol::files::UPLOAD_LIMIT;
 const MAX_HISTORY: usize = 64;
 
 pub(super) struct Review {
@@ -54,7 +54,7 @@ pub(super) fn dropped_paths_checked(text: &str) -> Result<Option<Vec<String>>, (
         if escaped {
             path.push(c);
             escaped = false;
-        } else if c == '\\' && quote != Some('\'') {
+        } else if c == '\\' && std::path::MAIN_SEPARATOR != '\\' && quote != Some('\'') {
             escaped = true;
         } else if let Some(open) = quote {
             if open == c {
@@ -198,8 +198,16 @@ impl Transfers {
     pub(in crate::client::remote_browser) fn invalidate(&mut self) {
         self.dismiss();
         self.armed = false;
+        if self.owned {
+            self.clear_pending_downloads();
+            return;
+        }
+        self.action = None;
+        self.status = None;
         self.current = None;
         self.queue.clear();
+        self.upload_review = Default::default();
+        self.reviewed_sizes.clear();
         self.batch_limit = None;
         self.summary = None;
         self.history.clear();
@@ -281,6 +289,7 @@ impl RemoteBrowser {
                 self.path_notice("Max 16 files");
                 return;
             }
+            self.transfers.upload_review.clear_pending();
             review.paths.extend(paths);
             self.transfers.selected = review.paths.len() - 1;
             self.transfers.footer_focus = None;
@@ -298,6 +307,117 @@ impl RemoteBrowser {
         self.dirty = true;
     }
 
+    pub(in crate::client) fn reviewed_size(&self, index: usize) -> Option<u64> {
+        self.transfers.reviewed_sizes.get(index).copied()
+    }
+
+    pub(in crate::client) fn queued_transfers(&self) -> &VecDeque<TransferAction> {
+        &self.transfers.queue
+    }
+
+    pub(in crate::client) fn restore_batch(
+        &mut self,
+        actions: VecDeque<TransferAction>,
+        completed: usize,
+        skipped: &[usize],
+    ) {
+        self.stop_batch();
+        let t = &mut self.transfers;
+        t.owned = true;
+        t.panel = true;
+        t.batch_limit = Some(MAX_BYTES);
+        t.queue = actions;
+        let counts = [completed.saturating_sub(skipped.len()), skipped.len(), 0];
+        t.summary = Some(counts);
+        for index in 0..completed {
+            let saved = !skipped.contains(&index);
+            if let Some(action) = t.queue.pop_front() {
+                if !t
+                    .history
+                    .iter()
+                    .any(|e| e.saved && e.action == action && e.root == self.root)
+                {
+                    t.history.push_front(Entry {
+                        root: self.root.clone(),
+                        attempts: 1,
+                        action,
+                        result: if saved {
+                            "Transfer complete"
+                        } else {
+                            "Skipped: destination already exists"
+                        }
+                        .into(),
+                        size: None,
+                        retry: false,
+                        saved,
+                        staged: None,
+                    });
+                    t.history.truncate(MAX_HISTORY);
+                }
+            }
+        }
+        if let Some(first) = self.transfers.queue.pop_front() {
+            self.begin_transfer(first);
+            self.transfers.summary = Some(counts);
+            self.set_transfer_status(Some("Checking transfer…".into()));
+        }
+    }
+
+    pub(in crate::client) fn own_transfers(&mut self, owned: bool) {
+        self.transfers.owned = owned;
+    }
+
+    // Keep only the transfer projection and its pending upload invalidations.
+    // No prompt, review, browser request, staged path or terminal action travels.
+    pub(in crate::client) fn detach_transfers(&mut self) -> Option<Box<Self>> {
+        let t = &mut self.transfers;
+        if !t.owned && t.history.is_empty() {
+            return None;
+        }
+        let mut saved = Self::default();
+        saved.root.clone_from(&self.root);
+        saved.transfers.history = std::mem::take(&mut t.history);
+        saved
+            .transfers
+            .history
+            .retain(|entry| !matches!(entry.action, TransferAction::Stage { .. }));
+        if t.owned {
+            let panel = t.panel;
+            t.dismiss();
+            t.clear_pending_downloads();
+            t.armed = false;
+            t.panel = panel;
+            t.history = std::mem::take(&mut saved.transfers.history);
+            saved.transfers = std::mem::take(t);
+            t.download = saved.transfers.download;
+            t.manifest = saved.transfers.manifest;
+            t.upload = saved.transfers.upload;
+            t.tree = saved.transfers.tree;
+            t.stage = saved.transfers.stage;
+        } else if saved.transfers.history.is_empty() {
+            return None;
+        } else {
+            saved.transfers.panel = t.panel;
+            saved.transfers.summary = t.summary.take();
+        }
+        saved.uploads = std::mem::take(&mut self.uploads);
+        saved.uploads.interrupt();
+        Some(Box::new(saved))
+    }
+
+    pub(in crate::client) fn attach_transfers(&mut self, mut saved: Self) {
+        let t = &mut saved.transfers;
+        t.download = self.transfers.download;
+        t.manifest = self.transfers.manifest;
+        t.upload = self.transfers.upload;
+        t.tree = self.transfers.tree;
+        t.stage = self.transfers.stage;
+        t.panel &= self.mode == Mode::Files;
+        self.transfers = saved.transfers;
+        self.uploads = saved.uploads;
+        self.dirty = true;
+    }
+
     pub(in crate::client) fn approved_batch(&self) -> bool {
         self.transfers.batch_limit.is_some()
     }
@@ -305,6 +425,8 @@ impl RemoteBrowser {
     pub(in crate::client) fn stop_batch(&mut self) {
         let t = &mut self.transfers;
         t.queue.clear();
+        t.upload_review = Default::default();
+        t.reviewed_sizes.clear();
         t.batch_limit = None;
         t.summary = None;
         t.staged.clear();
@@ -346,7 +468,11 @@ impl RemoteBrowser {
             t.selected += 1;
             t.list_top += 1;
         }
-        if t.batch_limit.is_none() || !matches!(action, TransferAction::BatchDownload { .. }) {
+        if t.batch_limit.is_none()
+            || (!t.owned
+                && !matches!(action, TransferAction::BatchDownload { .. })
+                && t.upload_review.approved.is_empty())
+        {
             t.summary = None;
         }
         t.current = Some(action);
@@ -439,6 +565,8 @@ impl RemoteBrowser {
         }
         let more = !t.queue.is_empty();
         if !more {
+            t.upload_review = Default::default();
+            t.reviewed_sizes.clear();
             t.batch_limit = None;
             if !t.staged.is_empty() {
                 t.staged_action = Some((true, std::mem::take(&mut t.staged)));
@@ -523,7 +651,7 @@ impl RemoteBrowser {
                         }
                         if button == ClientMouseButton::Left && !self.dirty {
                             let selected = review
-                                .visible(t.selected, size.rows)
+                                .visible(t.review_count(review), t.selected, size.rows)
                                 .find(|(_, y)| row == *y)
                                 .map(|(index, _)| index);
                             if let Some(index) = selected {
@@ -665,10 +793,11 @@ impl RemoteBrowser {
         let count = t
             .review
             .as_ref()
-            .map_or_else(|| t.task_count(), |r| r.paths.len());
+            .map_or_else(|| t.task_count(), |r| t.review_count(r));
         match key {
             Key::Esc if t.review.is_some() && t.panel => {
                 t.review = None;
+                t.upload_review.clear_pending();
                 t.selected = 0;
                 t.footer_focus = None;
                 t.button_hover = None;
@@ -699,7 +828,11 @@ impl RemoteBrowser {
                         t.footer_focus = None;
                         t.button_hover = None;
                         self.message = None;
-                        t.approve(review);
+                        if t.tree && review.directory.is_some() {
+                            t.confirm_or_scan(review);
+                        } else {
+                            t.approve(review);
+                        }
                         t.selected = 0;
                     }
                 }
@@ -723,6 +856,18 @@ impl RemoteBrowser {
                 if key == Key::Char('r') {
                     if entry.retry {
                         entry.retry = false;
+                        if let TransferAction::Upload { directory, local } = &entry.action {
+                            if t.tree {
+                                t.review = Some(Review {
+                                    directory: Some(directory.clone()),
+                                    paths: vec![local.clone()],
+                                });
+                                t.upload_review.requested = true;
+                                t.selected = 0;
+                                t.details_offset = None;
+                                return;
+                            }
+                        }
                         t.action = Some(entry.action.clone());
                     } else {
                         self.path_notice("Retry unavailable");
@@ -809,12 +954,17 @@ impl RemoteBrowser {
 }
 
 impl Review {
-    fn visible(&self, selected: usize, height: u16) -> impl Iterator<Item = (usize, u16)> {
+    fn visible(
+        &self,
+        count: usize,
+        selected: usize,
+        height: u16,
+    ) -> impl Iterator<Item = (usize, u16)> {
         let rows = usize::from(height.saturating_sub(5));
         let top = selected
             .saturating_sub(rows / 2)
-            .min(self.paths.len().saturating_sub(rows));
-        (top..self.paths.len())
+            .min(count.saturating_sub(rows));
+        (top..count)
             .take(rows)
             .enumerate()
             .map(|(row, index)| (index, row as u16 + 3))
@@ -829,6 +979,47 @@ fn path_label(text: &str, width: u16) -> String {
         format!("…{visible}")
     } else {
         visible.to_owned()
+    }
+}
+
+#[cfg(test)]
+impl RemoteBrowser {
+    pub(in crate::client) fn test_upload_review(&mut self, paths: Vec<String>) {
+        self.size = Some(ClientSurfaceSize { cols: 48, rows: 16 });
+        self.files = true;
+        self.set_transfer_support(true, true);
+        self.transfers.approve(Review {
+            directory: Some("target".into()),
+            paths,
+        });
+    }
+
+    pub(in crate::client) fn test_download_review(&mut self, root: &str) {
+        self.transfers.batch_limit = Some(u64::MAX);
+        self.transfers.summary = Some([0; 3]);
+        self.transfers.reviewed_sizes = vec![1, 1];
+        for name in ["a", "b"] {
+            self.transfers
+                .queue
+                .push_back(TransferAction::BatchDownload {
+                    remote: name.into(),
+                    root: root.into(),
+                    relative: name.into(),
+                    dir: false,
+                });
+        }
+    }
+
+    pub(in crate::client) fn test_transfer_results(&self) -> Vec<(&str, bool)> {
+        self.transfers
+            .history
+            .iter()
+            .map(|entry| (entry.result.as_str(), entry.retry))
+            .collect()
+    }
+
+    pub(in crate::client) fn test_cancel_transfer(&mut self) {
+        self.transfer_shortcut('x');
     }
 }
 
@@ -961,6 +1152,13 @@ mod tests {
         assert!(!b.transfers.popup_open());
         b.transfer_panel_input(click(ClientMouseButton::Left, 3, 3));
         assert!(b.take_transfer_action().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remote_workspace_transfer_upload_tree_preserves_windows_drop_separators() {
+        let paths = dropped_paths(r#""C:\目录 a\child" \\host\share\name"#).unwrap();
+        assert_eq!(paths, [r"C:\目录 a\child", r"\\host\share\name"]);
     }
 
     #[test]

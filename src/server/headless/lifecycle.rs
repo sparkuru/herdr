@@ -112,6 +112,35 @@ impl HeadlessServer {
             self.api_window_title.clone(),
             self.host_shutdown_intent.get(),
         );
+        #[cfg(herdr_pty_supervisor)]
+        let manifest = {
+            let mut manifest = manifest;
+            for (terminal_id, state) in &handoff_entries {
+                if let Some(link) = self
+                    .app
+                    .terminal_runtimes
+                    .get(terminal_id)
+                    .and_then(|r| r.supervisor())
+                {
+                    let ticket = match link.ticket() {
+                        Ok(ticket) => ticket,
+                        Err(err) => {
+                            self.rollback_handoff_before_commit(&socket_path, &paused_terminal_ids);
+                            return Err(err);
+                        }
+                    };
+                    manifest.supervisors.insert(state.pane_id, ticket);
+                }
+            }
+            if !manifest.supervisors.is_empty() {
+                if manifest.supervisors.len() != handoff_entries.len() {
+                    self.rollback_handoff_before_commit(&socket_path, &paused_terminal_ids);
+                    return Err(io::Error::other("mixed PTY handoff is unavailable"));
+                }
+                manifest.version = reattach::VERSION;
+            }
+            manifest
+        };
         let mut import_child = match crate::server::handoff::spawn_handoff_import(
             import_exe.as_deref(),
             &socket_path,
@@ -132,6 +161,10 @@ impl HeadlessServer {
                 let Some(runtime) = self.app.terminal_runtimes.get(terminal_id) else {
                     continue;
                 };
+                #[cfg(herdr_pty_supervisor)]
+                if runtime.supervisor().is_some() {
+                    continue;
+                }
                 fds.push(runtime.duplicate_handoff_fd()?);
             }
             Ok::<(), io::Error>(())
@@ -178,7 +211,27 @@ impl HeadlessServer {
             let _ = std::fs::remove_file(crate::api::socket_path());
         }
         let _ = remove_socket_file_if_owned(&self.client_socket_path, &self.client_socket_identity);
-        if let Err(err) = crate::server::handoff::wait_ready(&mut stream) {
+        #[cfg(herdr_pty_supervisor)]
+        let mut targets = HashMap::<u32, u64>::new();
+        let ready = crate::server::handoff::wait_ready(&mut stream);
+        #[cfg(herdr_pty_supervisor)]
+        let ready = ready.and_then(|()| {
+            if manifest.version == reattach::VERSION {
+                let line = crate::server::handoff::read_line_unbuffered(&mut stream)?;
+                targets = serde_json::from_str(&line).map_err(io::Error::other)?;
+                for ticket in manifest.supervisors.values() {
+                    let status = ticket.inspect()?;
+                    if !targets.contains_key(&ticket.pid)
+                        || status.owner.is_none()
+                        || status.generation != ticket.generation
+                    {
+                        return Err(io::Error::other("invalid supervisor handoff target"));
+                    }
+                }
+            }
+            Ok(())
+        });
+        if let Err(err) = ready {
             crate::server::handoff::cleanup_failed_import_child(&mut import_child);
             match self.wait_then_restore_public_sockets_after_failed_handoff() {
                 Ok(()) => {
@@ -216,9 +269,45 @@ impl HeadlessServer {
                 continue;
             }
             debug!(terminal = %terminal_id, "preserving pane runtime for handoff");
+            #[cfg(herdr_pty_supervisor)]
+            if let Some(link) = runtime.supervisor() {
+                if let Some(target) = runtime.child_pid().and_then(|pid| targets.get(&pid)) {
+                    if let Err(err) = link.transfer(*target) {
+                        warn!(%err, "committed transfer requires replacement ownership check");
+                    }
+                }
+            }
             runtime.preserve_for_handoff();
         }
-        crate::server::handoff::wait_owned_ack(&mut stream);
+        let acknowledged = crate::server::handoff::wait_owned_ack(&mut stream);
+        #[cfg(not(herdr_pty_supervisor))]
+        let _ = acknowledged;
+        #[cfg(herdr_pty_supervisor)]
+        if !acknowledged {
+            for ticket in manifest.supervisors.values() {
+                match ticket.inspect() {
+                    Ok(status)
+                        if status.generation == ticket.generation + 1
+                            && status.owner == targets.get(&ticket.pid).copied() =>
+                    {
+                        info!(
+                            pid = status.pid,
+                            generation = status.generation,
+                            "supervisor confirms new owner"
+                        );
+                    }
+                    _ => {
+                        // Commit is irreversible. Never reactivate the source
+                        // or advertise success without a matching controller.
+                        self.finish_live_handoff_shutdown();
+                        return Err(io::Error::other(format!(
+                            "handoff committed but PTY ownership is unknown for child {}",
+                            ticket.pid
+                        )));
+                    }
+                }
+            }
+        }
 
         Ok(())
     }
@@ -357,6 +446,11 @@ impl HeadlessServer {
             .flat_map(|(_, client)| client.staged_clipboard_files)
             .collect::<Vec<_>>();
         crate::server::clipboard_image::remove_files(staged_files);
+
+        #[cfg(herdr_pty_supervisor)]
+        if !self.handoff_in_progress && crate::platform::pty_supervisor::runtime::enabled() {
+            crate::platform::pty_supervisor::runtime::save(None)?;
+        }
 
         // Remove socket files.
         self.cleanup_sockets()?;

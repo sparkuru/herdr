@@ -3,8 +3,27 @@
 //! Centralizes OS-dependent behavior behind a clean boundary so core
 //! modules don't scatter `#[cfg]` branches through product logic.
 
+pub(crate) mod private_draft;
 #[cfg(unix)]
 pub(crate) mod ssh_agent;
+
+#[cfg(herdr_pty_supervisor)]
+pub(crate) mod pty_supervisor;
+
+pub(crate) fn dispatch_pty_supervisor() -> Option<std::io::Result<()>> {
+    #[cfg(herdr_pty_supervisor)]
+    if let Some(entry) = std::env::args_os().nth(1).filter(|arg| {
+        arg.as_os_str() == std::ffi::OsStr::new(pty_supervisor::control::ENTRY)
+            || arg.as_os_str() == std::ffi::OsStr::new(pty_supervisor::runtime::ENTRY)
+    }) {
+        let path = std::env::args_os().nth(2).map(std::path::PathBuf::from);
+        return Some(match path {
+            Some(path) => pty_supervisor::run(&path, entry == pty_supervisor::runtime::ENTRY),
+            None => Err(std::io::ErrorKind::InvalidInput.into()),
+        });
+    }
+    None
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // Native adapters construct only the event classifications their OS can report.

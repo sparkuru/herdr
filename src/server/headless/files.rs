@@ -13,13 +13,21 @@ use std::{
 
 static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
+mod batch;
+mod edit;
 mod local_pin;
+mod path_batch;
 mod staging;
 mod transfer;
+mod watch;
 
 #[derive(Default)]
 pub(crate) struct Session {
+    watch: Option<watch::Subscription>,
+    edits: Arc<Mutex<edit::Slot>>,
+    edit_closed: Arc<AtomicBool>,
     transfer: transfer::Channel,
+    batches: batch::Batches,
     running: Option<Arc<AtomicBool>>,
     link_preview: Option<Arc<AtomicBool>>,
     roots: Arc<Mutex<Roots>>,
@@ -28,6 +36,7 @@ pub(crate) struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.edit_closed.store(true, Ordering::Release);
         self.cancel();
         if let Some(previous) = self.link_preview.take() {
             previous.store(true, Ordering::Release);
@@ -37,13 +46,26 @@ impl Drop for Session {
 impl Session {
     fn accept_provider(&mut self, action: &Action, local_host: bool) -> bool {
         let local = match action {
+            Action::Watch { .. } => {
+                return crate::platform::workspace_files::CAN_WATCH
+                    && self.local.is_some_and(|v| !v || local_host);
+            }
+            Action::Edit { .. } => {
+                return files::edit::SUPPORTED && self.local.is_some_and(|v| !v || local_host);
+            }
             Action::LocalContext | Action::LocalPin { .. } | Action::LocalFetch { .. } => true,
-            Action::Context | Action::Pin { .. } | Action::Fetch { .. } => false,
+            Action::ResumeContext | Action::Context | Action::Pin { .. } | Action::Fetch { .. } => {
+                false
+            }
             Action::Command { .. }
+            | Action::Resume { .. }
+            | Action::Batch { .. }
             | Action::Transfer { .. }
             | Action::CopyStaged { .. }
             | Action::InsertStaged { .. } => return self.local == Some(false),
-            Action::Path { .. } => return self.local.is_some_and(|local| !local || local_host),
+            Action::Path { .. } | Action::PathBatch { .. } => {
+                return self.local.is_some_and(|local| !local || local_host);
+            }
             Action::Cancel | Action::LinkPreview { .. } => return true,
         };
         if local && !local_host {
@@ -68,6 +90,7 @@ struct Target {
 
 #[derive(Default)]
 struct Roots {
+    grant: std::sync::Weak<batch::Binding>,
     pins: HashMap<String, PathBuf>,
     current: Option<(Target, PathBuf)>,
     token: u64,
@@ -124,6 +147,9 @@ impl Roots {
             .or(cwd)
             .filter(|p| p.is_absolute())
             .ok_or("No working directory")?;
+        if let Some(grant) = self.grant.upgrade() {
+            grant.observe(&target, &path, pin.is_some());
+        }
         let root = path.to_str().ok_or("Folder is not UTF-8")?.to_owned();
         let next = (target, path.clone());
         if self.current.as_ref() != Some(&next) {
@@ -188,18 +214,99 @@ impl HeadlessServer {
         if !client.is_active_shell_client() {
             return;
         }
+        let Some(writer) = client.writer.as_ref().map(|w| w.control.clone()) else {
+            return;
+        };
+        let send = move |result| {
+            let Ok(mut data) = serde_json::to_string(&Reply { id, result }) else {
+                return;
+            };
+            if data.len() > files::LIMIT {
+                data = serde_json::to_string(&Reply {
+                    id,
+                    result: Err("Result too large".into()),
+                })
+                .unwrap_or_default();
+            }
+            let message = ServerMessage::EndpointControl {
+                kind: files::RESPONSE.into(),
+                data,
+            };
+            if let Ok(frame) = Self::frame_server_message(&message) {
+                let _ = writer.send(frame);
+            }
+        };
+        let editing = matches!(action, Action::Edit { .. });
+        if editing
+            && (data.len() > files::REQUEST_LIMIT
+                || self.handoff_in_progress
+                || self.app.state.popup_pane.is_some())
+        {
+            send(Err("Editing unavailable".into()));
+            return;
+        }
+        let saving = editing
+            && !matches!(
+                action,
+                Action::Edit {
+                    step: files::edit::Step::Open { .. },
+                    ..
+                }
+            );
+        let edits = editing.then(|| client.files.edits.clone());
+        if let Action::Resume {
+            batch,
+            operation,
+            command,
+        } = action
+        {
+            if !crate::platform::workspace_files::resume::SUPPORTED
+                || data.len() > files::REQUEST_LIMIT
+            {
+                send(Err("Transfer recovery unavailable".into()));
+                return;
+            }
+            self.batch_request(
+                client_id,
+                batch,
+                operation,
+                batch::Operation::Resume(command),
+                send,
+            );
+            return;
+        }
+        if let Action::Batch {
+            batch,
+            operation,
+            request,
+        } = action
+        {
+            self.batch_request(
+                client_id,
+                batch,
+                operation,
+                batch::Operation::Legacy(request),
+                send,
+            );
+            return;
+        }
         // A terminal link can be opened while the dock is closed or fetching a page.
         // Its requests never change the workspace provider, token or pending job.
         let link_preview = matches!(action, Action::LinkPreview { .. });
+        let watching = matches!(action, Action::Watch { .. });
         let transfer = if let Action::Transfer {
             token,
             operation,
             ref step,
         } = action
         {
+            if client.files.batches.active() {
+                send(Err("Transfer busy".into()));
+                return;
+            }
             Some(client.files.transfer.admit(token, operation, step))
         } else {
-            if !link_preview {
+            if !link_preview && !saving && !watching {
                 client.files.cancel();
             }
             if matches!(action, Action::Cancel) {
@@ -207,15 +314,16 @@ impl HeadlessServer {
             }
             None
         };
-        let Some(writer) = client.writer.as_ref().map(|w| w.control.clone()) else {
-            return;
+        let cancelled = if saving {
+            client.files.edit_closed.clone()
+        } else {
+            Arc::new(AtomicBool::new(false))
         };
-        let cancelled = Arc::new(AtomicBool::new(false));
         if link_preview {
             if let Some(previous) = client.files.link_preview.replace(cancelled.clone()) {
                 previous.store(true, Ordering::Release);
             }
-        } else if transfer.is_none() {
+        } else if transfer.is_none() && !saving && !watching {
             client.files.running = Some(cancelled.clone());
         }
         let staged = client.files.transfer.staging.clone();
@@ -236,25 +344,26 @@ impl HeadlessServer {
                 runtime,
             ))
         });
-        let send = move |result| {
-            let Ok(mut data) = serde_json::to_string(&Reply { id, result }) else {
-                return;
-            };
-            if data.len() > files::LIMIT {
-                data = serde_json::to_string(&Reply {
-                    id,
-                    result: Err("Result too large".into()),
-                })
-                .unwrap_or_default();
+        if let Action::Watch {
+            token,
+            subscription,
+            directories,
+        } = action
+        {
+            let owner = target.map(|(owner, _)| owner);
+            if data.len() <= files::REQUEST_LIMIT {
+                if let Some(client) = self.clients.get_mut(&client_id) {
+                    client.files.watch_request(
+                        owner,
+                        token,
+                        subscription,
+                        directories,
+                        Box::new(send),
+                    );
+                }
             }
-            let message = ServerMessage::EndpointControl {
-                kind: files::RESPONSE.into(),
-                data,
-            };
-            if let Ok(frame) = Self::frame_server_message(&message) {
-                let _ = writer.send(frame);
-            }
-        };
+            return;
+        }
         if let Action::LinkPreview { params, url } = action {
             if self.handoff_in_progress || self.app.state.popup_pane.is_some() {
                 send(Err("Pane unavailable".into()));
@@ -398,16 +507,24 @@ impl HeadlessServer {
             });
             return;
         }
+        if let Action::PathBatch { token, paths } = action {
+            if data.len() > files::REQUEST_LIMIT {
+                send(Err("Path request too large".into()));
+            } else if self.handoff_in_progress || self.app.state.popup_pane.is_some() {
+                send(Err("Pane input unavailable".into()));
+            } else {
+                send(path_batch::insert(&roots, target, token, paths));
+            }
+            return;
+        }
         if let Action::Path { token, selection } = action {
             let result = (|| {
                 if self.handoff_in_progress || self.app.state.popup_pane.is_some() {
                     return Err("Pane input unavailable".into());
                 }
                 let (owner, runtime) = target.ok_or("No active pane")?;
-                let path = roots
-                    .lock()
-                    .map_err(|_| "Folder unavailable")?
-                    .path(&owner, token, &selection)?;
+                let state = roots.lock().map_err(|_| "Folder unavailable")?;
+                let path = state.path(&owner, token, &selection)?;
                 if selection.insert {
                     queue_path(runtime, &path)
                 } else {
@@ -457,6 +574,37 @@ impl HeadlessServer {
                 } else {
                     None
                 };
+                if let Action::Edit { token, step } = action {
+                    let edits = edits.ok_or("Editing unavailable")?;
+                    let mut slot = edits.try_lock().map_err(|_| "Editor busy")?;
+                    let (binding, pinned) =
+                        edit::Binding::resolve(&roots, owner, token, local, pin, cwd, boot)?;
+                    let root = binding.root.clone();
+                    return slot
+                        .run(binding, token, step, || {
+                            !cancelled.load(Ordering::Acquire)
+                                && (pinned
+                                    || probe_pid.is_none_or(|pid| {
+                                        crate::platform::pane_process_cwd(pid).as_ref()
+                                            == Some(&root)
+                                    }))
+                                && roots.lock().is_ok_and(|state| state.token == token)
+                        })
+                        .map(Payload::Edit);
+                }
+                let runtime = if matches!(action, Action::ResumeContext) {
+                    pid.and_then(|pid| {
+                        let start = crate::platform::process_start_token(pid)?;
+                        crate::platform::workspace_files::resume::fingerprint(&(
+                            &owner.space,
+                            pid,
+                            start,
+                        ))
+                        .ok()
+                    })
+                } else {
+                    None
+                };
                 let (root, context) = {
                     let mut state = roots.lock().map_err(|_| "Folder unavailable")?;
                     if cancelled.load(Ordering::Acquire) {
@@ -483,6 +631,19 @@ impl HeadlessServer {
                         }
                         Ok(Payload::Data(data))
                     }
+                    Action::ResumeContext => match context {
+                        Payload::Context {
+                            token,
+                            root,
+                            pinned,
+                        } => Ok(Payload::ResumeContext {
+                            token,
+                            root,
+                            pinned,
+                            runtime,
+                        }),
+                        _ => Err("Transfer context unavailable".into()),
+                    },
                     _ => Ok(context),
                 }
             })();

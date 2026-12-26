@@ -41,6 +41,10 @@ pub(crate) struct HandoffManifest {
     pub expected_version: Option<String>,
     pub expected_protocol: Option<u32>,
     pub snapshot: crate::persist::SessionSnapshot,
+    #[cfg(herdr_pty_supervisor)]
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub supervisors:
+        std::collections::HashMap<u32, crate::platform::pty_supervisor::runtime::Ticket>,
     pub panes: Vec<crate::handoff_runtime::HandoffRuntimeState>,
     /// An outer window title set over the API outlives the server that took the
     /// call, so a handoff carries it rather than falling back to the config.
@@ -213,13 +217,13 @@ pub(crate) fn report_committed(stream: &mut UnixStream) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-pub(crate) fn wait_owned_ack(stream: &mut UnixStream) {
+pub(crate) fn wait_owned_ack(stream: &mut UnixStream) -> bool {
     if let Err(err) = stream.set_read_timeout(Some(OWNED_ACK_TIMEOUT)) {
         warn!(err = %err, "failed to set handoff ownership ack timeout");
-        return;
+        return false;
     }
     match read_line_unbuffered(&mut *stream) {
-        Ok(owned) if owned.trim_end() == "owned" => {}
+        Ok(owned) if owned.trim_end() == "owned" => return true,
         Ok(other) => {
             warn!(
                 response = %other.trim_end(),
@@ -230,6 +234,7 @@ pub(crate) fn wait_owned_ack(stream: &mut UnixStream) {
             warn!(err = %err, "handoff import ownership ack was not received after commit");
         }
     }
+    false
 }
 
 #[cfg(unix)]
@@ -242,7 +247,11 @@ pub(crate) fn receive(socket_path: &Path, token: &str) -> io::Result<ReceivedHan
     let manifest_line = read_line_unbuffered(&mut stream)?;
     let manifest: HandoffManifest =
         serde_json::from_str(&manifest_line).map_err(io::Error::other)?;
-    if manifest.version != HANDOFF_VERSION {
+    #[cfg(herdr_pty_supervisor)]
+    let supervised = manifest.version == 2 && crate::platform::pty_supervisor::runtime::enabled();
+    #[cfg(not(herdr_pty_supervisor))]
+    let supervised = false;
+    if manifest.version != HANDOFF_VERSION && !supervised {
         return Err(io::Error::other(format!(
             "unsupported handoff version {}",
             manifest.version
@@ -271,7 +280,11 @@ pub(crate) fn receive(socket_path: &Path, token: &str) -> io::Result<ReceivedHan
     }
     stream.write_all(b"validated\n")?;
     stream.flush()?;
-    let fds = recv_fds(&stream, manifest.panes.len())?;
+    let fds = if supervised {
+        Vec::new()
+    } else {
+        recv_fds(&stream, manifest.panes.len())?
+    };
     Ok(ReceivedHandoff {
         manifest,
         fds,
@@ -318,6 +331,8 @@ pub(crate) fn manifest_for(
 ) -> HandoffManifest {
     HandoffManifest {
         version: HANDOFF_VERSION,
+        #[cfg(herdr_pty_supervisor)]
+        supervisors: Default::default(),
         source_version: crate::build_info::version(),
         source_protocol: crate::protocol::PROTOCOL_VERSION,
         expected_version,
@@ -361,7 +376,7 @@ fn accept_with_timeout(
 }
 
 #[cfg(unix)]
-fn read_line_unbuffered(stream: &mut UnixStream) -> io::Result<String> {
+pub(crate) fn read_line_unbuffered(stream: &mut UnixStream) -> io::Result<String> {
     let mut bytes = Vec::new();
     let mut byte = [0u8; 1];
     loop {

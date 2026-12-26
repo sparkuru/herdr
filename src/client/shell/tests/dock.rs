@@ -783,7 +783,7 @@ fn activity_bar_native_expansion_invalidates_only_resized_dock_frames() {
 #[test]
 fn activity_labels_adapt_without_losing_menu_or_workspace_controls() {
     let mut state = open_dock();
-    for height in [4, 6, 9, 14, 17, 24, 32, 47] {
+    for height in [3, 4, 5, 6, 9, 14, 17, 24, 32, 47] {
         let composed = state.compose(106, height).unwrap();
         let lines = frame_rows(&composed.frame);
         let names: String = lines
@@ -794,13 +794,13 @@ fn activity_labels_adapt_without_losing_menu_or_workspace_controls() {
         assert_eq!(
             names,
             match height {
-                4 | 6 => "",
+                3..=6 => "",
                 9 | 14 => "HERDR",
                 _ => "HERDRWORKSPACE",
             }
         );
         let menu = state.hits.global_launcher;
-        assert_eq!(menu.bottom(), height - u16::from(height >= 6));
+        assert_eq!(menu.bottom(), height - u16::from(height >= 5));
         assert!(lines.iter().any(|line| line.contains("...")));
     }
     let new = state.hits.new_workspace;
@@ -828,8 +828,27 @@ fn activity_labels_adapt_without_losing_menu_or_workspace_controls() {
 
 #[test]
 fn activity_search_switches_in_place_without_leaking_queries_to_the_console() {
+    use crate::client::remote_browser::RemoteBrowser;
+    use crate::protocol::files::{Data, Query};
+
     let mut state = open_dock();
-    state.set_search_available(true, &mut ClientShellInput::default());
+    let mut browser = RemoteBrowser::default();
+    browser.receive(
+        Query::Tools,
+        Ok(Data::Tools {
+            git: false,
+            search: true,
+        }),
+    );
+    let reconcile = |browser: &mut RemoteBrowser, state: &mut ClientShellState| {
+        browser.reconcile(
+            state,
+            (106, 34),
+            [true, true, false, true],
+            &mut ClientShellInput::default(),
+        );
+    };
+    reconcile(&mut browser, &mut state);
     for height in [4, 6, 10, 18, 23, 34] {
         let frame = state.compose(106, height).unwrap();
         let labels: String = frame_rows(&frame.frame)
@@ -842,13 +861,12 @@ fn activity_search_switches_in_place_without_leaking_queries_to_the_console() {
             match height {
                 4 | 6 => "",
                 10 => "HERDR",
-                18 => "HERDRWORKSPACE",
-                _ => "HERDRWORKSPACESEARCH",
+                _ => "HERDRWORKSPACE",
             }
         );
         assert_eq!(
             state.hits.global_launcher.bottom(),
-            height - u16::from(height >= 6)
+            height - u16::from(height >= 5)
         );
     }
     let press = |state: &mut ClientShellState, row| {
@@ -859,23 +877,52 @@ fn activity_search_switches_in_place_without_leaking_queries_to_the_console() {
     };
     let layout = state.layout(106, 34);
     assert!(!press(&mut state, 22).resize);
+    assert!(!state.dock_search_selected());
+    state.set_dock_instance(None, &mut ClientShellInput::default());
+    let open = state.handle_input_bytes(b"\x02/");
+    assert!(!open.resize && open.requests.is_empty());
     assert!(state.dock_search_selected());
     assert_eq!(state.layout(106, 34), layout);
     assert!(state.dock_frame.is_none());
     let early = state.handle_raw_events(vec![RawInputEvent::Paste("query".into())]);
-    assert!(early.requests.is_empty());
-    state.set_dock_instance(Some("search".into()), &mut ClientShellInput::default());
+    assert!(early.requests.is_empty() && early.dock_events.is_empty());
+    assert!(state.clipboard_image_target().is_none());
+    reconcile(&mut browser, &mut state);
     assert!(state.dock_is_focused());
     let input = state.handle_raw_events(vec![RawInputEvent::Paste("query".into())]);
-    assert!(
-        matches!(input.dock_events.as_slice(), [(id, ClientPaneInputEvent::Paste(query))] if id == "search" && query == "query")
+    assert!(input.requests.is_empty());
+    browser.input(input.dock_events);
+    assert_eq!(
+        browser.next_query(),
+        Some(Query::Search {
+            query: "query".into()
+        })
     );
-    assert!(press(&mut state, 22).resize);
+    reconcile(&mut browser, &mut state);
+    state.set_pane_surface(surface());
+    state.compose(106, 34).unwrap();
+    let rect = state.hits.dock_surface;
+    let files = state.handle_raw_events(vec![click(
+        MouseEventKind::Down(MouseButton::Left),
+        rect.x + 1,
+        rect.y,
+    )]);
+    assert!(files.requests.is_empty() && !files.resize);
+    browser.input(files.dock_events);
+    reconcile(&mut browser, &mut state);
+    assert!(!state.dock_search_selected());
+    assert!(state.dock_visible && state.dock_is_focused());
+    state.set_dock_focused(false, &mut ClientShellInput::default());
+    let refocus = state.handle_input_bytes(b"\x02/");
+    assert!(!refocus.resize && state.dock_is_focused());
+    reconcile(&mut browser, &mut state);
+    assert!(state.dock_search_selected());
+    assert!(press(&mut state, 10).resize);
     assert!(!state.dock_visible);
     state.set_pane_surface(surface());
     state.compose(106, 34).unwrap();
     assert!(press(&mut state, 10).resize);
-    assert!(!state.dock_search_selected());
+    assert!(state.dock_search_selected());
     assert!(state.dock_visible);
 }
 
@@ -947,18 +994,29 @@ fn file_preview_wraps_scrolls_and_returns_input_without_forwarding_the_close_cli
     assert!(frame_rows(&state.compose(106, 30).unwrap().frame)
         .join("\n")
         .contains("new.rs"));
-    let close = state.handle_raw_events(vec![
+    let position = state.handle_raw_events(vec![
         click(
             MouseEventKind::Down(MouseButton::Left),
-            pane.x + 1,
+            pane.x + 6,
             pane.y + 1,
         ),
         click(
             MouseEventKind::Up(MouseButton::Left),
-            pane.x + 1,
+            pane.x + 6,
             pane.y + 1,
         ),
     ]);
+    assert!(position.requests.is_empty() && position.dock_events.is_empty());
+    assert!(state.file_preview.is_some() && state.preview_focus().is_some());
+    let close = state.handle_raw_events(vec![
+        click(
+            MouseEventKind::Down(MouseButton::Left),
+            pane.right() - 2,
+            pane.y,
+        ),
+        click(MouseEventKind::Up(MouseButton::Left), dock.x, dock.y),
+    ]);
+    assert!(close.dock_events.is_empty());
     assert!(close.requests.is_empty());
     assert!(!state.dock_is_focused());
     assert!(state.file_preview.is_none());
@@ -1009,6 +1067,8 @@ fn remote_workspace_without_file_methods_preserves_navigation_and_terminal_focus
     assert!(frame_rows(&frame.frame).join("\n").contains("Workspace"));
     assert!(!state.dock_is_focused());
     assert!(browser.next_query().is_none());
+    assert!(!state.handle_input_bytes(b"\x02/").resize);
+    assert!(!state.dock_search_selected() && !state.dock_is_focused());
     let input = state.handle_input_bytes(b"x");
     assert!(matches!(
         input.requests.as_slice(),
@@ -1151,4 +1211,442 @@ fn desktop_hover_preserves_active_tab_and_clears_on_leave() {
         let left = frame(&mut state);
         assert_eq!(left[(rect.x, rect.y)], before[(rect.x, rect.y)]);
     }
+}
+
+#[test]
+fn native_files_tree_drag_requires_real_release_on_original_focused_pane() {
+    use crate::protocol::{ClientMouseButton, ClientMouseKind, ClientMousePosition};
+
+    for case in [
+        "ok",
+        "no motion",
+        "focus lost",
+        "generation",
+        "resize",
+        "other pane",
+        "other endpoint",
+    ] {
+        let mut state = open_dock();
+        state.active_snapshot_generation = Some(7);
+        state.pane_surface_generation = Some(7);
+        let area = state.hits.dock_surface;
+        let pane = state.hits.panes[0].inner_rect;
+        let frame = state.dock_frame.take().unwrap().frame;
+        state.set_remote_dock_frame(Some(frame), false, None, false);
+        state.set_dock_file_rows(2..10);
+        let left = MouseButton::Left;
+        let mut events = vec![click(MouseEventKind::Down(left), area.x + 3, area.y + 2)];
+        if case != "no motion" {
+            events.push(click(MouseEventKind::Drag(left), pane.x, pane.y));
+        }
+        let start = state.handle_raw_events(events);
+        assert!(
+            start.requests.is_empty(),
+            "{case} press: {:?}",
+            start.requests
+        );
+        let gesture = state.dock_mouse_gesture.as_ref().expect("captured press");
+        assert!(gesture.native_tree, "{case}");
+        assert_eq!(gesture.tree_target, Some(("pane_1".into(), pane)), "{case}");
+        match case {
+            "generation" => state.active_snapshot_generation = Some(8),
+            "resize" => state.hits.dock_surface.width -= 1,
+            "other pane" => state.hits.panes[0].pane_id = "pane_2".into(),
+            "other endpoint" => {
+                let id =
+                    crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef")
+                        .unwrap();
+                state.active_endpoint_id = ClientEndpointId::Ssh(id);
+            }
+            _ => {}
+        }
+        let end = state.handle_raw_events(vec![if case == "focus lost" {
+            RawInputEvent::OuterFocusLost
+        } else {
+            click(MouseEventKind::Up(left), pane.x, pane.y)
+        }]);
+        // Focus loss notifies the shell. Its synthetic mouse-up belongs only to the dock.
+        if case == "focus lost" {
+            assert_eq!(
+                end.requests.as_slice(),
+                &[ClientMessage::ClientShellFocus { focused: false }],
+                "{case}"
+            );
+        } else {
+            assert!(
+                end.requests.is_empty(),
+                "{case} release: {:?}",
+                end.requests
+            );
+        }
+        assert!(state.dock_mouse_gesture.is_none(), "{case}");
+        let [(
+            id,
+            ClientPaneInputEvent::Mouse {
+                kind: ClientMouseKind::Up(ClientMouseButton::Left),
+                position,
+                geometry: None,
+                ..
+            },
+        )] = end.dock_events.as_slice()
+        else {
+            panic!("{case} unexpected dock events: {:?}", end.dock_events);
+        };
+        assert_eq!(id, "instance-a", "{case}");
+        let expected = if case == "ok" {
+            ClientShellState::FILES_PANE_DROP
+        } else {
+            ClientMousePosition::Cell {
+                column: u16::MAX,
+                row: u16::MAX,
+            }
+        };
+        assert_eq!(*position, expected, "{case}");
+    }
+}
+
+#[test]
+fn workspace_files_selection_binds_marks_and_anchor_to_connection_pane_and_root() {
+    use crate::client::remote_browser::RemoteBrowser;
+    use crate::protocol::files::{Data, Item};
+
+    let mut state = open_dock();
+    let mut browser = RemoteBrowser::default();
+    let mut revision = 1;
+    let reconcile = |browser: &mut RemoteBrowser, state: &mut ClientShellState| {
+        browser.reconcile(
+            state,
+            (106, 30),
+            [true, true, false, false],
+            &mut ClientShellInput::default(),
+        );
+    };
+    let mut visit = |browser: &mut RemoteBrowser,
+                     state: &mut ClientShellState,
+                     generation,
+                     pane: &str,
+                     root: &str| {
+        revision += 1;
+        let mut next = snapshot();
+        next.revision = revision;
+        next.focused_pane_id = Some(pane.into());
+        next.panes[0].focused = pane == "pane_1";
+        let mut other = next.panes[0].clone();
+        other.pane_id = "pane_2".into();
+        other.focused = pane == "pane_2";
+        next.panes.push(other);
+        let away = pane == "pane_3";
+        let mut workspace = next.workspaces[0].clone();
+        workspace.workspace_id = "ws_2".into();
+        workspace.active_tab_id = "tab_2".into();
+        workspace.focused = away;
+        next.workspaces[0].focused = !away;
+        next.workspaces.push(workspace);
+        let mut tab = next.tabs[0].clone();
+        tab.tab_id = "tab_2".into();
+        tab.workspace_id = "ws_2".into();
+        tab.focused = away;
+        next.tabs[0].focused = !away;
+        next.tabs.push(tab);
+        let mut third = next.panes[0].clone();
+        third.workspace_id = "ws_2".into();
+        third.tab_id = "tab_2".into();
+        third.pane_id = "pane_3".into();
+        third.focused = away;
+        next.panes.push(third);
+        if away {
+            next.focused_workspace_id = Some("ws_2".into());
+            next.focused_tab_id = Some("tab_2".into());
+        }
+        state.set_endpoint_snapshot_for_generation(
+            &ClientEndpointId::Local,
+            generation,
+            Box::new(next),
+        );
+        browser.reset(false);
+        reconcile(browser, state);
+        browser.resume_root(false, root.into(), true);
+        let list = browser.next_query().unwrap();
+        browser.receive(
+            list,
+            Ok(Data::List {
+                items: ["a", "b", "c"]
+                    .into_iter()
+                    .map(|path| Item {
+                        path: path.into(),
+                        dir: false,
+                    })
+                    .collect(),
+                more: false,
+            }),
+        );
+        reconcile(browser, state);
+    };
+    let select = |browser: &mut RemoteBrowser, state: &mut ClientShellState, row, modifiers| {
+        browser.input(vec![(
+            "remote-workspace".into(),
+            ClientPaneInputEvent::Mouse {
+                kind: crate::protocol::ClientMouseKind::Down(
+                    crate::protocol::ClientMouseButton::Left,
+                ),
+                position: crate::protocol::ClientMousePosition::Cell { column: 3, row },
+                geometry: None,
+                modifiers,
+                lines: 1,
+            },
+        )]);
+        reconcile(browser, state);
+    };
+    let marks = |state: &ClientShellState| {
+        frame_rows(state.remote_dock.as_ref().unwrap())[2..5]
+            .iter()
+            .map(|row| row.starts_with('■'))
+            .collect::<Vec<_>>()
+    };
+    visit(&mut browser, &mut state, 1, "pane_1", "/same");
+    select(&mut browser, &mut state, 2, KeyModifiers::CONTROL.bits());
+    browser.resume_root(false, String::new(), true);
+    visit(&mut browser, &mut state, 1, "pane_3", "/away");
+    assert_eq!(marks(&state), [false, false, false]);
+    visit(&mut browser, &mut state, 1, "pane_1", "/same");
+    assert_eq!(marks(&state), [true, false, false]);
+    visit(&mut browser, &mut state, 1, "pane_2", "/same");
+    assert_eq!(marks(&state), [false, false, false]);
+    select(&mut browser, &mut state, 3, KeyModifiers::CONTROL.bits());
+    visit(&mut browser, &mut state, 1, "pane_1", "/same");
+    assert_eq!(marks(&state), [true, false, false]);
+    select(&mut browser, &mut state, 4, KeyModifiers::SHIFT.bits());
+    assert_eq!(marks(&state), [true, true, true]);
+    visit(&mut browser, &mut state, 1, "pane_2", "/same");
+    assert_eq!(marks(&state), [false, true, false]);
+    visit(&mut browser, &mut state, 1, "pane_1", "/different");
+    assert_eq!(marks(&state), [false, false, false]);
+    visit(&mut browser, &mut state, 1, "pane_1", "/same");
+    assert_eq!(marks(&state), [false, false, false]);
+    visit(&mut browser, &mut state, 2, "pane_2", "/same");
+    assert_eq!(marks(&state), [false, false, false]);
+}
+
+fn reader_key(code: KeyCode) -> RawInputEvent {
+    RawInputEvent::Key(crate::input::TerminalKey::new(code, KeyModifiers::empty()))
+}
+
+fn reader_ctrl(c: char) -> RawInputEvent {
+    RawInputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::Char(c),
+        KeyModifiers::CONTROL,
+    ))
+}
+
+fn reader_input(state: &mut ClientShellState, events: Vec<RawInputEvent>) {
+    let outcome = state.handle_raw_events(events);
+    assert!(outcome.requests.is_empty());
+    assert!(outcome.dock_events.is_empty());
+    assert!(outcome.actions.is_empty());
+}
+
+fn edit_document(state: &mut ClientShellState) {
+    state.compose(106, 30).unwrap();
+    let pane = state.layout(106, 30).pane_surface;
+    reader_input(
+        state,
+        vec![
+            click(
+                MouseEventKind::Down(MouseButton::Left),
+                pane.x + 2,
+                pane.bottom() - 1,
+            ),
+            click(
+                MouseEventKind::Up(MouseButton::Left),
+                pane.x + 2,
+                pane.bottom() - 1,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn file_preview_routes_selection_across_dock_and_cancels_capture_on_focus_loss() {
+    let mut state = open_dock();
+    state.show_remote_text("x".into(), "one\r\n二\nthree".into(), 1);
+    state.compose(106, 30).unwrap();
+    let layout = state.layout(106, 30);
+    let pane = layout.pane_surface;
+    let dock = layout.dock_surface;
+    let left = MouseButton::Left;
+    reader_input(
+        &mut state,
+        vec![
+            click(MouseEventKind::Down(left), pane.x + 1, pane.y + 2),
+            click(MouseEventKind::Drag(left), dock.x, pane.y + 1),
+            click(MouseEventKind::Up(left), dock.x, pane.y + 1),
+        ],
+    );
+    assert_eq!(state.reader_route.clipboard.as_deref(), Some("one\r\n二\n"));
+    assert!(state.preview_release.is_none());
+    reader_input(
+        &mut state,
+        vec![
+            reader_ctrl('f'),
+            RawInputEvent::Paste("three".into()),
+            reader_key(KeyCode::Esc),
+            click(MouseEventKind::Down(left), pane.x + 1, pane.y + 3),
+        ],
+    );
+    assert!(state.file_preview.as_ref().unwrap().captured());
+    state.handle_raw_events(vec![RawInputEvent::OuterFocusLost]);
+    assert!(!state.file_preview.as_ref().unwrap().captured());
+    reader_input(
+        &mut state,
+        vec![click(MouseEventKind::Up(left), dock.x, dock.y)],
+    );
+    assert_eq!(state.reader_route.clipboard.as_deref(), Some("one\r\n二\n"));
+    state.handle_raw_events(vec![RawInputEvent::OuterFocusGained]);
+    reader_input(&mut state, vec![reader_key(KeyCode::Esc)]);
+    assert!(state.file_preview.is_some());
+    reader_input(&mut state, vec![reader_key(KeyCode::Esc)]);
+    assert!(state.file_preview.is_none());
+}
+
+#[test]
+fn file_preview_routes_commits_cut_paste_and_serial_versioned_saves() {
+    let mut state = open_dock();
+    state
+        .open_document(
+            "label".into(),
+            "one\r\n界e\u{301}!".as_bytes().to_vec(),
+            "opaque source".into(),
+            "v1".into(),
+            2,
+            3,
+        )
+        .unwrap();
+    edit_document(&mut state);
+    reader_input(
+        &mut state,
+        vec![
+            RawInputEvent::Text(crate::input::TextCommit::new("字")),
+            RawInputEvent::Paste("x".into()),
+            reader_ctrl('a'),
+            reader_ctrl('x'),
+            reader_ctrl('v'),
+            reader_ctrl('s'),
+            reader_ctrl('s'),
+            reader_key(KeyCode::Esc),
+        ],
+    );
+    let bytes = "one\r\n界e\u{301}字x!".as_bytes().to_vec();
+    assert_eq!(
+        state.take_document_save(),
+        Some(("opaque source".into(), "v1".into(), bytes.clone()))
+    );
+    assert!(state.take_document_save().is_none());
+    state.clear_file_preview();
+    state.show_remote_text("late".into(), "other".into(), 1);
+    state.finish_document_save(Err("Disconnected".into()));
+    assert!(state.document_dirty());
+    reader_input(&mut state, vec![reader_ctrl('s')]);
+    assert_eq!(state.take_document_save().unwrap().2, bytes);
+    state.finish_document_save(Ok("v2".into()));
+    assert!(!state.document_dirty());
+    let z = crate::input::TerminalKey::new(KeyCode::Char('z'), KeyModifiers::empty());
+    reader_input(
+        &mut state,
+        vec![
+            reader_ctrl('g'),
+            RawInputEvent::Paste("1:1".into()),
+            reader_key(KeyCode::Enter),
+            RawInputEvent::Key(z.clone()),
+            RawInputEvent::Key(z.clone().with_kind(KeyEventKind::Repeat)),
+            RawInputEvent::Key(z.with_kind(KeyEventKind::Release)),
+            reader_ctrl('s'),
+        ],
+    );
+    let (_, version, updated) = state.take_document_save().unwrap();
+    assert_eq!(version, "v2");
+    assert_eq!(updated, [b"zz".as_slice(), &bytes].concat());
+}
+
+#[test]
+fn file_preview_switch_cancel_failed_save_discard_and_save_before_close() {
+    let mut state = open_dock();
+    let open = |state: &mut ClientShellState, name: &str| {
+        state
+            .open_document(name.into(), vec![], name.into(), "1".into(), 1, 1)
+            .unwrap();
+    };
+    open(&mut state, "first");
+    edit_document(&mut state);
+    reader_input(&mut state, vec![RawInputEvent::Paste("keep".into())]);
+    open(&mut state, "second");
+    // A queued key before first paint is not a decision to discard.
+    reader_input(&mut state, vec![reader_key(KeyCode::Char('d'))]);
+    assert!(state.document_dirty());
+    let frame = state.compose(106, 30).unwrap();
+    assert!(frame_rows(&frame.frame).join("\n").contains("Discard"));
+    reader_input(&mut state, vec![reader_key(KeyCode::Esc)]);
+    assert!(state.document_dirty());
+    open(&mut state, "third");
+    reader_input(&mut state, vec![reader_ctrl('s')]);
+    assert_eq!(state.take_document_save().unwrap().2, b"keep");
+    state.finish_document_save(Err("Conflict".into()));
+    assert!(state.document_dirty());
+    open(&mut state, "fourth");
+    state.compose(106, 30).unwrap();
+    reader_input(&mut state, vec![reader_key(KeyCode::Char('d'))]);
+    assert!(!state.document_dirty());
+    edit_document(&mut state);
+    reader_input(
+        &mut state,
+        vec![
+            RawInputEvent::Paste("new".into()),
+            reader_key(KeyCode::Esc),
+            reader_ctrl('s'),
+        ],
+    );
+    assert_eq!(
+        state.take_document_save(),
+        Some(("fourth".into(), "1".into(), b"new".to_vec()))
+    );
+    state.finish_document_save(Ok("2".into()));
+    assert!(state.file_preview.is_none() && !state.dock_is_focused());
+}
+
+#[test]
+fn file_preview_bounds_raw_bytes_and_does_not_replay_a_save_on_context_change() {
+    let mut state = open_dock();
+    let open = |state: &mut ClientShellState, size| {
+        state.open_document(
+            "text".into(),
+            vec![b'a'; size],
+            "source".into(),
+            "base".into(),
+            1,
+            1,
+        )
+    };
+    open(&mut state, 64 * 1024).unwrap();
+    edit_document(&mut state);
+    reader_input(
+        &mut state,
+        vec![RawInputEvent::Paste("x".into()), reader_ctrl('s')],
+    );
+    assert!(state.document_dirty());
+    assert!(state.take_document_save().is_none());
+    assert!(open(&mut state, 64 * 1024 + 1).is_err());
+    reader_input(
+        &mut state,
+        vec![reader_key(KeyCode::Delete), reader_ctrl('s')],
+    );
+    let (_, version, bytes) = state.take_document_save().unwrap();
+    assert_eq!(version, "base");
+    assert_eq!(bytes.len(), 64 * 1024);
+    assert_eq!(bytes[0], b'x');
+    state.reset_endpoint_projection();
+    assert!(state.document_dirty());
+    assert!(state.take_document_save().is_none());
+    state.finish_document_save(Err("Unknown result".into()));
+    assert!(state.document_dirty());
+    state.finish_document_save(Ok("stale".into()));
+    assert!(state.document_dirty());
 }

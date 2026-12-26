@@ -4,8 +4,10 @@ use std::collections::VecDeque;
 mod download;
 mod history;
 mod prompt;
+mod upload;
 use super::menu::Popup;
 use history::{Entry, Review};
+use upload::UploadReview;
 
 // Static ASCII labels share one cell layout for painting and hit testing.
 pub(super) struct Buttons(pub(super) &'static [(&'static str, Key)]);
@@ -63,12 +65,16 @@ impl Progress {
 
 #[derive(Default)]
 pub(super) struct Transfers {
+    pub(super) owned: bool,
+    reviewed_sizes: Vec<u64>,
     pub(super) download: bool,
     pub(super) manifest: bool,
     pub(super) pending_downloads: Vec<Item>,
     pub(super) pending_index: usize,
     pub(super) summary: Option<[usize; 3]>,
     pub(super) upload: bool,
+    tree: bool,
+    upload_review: UploadReview,
     prompt: Option<Prompt>,
     pub(in crate::client::remote_browser) footer_focus: Option<&'static str>,
     root_at_start: String,
@@ -94,6 +100,7 @@ pub(super) struct Transfers {
 }
 
 struct Prompt {
+    scan: bool,
     plan: Option<download::Plan>,
     upload: bool,
     remote: String,
@@ -120,8 +127,11 @@ impl Transfers {
         self.details_offset = None;
         self.panel = false;
         self.review = None;
+        self.upload_review.clear_pending();
         self.focus = false;
-        self.action = None;
+        if !matches!(self.action, Some(TransferAction::Cancel)) {
+            self.action = None;
+        }
     }
 
     pub(super) fn reviewing(&self) -> bool {
@@ -224,7 +234,7 @@ impl RemoteBrowser {
             self.dirty = true;
             return;
         }
-        if self.transfers.status.is_some() {
+        if self.transfers.status.is_some() || self.transfers.owned {
             if key == 'x' {
                 self.transfers.queue.clear();
                 self.transfers.staged.clear();
@@ -270,6 +280,7 @@ impl RemoteBrowser {
         self.dirty = true;
         self.transfers.button_hover = None;
         self.transfers.prompt = Some(Prompt {
+            scan: self.transfers.tree && key != 'd',
             plan: None,
             upload: key != 'd',
             remote,

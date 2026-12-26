@@ -1,10 +1,12 @@
-//! Re-list upload destinations on the existing file request lane. A background
+//! Re-list changed directories on the existing file request lane. A background
 //! refresh must not dismiss the transfer panel or supersede an explicit read.
 use super::*;
 use std::collections::{HashMap, VecDeque};
 
 #[derive(Default)]
 pub(super) struct Uploads {
+    pub(super) invalidated: VecDeque<String>,
+    pub(super) watched: Option<String>,
     pending: VecDeque<String>,
     manual: VecDeque<String>,
     partial: Vec<Item>,
@@ -13,6 +15,11 @@ pub(super) struct Uploads {
 
 impl Uploads {
     pub(super) fn interrupt(&mut self) {
+        if let Some(path) = self.watched.take() {
+            if !self.invalidated.contains(&path) {
+                self.invalidated.push_front(path);
+            }
+        }
         self.partial.clear();
         self.manual.clear();
         self.active = None;
@@ -39,9 +46,7 @@ impl RemoteBrowser {
         self.uploads.manual.push_back(String::new());
         for (index, row) in self.rows.iter().enumerate() {
             if let Row::File(item) = row {
-                if item.dir
-                    && (self.expanded(index) || self.empty_folder.as_ref() == Some(&item.path))
-                {
+                if item.dir && self.expanded(index) {
                     self.uploads.manual.push_back(item.path.clone());
                 }
             }
@@ -61,9 +66,8 @@ impl RemoteBrowser {
 
     pub(super) fn next_upload_refresh(&mut self) -> Option<Query> {
         if self.mode != Mode::Files
-            || (!self.refreshing()
-                && (self.transfers.current.is_some() || !self.transfers.queue.is_empty()))
             || self.uploads.active.is_some()
+            || self.file_drag.is_some()
             || self.menu_open()
             || self.transfers.editing()
             || self.transfers.reviewing()
@@ -83,12 +87,34 @@ impl RemoteBrowser {
             self.uploads.manual.pop_front();
             self.dirty = true;
         }
-        let path = self
-            .uploads
-            .manual
-            .front()
-            .or_else(|| self.uploads.pending.front())?
-            .clone();
+        let busy = self.transfers.current.is_some() || !self.transfers.queue.is_empty();
+        // Finish all loaded pages from one source before mixing in another.
+        // A second event during a read stays queued for a trailing pass.
+        if self.uploads.watched.is_none()
+            && self.uploads.partial.is_empty()
+            && !self.refreshing()
+            && (busy || self.uploads.pending.is_empty())
+        {
+            while let Some(path) = self.uploads.invalidated.pop_front() {
+                if self.directory_open(&path) {
+                    self.uploads.watched = Some(path);
+                    break;
+                }
+            }
+        }
+        let path = if let Some(path) = &self.uploads.watched {
+            path.clone()
+        } else if let Some(path) = self.uploads.manual.front() {
+            path.clone()
+        } else if !busy {
+            let path = self.uploads.pending.front()?.clone();
+            if self.uploads.partial.is_empty() {
+                self.uploads.invalidated.retain(|p| *p != path);
+            }
+            path
+        } else {
+            return None;
+        };
         self.uploads.active = Some(path.clone());
         Some(Query::List {
             path,
@@ -103,6 +129,10 @@ impl RemoteBrowser {
         self.dirty = true;
         let manual = self.refreshing();
         let Ok(Data::List { items, more }) = result else {
+            if self.uploads.watched.take().is_some() {
+                self.uploads.partial.clear();
+                return;
+            }
             if !manual {
                 self.uploads.pending.pop_front();
             }
@@ -121,7 +151,21 @@ impl RemoteBrowser {
             }
         }
         let items = std::mem::take(&mut self.uploads.partial);
-        if manual {
+        let watched = self.uploads.watched.take().is_some();
+        if watched {
+            if self.menu_open()
+                || self.file_drag.is_some()
+                || self.actions.open()
+                || self.transfers.editing()
+                || self.transfers.reviewing()
+                || self.pin_prompt.is_some()
+            {
+                if !self.uploads.invalidated.contains(&path) {
+                    self.uploads.invalidated.push_back(path);
+                }
+                return;
+            }
+        } else if manual {
             self.uploads.manual.pop_front();
         } else {
             self.uploads.pending.pop_front();
@@ -162,6 +206,18 @@ impl RemoteBrowser {
         } else {
             path.matches('/').count() + 1
         };
+        // A background update may not silently collapse surviving children
+        // to make room. Keep the previous pages until the user frees space.
+        if watched && self.rows.len() + items.len() + usize::from(more) > MAX_ROWS {
+            let direct = self.rows[start..end]
+                .iter()
+                .filter(|row| row.depth() == depth)
+                .count();
+            if self.rows.len() - direct + items.len() + usize::from(more) > MAX_ROWS {
+                self.path_notice("Tree full · collapse a folder");
+                return;
+            }
+        }
         if self.rows.len() - (end - start) + items.len() + usize::from(more) > MAX_ROWS {
             self.path_notice("Tree full · collapse a folder");
             return;
@@ -195,13 +251,13 @@ impl RemoteBrowser {
             }
         }
         if count == 0 {
-            self.empty_folder = Some(path.clone());
-        } else if self.empty_folder.as_ref() == Some(&path) {
-            self.empty_folder = None;
+            self.empty_folders.insert(path.clone());
+        } else {
+            self.empty_folders.remove(&path);
         }
         if more && count > 0 {
             replacement.push(Row::More {
-                path,
+                path: path.clone(),
                 offset: count,
             });
         }
@@ -209,7 +265,8 @@ impl RemoteBrowser {
             replacement.retain(|row| row.depth() == depth);
         }
         self.rows.splice(start..start, replacement);
-        self.prune_download_marks();
+        self.tree_changed();
+        self.restore_marks(&path, more);
         if let Some(index) = selected.and_then(|p| {
             self.rows
                 .iter()
@@ -330,7 +387,8 @@ mod tests {
             false,
         );
         b.insert_page("src".into(), 0, vec![file("src/lib", false)], false);
-        b.selected = 1;
+        b.toggle_download_mark(2);
+        b.toggle_download_mark(1);
         b.transfers.panel = true;
         b.transfers.current = Some(TransferAction::Upload {
             directory: String::new(),
@@ -349,6 +407,7 @@ mod tests {
             }),
         );
         assert!(matches!(&b.rows[b.selected],Row::File(item) if item.path=="src/lib"));
+        assert_eq!(b.marked_items(), [file("src/lib", false)]);
         assert_eq!(b.rows.len(), 4);
         assert!(b.transfers.panel);
         assert_eq!(b.next_query(), None);

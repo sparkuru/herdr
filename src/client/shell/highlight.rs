@@ -1,4 +1,4 @@
-//! Bounded lexical highlighting for read-only previews. Offsets always refer
+//! Bounded lexical highlighting for document previews. Offsets always refer
 //! to the source, before the reader expands tabs or wraps graphemes.
 use ratatui::style::Color;
 use std::{ops::Range, path::Path};
@@ -18,28 +18,76 @@ enum Language {
     Config,
 }
 
-impl Language {
-    fn detect(path: &str) -> Option<Self> {
-        Some(
-            match Path::new(path)
-                .extension()?
-                .to_str()?
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "rs" => Self::Rust,
-                "c" | "h" | "cc" | "cpp" | "hpp" | "java" | "cs" => Self::C,
-                "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" => Self::Script,
-                "go" => Self::Go,
-                "py" | "pyi" => Self::Python,
-                "sh" | "bash" | "zsh" => Self::Shell,
-                "json" | "jsonl" => Self::Json,
-                "toml" | "yaml" | "yml" => Self::Config,
-                _ => return None,
-            },
-        )
-    }
+// Aliases that share a lexer still have distinct display names.
+pub(super) struct Syntax {
+    pub(super) name: &'static str,
+    extensions: &'static [&'static str],
+    lexer: Language,
+}
 
+const fn syntax(
+    name: &'static str,
+    extensions: &'static [&'static str],
+    lexer: Language,
+) -> Syntax {
+    Syntax {
+        name,
+        extensions,
+        lexer,
+    }
+}
+
+pub(super) const SYNTAXES: &[Syntax] = &[
+    syntax("Rust", &["rs"], Language::Rust),
+    syntax("C", &["c", "h"], Language::C),
+    syntax("C++", &["cpp", "hpp", "cc", "cxx", "hh"], Language::C),
+    syntax("Java", &["java"], Language::C),
+    syntax("C#", &["cs"], Language::C),
+    syntax("JavaScript", &["js", "jsx", "mjs", "cjs"], Language::Script),
+    syntax("TypeScript", &["ts", "tsx"], Language::Script),
+    syntax("Go", &["go"], Language::Go),
+    syntax("Python", &["py", "pyi"], Language::Python),
+    syntax("Shell", &["sh", "bash", "zsh"], Language::Shell),
+    syntax("JSON", &["json", "jsonl"], Language::Json),
+    syntax("TOML", &["toml"], Language::Config),
+    syntax("YAML", &["yaml", "yml"], Language::Config),
+];
+
+pub(super) fn detect(path: &str, text: &str) -> Option<&'static Syntax> {
+    let path = Path::new(path);
+    let ext = match path.file_name()?.to_str()? {
+        ".bashrc" | ".zshrc" | ".profile" | ".bash_profile" => "sh",
+        "Cargo.lock" | "Pipfile" => "toml",
+        _ => path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default(),
+    };
+    let lookup = |ext: &str| {
+        SYNTAXES
+            .iter()
+            .find(|s| s.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+    };
+    lookup(ext).or_else(|| {
+        let header = text.strip_prefix("#!")?.lines().next()?;
+        let mut args = header.split_ascii_whitespace();
+        let program = args.next()?.rsplit('/').next()?;
+        let program = if program == "env" {
+            args.find(|s| !s.starts_with('-') && !s.contains('='))?
+        } else {
+            program
+        };
+        lookup(match program {
+            s if s.starts_with("python") => "py",
+            "node" | "nodejs" => "js",
+            "deno" | "ts-node" => "ts",
+            "sh" | "bash" | "zsh" | "dash" | "ksh" => "sh",
+            _ => return None,
+        })
+    })
+}
+
+impl Language {
     fn keyword(self, word: &str) -> bool {
         match self {
             Self::Rust => matches!(
@@ -281,8 +329,13 @@ impl Language {
     }
 }
 
-pub(super) fn highlight(path: &str, text: &str) -> Vec<(Range<usize>, Color)> {
-    let Some(lang) = Language::detect(path) else {
+#[cfg(test)]
+fn highlight(path: &str, text: &str) -> Vec<(Range<usize>, Color)> {
+    spans(detect(path, text), text)
+}
+
+pub(super) fn spans(syntax: Option<&Syntax>, text: &str) -> Vec<(Range<usize>, Color)> {
+    let Some(lang) = syntax.map(|s| s.lexer) else {
         return Vec::new();
     };
     if text.len() > MAX_BYTES {

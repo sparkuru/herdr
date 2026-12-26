@@ -708,14 +708,35 @@ impl ClientShellState {
     /// Hit-test order determines which overlapping control receives the event;
     /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
-        // A click through the preview must never send an unmatched release to a terminal.
+        // Keep the press owner through release even outside the reader. A
+        // canceled drag or a close still consumes the unmatched tail.
         if let Some(button) = self.preview_release {
+            let captured = self
+                .file_preview
+                .as_ref()
+                .is_some_and(file_preview::FilePreview::captured);
             match mouse.kind {
-                MouseEventKind::Up(b) if b == button => {
-                    self.preview_release = None;
+                MouseEventKind::Up(b) | MouseEventKind::Drag(b) if b == button => {
+                    if matches!(mouse.kind, MouseEventKind::Up(_)) {
+                        self.preview_release = None;
+                    }
+                    if captured && self.preview_focus().is_some() {
+                        self.preview_mouse(mouse, outcome);
+                    } else if captured {
+                        if let Some(preview) = &mut self.file_preview {
+                            preview.cancel_capture();
+                        }
+                    }
                     return;
                 }
-                MouseEventKind::Drag(b) if b == button => return,
+                MouseEventKind::Down(_) | MouseEventKind::Moved if captured => {
+                    if let Some(preview) = &mut self.file_preview {
+                        preview.cancel_capture();
+                    }
+                    if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                        self.preview_release = None;
+                    }
+                }
                 MouseEventKind::Down(b) if b == button => self.preview_release = None,
                 _ => {}
             }
@@ -941,12 +962,6 @@ impl ClientShellState {
                 return;
             }
         }
-        if self.link_preview_visible()
-            && self.overlay.is_none()
-            && self.preview_mouse(mouse, outcome)
-        {
-            return;
-        }
         if let Some(gesture) = self.pane_mouse_gesture.as_ref() {
             let gesture_event = matches!(
                 mouse.kind,
@@ -1027,6 +1042,7 @@ impl ClientShellState {
             return;
         }
         if self.config.mouse_capture
+            && self.file_preview.is_none()
             && !self.replaying_url_click
             && self.overlay.is_none()
             && self.mode == ClientShellMode::Terminal

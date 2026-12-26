@@ -171,7 +171,11 @@ impl RemoteBrowser {
     }
 
     pub(in crate::client::remote_browser) fn review_download(&mut self, from_pending: bool) {
-        if self.root.is_empty() || self.downloading_batch() || self.transfers.action.is_some() {
+        if self.root.is_empty()
+            || self.transfers.owned
+            || self.downloading_batch()
+            || self.transfers.action.is_some()
+        {
             return self.path_notice("Download unavailable");
         }
         if self.size.is_none_or(|s| s.rows < 6 || s.cols < 12) {
@@ -219,6 +223,7 @@ impl RemoteBrowser {
             .filter(|s| !s.chars().any(char::is_control))
             .unwrap_or_default();
         self.transfers.prompt = Some(Prompt {
+            scan: false,
             upload: false,
             remote: String::new(),
             local: TextEditor::new(&cwd, true),
@@ -290,6 +295,7 @@ impl RemoteBrowser {
             p.error = Some("Enter a file name");
             return;
         }
+        t.reviewed_sizes = plan.items.iter().map(|item| item.size).collect();
         t.queue = plan
             .items
             .iter()
