@@ -3,3 +3,7 @@
 {"file": ".trellis/spec/trellis-plus/development.md", "reason": "Terminal preview policy: development"}
 {"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Terminal preview policy: architecture"}
 {"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "Terminal preview policy: native-uiux"}
+{"file": ".trellis/spec/trellis-plus/remote-ssh.md", "reason": "联合候选跨端验收 remote-ssh"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "联合候选跨端验收 fork-release"}
+{"file": ".trellis/spec/trellis-plus/pane-graphics.md", "reason": "联合候选跨端验收 pane-graphics"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "核对本轮本地收尾、归档与提交边界"}

@@ -5,3 +5,4 @@
 {"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "核对 fork-release 中跨平台 SSH、交互、引导与验证约束"}
 {"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "核对 native-uiux 中跨平台 SSH、交互、引导与验证约束"}
 {"file": ".trellis/spec/trellis-plus/remote-ssh.md", "reason": "SSH identity, authentication and transport lifecycle"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "核对本轮本地收尾、归档与提交边界"}

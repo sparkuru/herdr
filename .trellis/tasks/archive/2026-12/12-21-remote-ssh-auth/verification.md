@@ -74,3 +74,37 @@ ssh1221-posix 首轮长时间未写入实现，确认中断并回收进程后，
 - 远端 cargo fmt --all -- --check 和 cargo clippy --all-targets --locked -- -D warnings 均通过。工作区 git diff --check、任务上下文校验通过。
 - 在 lab-aio 的 herdr-win01 独立差分盘直接将原路径的 0040 替换为 herdr-build.RKSx0FBs 构建的 Windows 0046。启动后 SHA-256 为 cfb4a3bb659b700c68623ca1e7428beff3f995d8e6bebb4e021365523ec2709f，与产物一致。保留 /opt/herdr-workspace/lab/ssh0046-jcktwI3m，已停服关机，qemu-img check 通过。
 - probe-00oo75je 使用 Linux 0046、公钥和 Windows 0046 前台服务。PowerShell、ConPTY 101 至 131 列、中文空格文件预览和同进程重连通过。实验室脚本副本改用已有目录 /tmp 并展开详情，原生下载仍报 Remote · Outside workspace，上传不可用。SFTP 往返摘要一致，已清理上传副本。该机禁用密码认证，直接替换未覆盖首次安装。
+
+## 1226 联合更新
+herdr-workspace-integration-1226-ssh 调查与 MA 复核。3d4154dd 至 fe38fc43 的 src/remote 未变。Windows 管道 231 和重定向的早期失败已有后续成功记录。脚本 single_ssh.py 调 devices.py 缺 profile，且缺 README 所列 baseline、empty 和 MFA 入口。已保存机器独立协商的纯密码风险仍需实测。xLtSEY3N 与 Windows 粘贴合并过滤 147/147，非设备验收。
+旧预览 6663af3f 实验基线。hack4fun 的 /opt/herdr-workspace/lab/run-hRlMRX7n 认证负例后 docker top 失败，补 PID 列和脱敏行号。run-f4AC4V6N 下 --auth-checks 通过，首次拒绝、变更、取消、错误密码、非交互 status 和一次密码到真实终端。--mfa-reconnect 两次完整因子，Shell PID 260 保留。--key-agent 在 pre_attach_inventory 对 Accepted 的宽泛匹配失败，待区分公钥预检。设备均回收。
+修复后的 --key-agent 在 run-f4AC4V6N 通过，pre_attach_logins 0，密钥口令一次，agent 三次 status 成功。ldH37pNU 中间构建 run-ipbok7Mg --profile empty 已确认一次安装、一次密码、一次 sshd 成功、终端 hostname、安装摘要与构建一致，设备回收。
+Y1qIW7dr 联合候选 hack4fun /opt/herdr-workspace/lab/run-ffG4cfsv，--auth-checks、--profile=empty、--mfa-reconnect、--key-agent 四项通过，独立设备均回收。首次驱动把 --profile empty 作为单参数传入，解析失败后改为等号。密码与空设备各登录一次，MFA 两次完整认证，口令一次，agent 与中文空格相对路径由一次性客户端生成。以上仅 Linux 客户端至 Linux 目标。
+
+候选 1 的 --saved-check 证实已保存同名目标和会话、运行中服务通过门槛后，额外 batch bridge 引发第二条连接，密码成功一次但终端未进入，saved_bridge_failed。--timeout-check 在第 115 秒仍等待，未从画面匹配超时信息，约 151 秒时实验退出，设备回收。ssh 第 6 轮增加只读 live probe。第 7 轮按 MA 兼容性评审加入可选 remote_endpoint_probe_v1 广告，未声明的旧助手仍使用原有 batch bridge，新助手失败不重试。把超时证据扩展至终端流布尔标记、退出状态与进程数，不保留正文。
+
+a1GsJTyF 候选 2，hack4fun /opt/herdr-workspace/lab/run-qJBL2tA4。六组验证均成功，设备逐个回收。--saved-check 一次 SSH、一次密码、一次认证、一个 inactive probe、一个正常客户端，运行目标 Shell，停服探测拒绝且保持停服。--timeout-check 第 115 秒仍等待，120.24 秒退出码 1，终端原始流超时标记为真，tmux 重绘后的屏幕标记为假。零登录，零残余客户端或远端 Herdr，信任未变。--auth-checks、--profile=empty、--mfa-reconnect、--key-agent 也通过，独立的 MFA 重连两次登录。其他平台另见联合报告。
+
+Windows 目标。windev-iidaro 与个人 windows-iidaro 确认过身份后均出现 No route to host。使用已授权的 hack4fun Windows KVM 基盘一次性差分盘、OVMF 和独立 TPM 副本，UUID 已与实验基线核对。固定回环和实验室已验证密钥，普通 tester，herdr-win01 AMD64，安装 0040，摘要 19bb4402206c2b639546115956e6bc2c05f857c2b9cabaff86ba771693fb675b。起初 not_running，能力未知。本轮启动 0040 专属前台进程 6080。probe-ise7d2vs 使用 a1GsJTyF，PowerShell 命令、101 到 131 列、中文空格文件预览、重连及 PID 与摘要通过。下载失败 Outside workspace，上传不可用。独立 SFTP 控制往返 2ef5c3e49c2a64e7759316ab42cb633fd21f79d59af1547c11483a228a8ecc04。详见 .local/preview/integration-1226/windows0040.json。未用旧端限制推断当前 Windows 服务行为。Linux 候选 2 查 mba status 返回 macOS arm64、0050 兼容、运行中，搜索仅字面。
+
+## Windows 客户端至 Linux
+
+固定来宾 herdr-win01 的首选 OpenSSH_for_Windows_10.4p1 为 HerdrLab 原生程序。一次性 Linux full 使用回环隧道。初次来宾缺 .ssh 目录，创建于本次差分盘。首次脚本仅允许系统 SSH，修为核对已知的真实首选程序。初版控制器 stdin EOF、长警告和重定向问题分开处理。重新分配 PTY 并持续保持输入，独立记录外层 SSH 传输退出码和 Windows 子进程 LABEXIT。候选 2 的 windows-status-hjwvw6hc.json 正向均通过。原生和 Herdr 的 console changed 返回 255 和 1，外层 PTY 却返回 0，初版判不一致，修订后必须核对进程标记、警告内容和外层传输结果。
+
+实验分支 LX3LADXd 因 Zig 获取 translate-c 遇 TLS 初始化失败，复用上次相同 build.zig.zon 的全局缓存。9s41rZhT 试验 Windows 隐藏私有控制台，测试 144 过，但 windows-status-ntpv_99j.json 仍 8/9。未将无效修复纳入候选，ssh 第 9 轮完整撤回第 8 轮，实际源码与 source2 清单逐项一致。Windows 试验二进制 2b61370b 不交付。
+
+独立 diagnose.ps1 在同一 Linux 变更主机密钥的监听器上直接调用真实 Windows ssh.exe，BatchMode、StrictHostKeyChecking、无 agent、无交互，异步同时排空两条管道。1 秒和终止前 stderr 均 61 字节，仅出现警告分隔线，stdout 为 0，changed、offending、strict、verificationFailed、denied 均 false。15 秒结束本次专属子进程，未获得原生退出码。此时不能凭分隔线推断密钥变化，保留超时，未尝试放宽策略或自动重试。控制台查询可以获取具体报错。
+
+最终同时使用两端候选 2 的 windows-status-ujrgh494.json 为 8/9。两种 -i 顺序在真实控制台和 stdin/stdout 重定向下，均使用相对中文空格路径与隔离别名，查询到 0.9.5 兼容、未运行、能力未知，服务未启动。未知密钥拒绝，控制台主机密钥变化原生退出 255、Herdr 退出 1，重定向变更仍超时。配置和信任材料已核验回收，测试设备和隧道已关闭。Mac 客户端通过既有 lab-aio 别名和已配置身份路径的两种顺序查到 Linux 0050，记录在 mac2/key-{first,last}.json，未传输私钥。
+
+## 2026-12-27 重定向复验
+
+证据根目录为 .local/preview/integration-1226/。KVM herdr-win01 一次性差分盘，同一 sshd、合成错误公钥、严格验证、禁止认证和 agent。probeK1.log 中系统 9.5.6.2 和实验 10.4.0.0 双管道都只出现首行 61 字节，6 秒超时。使用 OpenSSH -E 写独立日志，两者均报 changed、offending、strict、verificationFailed，分别 210/304 ms 退出 255。这是原生 SSH 对照，不是两版 Herdr 的证据。
+
+初版快照 bvf96ivd 未过 fmt。修正后 yq4J79s6 的 Windows lint 及 Linux remote:: 161 项通过。Windows 6 项聚焦测试通过，但 short1227.json 为 0/3，连接数均为 0。Herdr 报 Couldn't open logfile。禁止使用 windows4 作为交付候选。probeK2.log 中 10.4 的 20 组测试表明，在保留或放开父目录句柄、正反斜线四种组合下，持有 read 或 read/write 句柄都失败，新文件、关闭预创建文件、只持有 metadata 句柄都能写入。改为私有目录内独占新建，固定目录，仅用元数据句柄轮询，退出后 ReOpenFile 原件读取和清理。stdout 独立，stderr 与诊断共享 16 MiB，不重试、不改变信任策略。异常强制终止整个客户端时可能遗留私有日志，正常退出和受控错误路径由析构器清理。
+
+最终 Windows 生产源码 mj0gl6yO，source5 摘要 979165e4f44e7d407b2655c291dd2f272d53d7e9fe0af1620196dba07fbfd468，Windows 0.9.5 主程序 5c819db8b392983d4a7943883c1587b6e0ea6f99db20a6ddde92568b97c95b7f。相对 source2 改动仅 src/platform/windows.rs、src/remote/attach.rs 和 src/remote/process.rs。fmt、just windows-lint、Linux remote::process:: 5/5，见 win5.log。两次 Windows 产物构建从分别 142+138 秒变为一次 234 秒，使用已有交叉环境内的 python3 scripts/windows_cross.py build -- cargo test --locked --target x86_64-pc-windows-msvc --no-run --bin herdr --test cli -j 1。此处 cli 为构建目标，未将其计入运行数量。
+
+herdr-win01 默认 OpenSSH 10.4p1，hack4fun 一次性 Linux 0.9.5 目标沿用候选 2。run-JuHLaWih 完整矩阵 full1227.json 9/9，含原生对照、两种参数顺序、相对中文空格路径、重定向与控制台。变更密钥重定向 149 ms，单次转发，SSH 255，客户端 1，明确 host key failure、changed、verification failed。控制台 109 ms。run-wENiBu3u 快速矩阵 quick1227.json 3/3，变更密钥 143 ms。两轮合法密钥报告兼容、服务未运行、能力未知。每例信任不变、无捕获文件和日志目录残留，两轮回收记录均通过。包含 SSH 控制和设备准备的单次计时分别 114.92 与 46.796 秒，约减少 59%。计时不含构建和脚本上传。9.5 只做了原生 SSH 对照。
+
+Windows 原生测试。首次运行时，系统以共享冲突 32 阻止对原日志换名。4etfKOXO 相对 mj0gl6yO 只改 windows.rs 的该测试，要求被阻止时读取原文且销毁目录，允许换名时保留读原件且不删除替换文件的断言。该机走拒绝换名分支。source6 摘要 dc1240a339a3d1469c7612748fb89a184fce0a74b3453328833424d5432e06f2，测试程序 6081534d8ae795f741aa118734830ca15dc50e0296b86ea8a69629abccc98ba7。两项日志测试及桥接取消先通过，随后同进程 bridge_drains_final_output_while_descendant_retains_pipes 等待超过 25 秒。独立进程执行该项及非交互、子进程捕获合计 8/8，11 个不同用例分组均通过。旧 windows2 的 5381499f 测试程序单项 0.13 秒通过，紧接桥接取消运行也超过 15 秒。保留既有组合超时限制，未改桥接实现、未跳过取消或排空断言。后续在 Windows 按独立进程运行这两个用例，分别设置超时。

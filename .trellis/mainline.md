@@ -61,4 +61,9 @@
 ## 2026-12-26 Workspace delivery
 
 - `82ab9eed` implements [0050](tasks/archive/2026-12/12-21-workspace-transfer-continuity/prd.md) and the [Workspace workbench](tasks/archive/2026-12/12-26-workspace-workbench/report.md). The user approved local commits and archiving. See the [18 recovery combinations](tasks/archive/2026-12/12-21-0050-continuity-acceptance/verification.md) and [integration record](tasks/archive/2026-12/12-26-workspace-workbench/verification.md) for build details, opt-in Linux supervision, old endpoints and the image CoW benchmark limitation.
-- [Files watching](tasks/12-21-workspace-files-watch/prd.md) was implemented in this change. Its separate desktop copy work remains open. Remote SSH authentication and remote terminal image preview retain their own task records. No push, release or replacement of installed services was authorized.
+- [Files watching](tasks/archive/2026-12/12-21-workspace-files-watch/prd.md) was delivered with 0050. Desktop copy followed in the December 27 update.
+
+## 2026-12-27 Workspace and SSH repository acceptance
+
+- `7ea9a0b1` adds local file copy, Unix permission-aware editing, remote image links and GIFs, Windows paste recovery and SSH diagnostics. All five tasks are archived with the [acceptance report](tasks/archive/2026-12/12-21-remote-terminal-image-preview/report.md). The report links individual verification records, known limitations and distribution follow-ups.
+- Final remote `just check` passed. Windows status passed 9/9 and the CoW check passed separately on Btrfs. See [focused acceptance](../scripts/server-lab/README.md#选择最短的有效验收路径). No release or installation change was part of this acceptance.

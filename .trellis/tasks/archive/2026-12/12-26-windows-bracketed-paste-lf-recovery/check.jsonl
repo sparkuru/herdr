@@ -1,0 +1,10 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "Windows Paste 修复与跨平台验收，遵循 index 约束"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "Windows Paste 修复与跨平台验收，遵循 development-principles 约束"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "Windows Paste 修复与跨平台验收，遵循 development 约束"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Windows Paste 修复与跨平台验收，遵循 architecture 约束"}
+{"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "Windows Paste 修复与跨平台验收，遵循 native-uiux 约束"}
+{"file": ".trellis/spec/trellis-plus/remote-ssh.md", "reason": "Windows Paste 修复与跨平台验收，遵循 remote-ssh 约束"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "Windows Paste 修复与跨平台验收，遵循 fork-release 约束"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "核对客户端、协议和 PTY 输入边界"}
+{"file": ".trellis/tasks/archive/2026-12/12-26-windows-bracketed-paste-lf-recovery/design.md", "reason": "实机样本、精确报告匹配与兼容风险"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "核对本轮本地收尾、归档与提交边界"}

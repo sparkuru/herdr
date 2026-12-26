@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "项目规范入口"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "保护用户数据并按实际错误验证"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "远端编译与测试约定"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "文件编辑版本、身份绑定和协议兼容"}
+{"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "Workspace 只读原因及编辑交互"}
+{"file": ".trellis/spec/trellis-plus/remote-ssh.md", "reason": "联合候选跨端验收 remote-ssh"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "联合候选跨端验收 fork-release"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "核对本轮本地收尾、归档与提交边界"}

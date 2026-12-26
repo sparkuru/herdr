@@ -802,3 +802,34 @@ Completed the 0050 recovery matrix, Search and reader follow-ups and archived 13
 ### Next Steps
 
 - Keep desktop file copying separate. The independent native image benchmark still needs a filesystem supporting CoW range cloning.
+
+
+## Session 28: Workspace 与 SSH 五项仓库验收归档
+<!-- trellis-session: v=2 fp=5efdfc989d2191df -->
+
+**Date**: 2026-12-27
+**Task**: Workspace 与 SSH 五项仓库验收归档
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+完成本地复制、Unix 编辑权限、远端图片与 GIF、Windows 粘贴和 SSH 诊断。五项按仓库范围归档，保留平台限制。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7ea9a0b1` | feat: improve workspace files, remote previews and ssh reliability |
+
+### Testing
+
+- [OK] lab-aio just check 通过，4612 通过、21 跳过。Windows SSH 9/9，快速路径 3/3，Btrfs CoW 单项通过。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 分发前确认版本与平台，按 .release 核验正式产物。
