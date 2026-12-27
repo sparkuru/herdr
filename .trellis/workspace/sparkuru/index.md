@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 34
+- **Total Sessions**: 35
 - **Last Active**: 2026-12-27
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~997 | Active |
+| `journal-1.md` | ~1025 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 35 | 2026-12-27 | Prepare 0070 and reduce Linux supervised terminal CPU | `d6a2f2a8`, `8c763b66` | `master` |
 | 34 | 2026-12-27 | 统一侧栏边框与展开过渡 | `eb90f1b0` | `master` |
 | 33 | 2026-12-27 | 常驻主列表与按需后台抽屉 | `25a2e6de` | `master` |
 | 32 | 2026-12-27 | 桌面侧栏组件与空后台验收 | `c1c8ab96` | `master` |

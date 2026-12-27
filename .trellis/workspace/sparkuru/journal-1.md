@@ -995,3 +995,31 @@ Restored centered section titles, nested hidden entries and Transfers-style drop
 ### Status
 
 [OK] **Completed**
+
+
+## Session 35: Prepare 0070 and reduce Linux supervised terminal CPU
+<!-- trellis-session: v=2 fp=b67bd543285696a3 -->
+
+**Date**: 2026-12-27
+**Task**: Prepare 0070 and reduce Linux supervised terminal CPU
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Validated five targets and fourteen local assets. Publication awaits separate approval.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d6a2f2a8` | style: format the pty supervisor target check |
+| `8c763b66` | fix: stream supervised terminal output without polling on linux |
+
+### Testing
+
+- [OK] 4761 passed, 21 skipped. Release smoke passed in both scenarios. CoW profile passed on Btrfs.
+
+### Status
+
+[OK] **Completed**

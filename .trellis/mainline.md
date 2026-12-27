@@ -83,3 +83,5 @@
 - `25a2e6de` keeps both sidebar lists open, frames hidden entries and shows the background drawer on demand. See [drawer acceptance](tasks/archive/2026-12/12-27-sidebar-drawer/verification.md).
 
 - `eb90f1b0` unifies sidebar frames, restores text sorting and places + after visible workspaces. See [transition acceptance](tasks/archive/2026-12/12-27-sidebar-continuity/verification.md).
+
+- `8c763b66` streams supervised Linux terminal output and is the 0070 release candidate. [Preparation and performance evidence](tasks/archive/2026-12/12-27-prepare-0070/verification.md).
