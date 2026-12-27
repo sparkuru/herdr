@@ -1,7 +1,9 @@
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(herdr_pty_supervisor)");
-    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("linux" | "windows"))
-        && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+    if matches!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("linux" | "windows")
+    ) && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
     {
         println!("cargo:rustc-cfg=herdr_pty_supervisor");
     }
