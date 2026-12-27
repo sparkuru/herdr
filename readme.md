@@ -37,19 +37,19 @@ The examples use the same SSH host `dev` and workgroup `web` as above.
 ```markdown
 Herdr
 ├── Sessions
-│   ├── `herdr`													Open the default session
-│   ├── `herdr --session <name>`								Start or attach to a named session
-│   ├── `herdr tab list`										List tabs
-│   └── `herdr pane list`										List terminal panes
+│   ├── `herdr`                                               Open the default session
+│   ├── `herdr --session <name>`                              Start or attach to a named session
+│   ├── `herdr tab list`                                      List tabs
+│   └── `herdr pane list`                                     List terminal panes
 ├── SSH
-│   ├── `herdr --remote dev`									Connect to a remote workspace
-│   ├── `herdr --remote dev status`								Check the host without starting Herdr
-│   └── `herdr --remote dev ports 8080:3000`					Forward local port 8080 to remote port 3000
+│   ├── `herdr --remote dev`                                  Connect to a remote workspace
+│   ├── `herdr --remote dev status`                           Check the host without starting Herdr
+│   └── `herdr --remote dev ports 8080:3000`                  Forward local port 8080 to remote port 3000
 └── Workgroups
-    ├── `herdr --remote dev workgroup save web`					Save the connection and layout locally
-    ├── `herdr workgroup show web`								Inspect a saved workgroup
-    ├── `herdr workgroup open web`								Reconnect to the saved session
-    └── `herdr --remote dev workgroup restore web --new-tab`	Recreate the layout in a new tab
+    ├── `herdr --remote dev workgroup save web`               Save the connection and layout locally
+    ├── `herdr workgroup show web`                            Inspect a saved workgroup
+    ├── `herdr workgroup open web`                            Reconnect to the saved session
+    └── `herdr --remote dev workgroup restore web --new-tab`  Recreate the layout in a new tab
 ```
 
 This fork also supports offline deployment and data migration.
