@@ -1,4 +1,10 @@
 use super::*;
+#[path = "movement.rs"]
+mod movement;
+#[path = "organization_menu.rs"]
+mod organization_menu;
+#[path = "sidebar_sections.rs"]
+mod sidebar_sections;
 
 #[path = "workspace_navigation.rs"]
 mod workspace_navigation;
@@ -148,6 +154,7 @@ fn compact_endpoint_question_preserves_label_color_and_clipping() {
             &state.endpoints,
             &state.active_endpoint_id,
             &state.config,
+            &state.sections.prefs,
             &mut hits,
         );
         buffer
@@ -908,12 +915,22 @@ fn switching_machines_preserves_aggregate_agent_scroll_and_visible_rows() {
             .iter()
             .find(|(_, endpoint, _)| endpoint == &endpoint_id)
             .expect("destination agent remains visible");
-        let click = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: rect.x + 2,
-            row: rect.y,
-            modifiers: KeyModifiers::NONE,
-        })]);
+        let click = state.handle_raw_events(
+            [
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left),
+            ]
+            .into_iter()
+            .map(|kind| {
+                RawInputEvent::Mouse(MouseEvent {
+                    kind,
+                    column: rect.x + 2,
+                    row: rect.y,
+                    modifiers: KeyModifiers::NONE,
+                })
+            })
+            .collect(),
+        );
         assert!(matches!(
             click.actions.as_slice(),
             [ClientShellAction::ActivateEndpoint {
@@ -955,12 +972,22 @@ fn local_agent_click_can_cancel_a_pending_remote_switch() {
             .find(|(_, endpoint, _)| endpoint.is_local())
             .unwrap()
             .clone();
-        let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: rect.x + 2,
-            row: rect.y,
-            modifiers: KeyModifiers::NONE,
-        })]);
+        let outcome = state.handle_raw_events(
+            [
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left),
+            ]
+            .into_iter()
+            .map(|kind| {
+                RawInputEvent::Mouse(MouseEvent {
+                    kind,
+                    column: rect.x + 2,
+                    row: rect.y,
+                    modifiers: KeyModifiers::NONE,
+                })
+            })
+            .collect(),
+        );
         assert!(
             matches!(outcome.actions.as_slice(), [ClientShellAction::ActivateEndpoint {
             endpoint_id: ClientEndpointId::Local,

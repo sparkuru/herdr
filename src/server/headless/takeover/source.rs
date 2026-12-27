@@ -10,6 +10,12 @@ impl HeadlessServer {
     ) -> io::Result<String> {
         let _guard = batch::reserve_takeover()?;
         let exchange = Exchange::new(params.transaction)?;
+        if batch::directory()?
+            .join(exchange.file("group"))
+            .try_exists()?
+        {
+            return self.export_group(&exchange, reply, id);
+        }
         let request: Reservation = journal::read(&exchange.file("request"))?;
         let tid = request.terminal.clone();
         if request.source_api()? != api::socket_path()
@@ -21,51 +27,13 @@ impl HeadlessServer {
             return Err(io::Error::other("invalid reservation for this session"));
         }
         journal::reconcile_takeover(&request.target_api()?)?;
-        if self.terminal_attach_owners.contains_key(tid.as_str())
-            || self
-                .pending_alt_screen_reads
-                .iter()
-                .any(|read| read.terminal_id == tid)
-            || self.app.state.direct_attach_resize_locks.contains(&tid)
-        {
-            return Err(io::Error::other(
-                "terminal is controlled or being read by another client",
-            ));
-        }
-        let bound = self
-            .app
-            .state
-            .terminal_bindings()
-            .get(&tid)
-            .map(|pane_id| PaneTarget {
-                pane_id: pane_id.clone(),
-            });
-        if let Some(target) = &bound {
-            let (_, _, resolved) = self
-                .app
-                .background_candidate(target)
-                .map_err(|(_, reason)| io::Error::other(reason))?;
-            if resolved != tid {
-                return Err(io::Error::other("terminal binding changed"));
-            }
-        } else if !self.app.is_pool_terminal(&tid) {
-            return Err(io::Error::other("terminal not found in source session"));
-        }
+        let bindings = self.app.state.terminal_bindings();
+        let (bound, event_source) = self.export_candidate(&tid, &bindings)?;
         let runtime = self
             .app
             .terminal_runtimes
             .get(&tid)
             .ok_or(io::ErrorKind::NotFound)?;
-        let event_source = runtime.event_source();
-        let ticket = runtime
-            .supervisor()
-            .ok_or(io::ErrorKind::Unsupported)?
-            .ticket()?;
-        if !ticket.supports_callbacks() {
-            return Err(io::Error::other(
-                "source terminal lacks transferable callbacks",
-            ));
-        }
         runtime.pause_handoff_reader(Duration::from_secs(2))?;
         // After the offer response the API channel no longer delivers
         // failures. Keep a source-side diagnostic without logging the record.
@@ -132,38 +100,23 @@ impl HeadlessServer {
         reply
             .send(ok(id.to_owned())?)
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let dir = batch::directory()?;
-        let ready = exchange.file("ready");
-        let ready_path = dir.join(&ready);
-        let request_path = dir.join(exchange.file("request"));
-        let (connection, target): (u64, HandoffManifest) = loop {
-            self.takeover_available()?;
-            // The target publishes by atomic rename. Avoid repeatedly
-            // pinning its publication directory while it builds the import.
-            if ready_path.try_exists()? {
-                break journal::read(&ready).inspect_err(|error| {
-                    tracing::warn!(%error, "takeover source could not read standby record");
-                })?;
-            }
-            if Instant::now() >= deadline || !request_path.try_exists()? {
-                tracing::warn!("takeover standby timed out or was cancelled");
-                return Ok(false);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
+        let (connection, target): (u64, HandoffManifest) =
+            self.wait_for_ready(exchange, "request")?;
         let mut decision = journal::Decision {
             progress: Default::default(),
             request,
             ticket: offer.ticket,
             source,
             target,
-            connection,
+            connection: journal::Connections::Single(connection),
         };
-        decision.prepare().inspect_err(|error| {
-            tracing::warn!(%error, "takeover source could not prepare decision");
-        })?;
         let link = runtime.supervisor().ok_or(io::ErrorKind::NotConnected)?;
+        if let Err(error) = decision.prepare() {
+            if decision.published() {
+                self.suspend_takeover();
+            }
+            return Err(error);
+        }
         #[cfg(debug_assertions)]
         if std::env::var("HERDR_TEST_HANDOFF_IMPORT_FAIL").as_deref()
             == Ok("takeover_before_transfer")
@@ -204,5 +157,79 @@ impl HeadlessServer {
             transfer?;
         }
         Ok(committed)
+    }
+
+    pub(super) fn export_candidate(
+        &self,
+        tid: &TerminalId,
+        bindings: &HashMap<&TerminalId, String>,
+    ) -> io::Result<(Option<PaneTarget>, crate::layout::PaneId)> {
+        if self.terminal_attach_owners.contains_key(tid.as_str())
+            || self
+                .pending_alt_screen_reads
+                .iter()
+                .any(|read| read.terminal_id == *tid)
+            || self.app.state.direct_attach_resize_locks.contains(tid)
+        {
+            return Err(io::Error::other(
+                "terminal is controlled or being read by another client",
+            ));
+        }
+        let bound = bindings.get(tid).map(|pane_id| PaneTarget {
+            pane_id: pane_id.clone(),
+        });
+        if let Some(target) = &bound {
+            let (_, _, resolved) = self
+                .app
+                .background_candidate(target)
+                .map_err(|(_, reason)| io::Error::other(reason))?;
+            if resolved != *tid {
+                return Err(io::Error::other("terminal binding changed"));
+            }
+        } else if !self.app.is_pool_terminal(tid) {
+            return Err(io::Error::other("terminal not found in source session"));
+        }
+        let runtime = self
+            .app
+            .terminal_runtimes
+            .get(tid)
+            .ok_or(io::ErrorKind::NotFound)?;
+        let link = runtime.supervisor().ok_or(io::ErrorKind::Unsupported)?;
+        if link.stop_pending() {
+            return Err(io::Error::other("terminal is stopping"));
+        }
+        if !link.ticket()?.supports_callbacks() {
+            return Err(io::Error::other(
+                "source terminal lacks transferable callbacks",
+            ));
+        }
+        Ok((bound, runtime.event_source()))
+    }
+
+    pub(super) fn wait_for_ready<T: serde::de::DeserializeOwned>(
+        &self,
+        exchange: &Exchange,
+        request: &str,
+    ) -> io::Result<T> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let dir = batch::directory()?;
+        let ready = exchange.file("ready");
+        let ready_path = dir.join(&ready);
+        let request_path = dir.join(exchange.file(request));
+        loop {
+            self.takeover_available()?;
+            // The target publishes by atomic rename. Avoid repeatedly
+            // pinning its publication directory while it builds the import.
+            if ready_path.try_exists()? {
+                return journal::read(&ready).inspect_err(|error| {
+                    tracing::warn!(%error, "takeover source could not read standby record");
+                });
+            }
+            if Instant::now() >= deadline || !request_path.try_exists()? {
+                tracing::warn!("takeover standby timed out or was cancelled");
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

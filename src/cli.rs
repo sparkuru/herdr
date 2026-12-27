@@ -25,6 +25,7 @@ mod completion;
 mod integration;
 mod machine;
 pub(crate) mod notification;
+pub(crate) mod organization;
 pub(crate) mod pane;
 pub(crate) mod plugin;
 pub(crate) mod projection;

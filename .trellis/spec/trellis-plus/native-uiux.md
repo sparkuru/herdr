@@ -147,3 +147,12 @@ Subscribe to the root and expanded directories while Files is visible. Coalesce 
 5. Cases. A quoted local path with a space can enter review while Files has focus. The same text pasted into the terminal cannot write a file.
 6. Tests. Exercise workspace_local_copy, pane changes, cancellation, replacement, a late collision and refresh with and without watch events.
 7. Guardrail. Route a completed directory through the existing invalidation path. Do not clear unrelated selections or turn a remote drop into a local operation.
+
+## Organizing running terminals
+
+1. The desktop owns section sizes, collapse state and hidden entries. Hide changes visibility only. Detaching to Background changes server ownership within the session. Closing a Space still ends attached terminals.
+2. Route an Agent or an Alt-dragged Pane through `pane.relocate.v1` and a whole Tab through `tab.move.v1`. Append at the destination, select the moved Tab and preserve the terminal cwd. Leave application mouse reporting intact. Reject stale source generations, changed targets, empty drops and foreign endpoints.
+3. Show current Space and Tab labels for attached entries. Show the last attached names for Background. Resolve short IDs in the source session only. Preserve full IDs for mutations, disambiguation and copying.
+4. Use `group.takeover.v1` on the local destination for cross-session groups. Check the selected source server at reservation time. Carry a background-only constraint through selection to reservation. Preserve independent pool members and reconcile a partial transfer as a group before accepting input.
+5. Use confirmed pane mappings for hidden entries and full terminal identities across sessions. Merge changes from open clients. A failure to save presentation preferences after a successful move must never repeat a takeover.
+6. Exercise `movement_`, `sidebar_sections`, `preferences::migration`, `handoff_takeover_group`, and the isolated organization probes in `scripts/server-lab`. Check both focused cwd and a pinned root when different splits belong to different repositories.

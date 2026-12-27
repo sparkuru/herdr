@@ -942,6 +942,10 @@ impl ClientShellState {
         };
         let trimmed = rename.input.trim();
         let method = match rename.target {
+            ClientRenameTarget::NewSession(menu) => {
+                self.create_session_move(*menu, trimmed);
+                None
+            }
             ClientRenameTarget::NewWorkspace {
                 source_workspace_id,
                 cwd,

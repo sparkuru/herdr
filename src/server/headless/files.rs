@@ -611,30 +611,9 @@ impl HeadlessServer {
             send(result);
             return;
         }
-        let target = target.and_then(|(owner, focused)| {
-            // The browsing root follows the unzoomed first pane, but an
-            // insertion always stays bound to the originally focused runtime.
-            let source = if local {
-                let tab_target = self.shell_target_for_client(client_id)?;
-                let workspace = self.app.state.workspaces.get(tab_target.workspace_index)?;
-                let tab = workspace.tabs.get(tab_target.tab_index)?;
-                let mut node = tab.layout.root();
-                let first = loop {
-                    match node {
-                        crate::layout::Node::Pane(id) => break *id,
-                        crate::layout::Node::Split { first, .. } => node = first,
-                    }
-                };
-                self.app.state.runtime_for_pane_in_workspace(
-                    &self.app.terminal_runtimes,
-                    tab_target.workspace_index,
-                    first,
-                )?
-            } else {
-                focused
-            };
-            Some((owner, source.reported_cwd(), source.child_pid()))
-        });
+        // Both native providers must resolve the directory from the runtime
+        // that owns the grant. Only plugin contexts follow the first pane.
+        let target = target.map(|(owner, rt)| (owner, rt.reported_cwd(), rt.child_pid()));
         let Ok(permit) = READERS.try_acquire() else {
             send(Err("File reader busy".into()));
             return;

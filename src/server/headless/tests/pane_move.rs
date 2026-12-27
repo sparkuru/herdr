@@ -233,3 +233,247 @@ async fn public_pane_move_without_effective_focus_preserves_client_views() {
         shutdown_test_runtimes(&mut server);
     }
 }
+
+fn relocation(
+    server: &mut HeadlessServer,
+    client: Option<u64>,
+    method: api::schema::Method,
+) -> Result<ResponseResult, ErrorResponse> {
+    let (respond_to, rx) = std::sync::mpsc::channel();
+    let message = api::ApiRequestMessage {
+        request: api::schema::Request {
+            id: "relocate".into(),
+            method,
+        },
+        respond_to,
+        response_write_complete: None,
+    };
+    if let Some(client) = client {
+        server.handle_client_shell_api_request(client, message);
+    } else {
+        server.handle_api_request_with_shutdown_check(message);
+    }
+    let reply = rx.recv().unwrap();
+    match serde_json::from_str::<SuccessResponse>(&reply) {
+        Ok(response) => Ok(response.result),
+        Err(_) => Err(serde_json::from_str(&reply).unwrap()),
+    }
+}
+
+#[tokio::test]
+async fn relocation_appends_intact_tab_and_preserves_runtime_bindings() {
+    use api::schema::{Method, TabMoveV1Params};
+
+    let mut server = test_headless_server();
+    server.app.state = crate::app::AppState::test_with_adversarial_identity_state();
+    let state = &mut server.app.state;
+    state
+        .workspaces
+        .push(crate::workspace::Workspace::test_adversarial_identity_state());
+    state.ensure_test_terminals();
+    let index = state.workspaces[0].tabs.len() - 1;
+    let appended = state.workspaces[1].tabs.len();
+    let tab = &mut state.workspaces[0].tabs[index];
+    tab.custom_name = Some("review".into());
+    tab.zoomed = true;
+    assert!(tab.layout.set_ratio_at(&[], 0.37));
+    let root = tab.root_pane;
+    let focus = tab.layout.focused();
+    let panes = tab.layout.pane_ids();
+    let aliases: Vec<_> = panes
+        .iter()
+        .map(|&p| {
+            (
+                server.app.public_pane_id(0, p).unwrap(),
+                server.app.state.workspaces[0]
+                    .terminal_id(p)
+                    .unwrap()
+                    .clone(),
+            )
+        })
+        .collect();
+    let destination = server.app.public_workspace_id(1);
+    let method = Method::TabMoveV1(TabMoveV1Params {
+        tab_id: server.app.public_tab_id(0, index).unwrap(),
+        workspace_id: destination.clone(),
+    });
+    let ResponseResult::Relocated {
+        changed: true,
+        workspace_id,
+        tab_id,
+        pane_id,
+        pane_ids,
+    } = relocation(&mut server, None, method.clone()).unwrap()
+    else {
+        panic!("expected tab relocation");
+    };
+    assert_eq!(workspace_id, destination);
+    assert_eq!(server.app.parse_tab_id(&tab_id), Some((1, appended)));
+    assert_eq!(server.app.parse_pane_id(&pane_id), Some((1, focus)));
+    let target = &server.app.state.workspaces[1];
+    assert_eq!(target.active_tab, appended);
+    let moved = &target.tabs[appended];
+    assert_eq!(moved.custom_name.as_deref(), Some("review"));
+    assert!(moved.zoomed);
+    assert_eq!(moved.root_pane, root);
+    assert_eq!(moved.layout.pane_ids(), panes);
+    assert_eq!(moved.layout.focused(), focus);
+    let crate::layout::Node::Split { ratio, .. } = moved.layout.root() else {
+        panic!("lost split");
+    };
+    assert_eq!(*ratio, 0.37);
+    assert_eq!(pane_ids.len(), panes.len());
+    for (pane, (old, terminal)) in panes.into_iter().zip(aliases) {
+        assert_eq!(pane_ids[&old], server.app.public_pane_id(1, pane).unwrap());
+        assert_eq!(server.app.parse_pane_id(&old), Some((1, pane)));
+        assert_eq!(moved.terminal_id(pane), Some(&terminal));
+    }
+    assert_eq!(
+        relocation(&mut server, None, method)
+            .unwrap_err()
+            .error
+            .code,
+        "tab_not_found"
+    );
+    server.app.state.assert_invariants_for_test();
+}
+
+#[tokio::test]
+async fn relocation_moves_only_selected_pane_and_routes_input_once() {
+    use api::schema::{Method, PaneRelocateParams};
+
+    let mut server = pane_move_server();
+    let ws = &mut server.app.state.workspaces[0];
+    ws.tabs[0].custom_name = Some("build".into());
+    let root = ws.tabs[0].root_pane;
+    let pane = ws.test_split(ratatui::layout::Direction::Horizontal);
+    let terminal = ws.terminal_id(pane).unwrap().clone();
+    server.app.state.ensure_test_terminals();
+    let cwd = std::env::temp_dir();
+    let state = server.app.state.terminals.get_mut(&terminal).unwrap();
+    state.cwd = cwd.clone();
+    state.set_manual_label("worker".into());
+    let (runtime, mut input) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+    server
+        .app
+        .terminal_runtimes
+        .insert(terminal.clone(), runtime);
+    let (control, _render) = connect_test_shell(&mut server, 9, 80, 23);
+    let _ = client_shell_snapshot(&control);
+    let method = Method::PaneRelocate(PaneRelocateParams {
+        pane_id: server.app.public_pane_id(0, pane).unwrap(),
+        workspace_id: "new".into(),
+    });
+    let ResponseResult::Relocated {
+        changed: true,
+        pane_id,
+        tab_id,
+        ..
+    } = relocation(&mut server, Some(9), method.clone()).unwrap()
+    else {
+        panic!("expected pane relocation");
+    };
+    assert_eq!(server.shell_tab_id_for_client(9), Some(tab_id));
+    assert_eq!(server.app.state.workspaces.len(), 3);
+    let source = &server.app.state.workspaces[0].tabs[0];
+    assert_eq!(source.layout.pane_ids(), vec![root]);
+    let target = &server.app.state.workspaces[2].tabs[0];
+    assert_eq!(target.layout.pane_ids(), vec![pane]);
+    assert_eq!(target.custom_name, source.custom_name);
+    assert_eq!(target.terminal_id(pane), Some(&terminal));
+    let state = &server.app.state.terminals[&terminal];
+    assert_eq!(state.cwd, cwd);
+    assert_eq!(state.manual_label.as_deref(), Some("worker"));
+    assert_eq!(
+        relocation(&mut server, None, method)
+            .unwrap_err()
+            .error
+            .code,
+        "pane_not_found"
+    );
+    assert_eq!(server.app.state.workspaces.len(), 3);
+    server.render_and_stream();
+    let snapshot = client_shell_snapshot(&control);
+    assert_eq!(snapshot.focused_pane_id.as_ref(), Some(&pane_id));
+    assert!(input.try_recv().is_err());
+    server.handle_server_event(ServerEvent::ClientShellPaneInput {
+        client_id: 9,
+        pane_id,
+        events: vec![crate::protocol::ClientPaneInputEvent::TextCommit(
+            "x".into(),
+        )],
+    });
+    assert_eq!(input.try_recv().unwrap(), Bytes::from_static(b"x"));
+    assert!(input.try_recv().is_err());
+    server.app.state.assert_invariants_for_test();
+    shutdown_test_runtimes(&mut server);
+}
+
+#[tokio::test]
+async fn relocation_rejects_missing_target_and_cancels_same_workspace_before_removal() {
+    use api::schema::{Method, TabMoveV1Params};
+
+    let mut server = pane_move_server();
+    let tab_id = server.app.public_tab_id(1, 0).unwrap();
+    let request = |workspace_id| {
+        Method::TabMoveV1(TabMoveV1Params {
+            tab_id: tab_id.clone(),
+            workspace_id,
+        })
+    };
+    let same = request(server.app.public_workspace_id(1));
+    assert!(matches!(
+        relocation(&mut server, None, same),
+        Ok(ResponseResult::Relocated { changed: false, .. })
+    ));
+    let missing = relocation(&mut server, None, request("gone".into())).unwrap_err();
+    assert_eq!(missing.error.code, "workspace_not_found");
+    assert_eq!(server.app.state.active, Some(0));
+    assert_eq!(server.app.parse_tab_id(&tab_id), Some((1, 0)));
+    let to = request(server.app.public_workspace_id(0));
+    let ResponseResult::Relocated { tab_id, .. } = relocation(&mut server, None, to).unwrap()
+    else {
+        panic!("expected relocation");
+    };
+    assert_eq!(server.app.state.workspaces.len(), 1);
+    assert_eq!(server.app.parse_tab_id(&tab_id), Some((0, 2)));
+    server.app.state.assert_invariants_for_test();
+}
+
+#[tokio::test]
+async fn relocation_projects_public_focus_after_source_index_disappears() {
+    use api::schema::{Method, PaneRelocateParams, TabMoveV1Params};
+
+    let mut server = pane_move_server();
+    let source = crate::workspace::Workspace::test_new("source");
+    let pane = source.tabs[0].root_pane;
+    server.app.state.workspaces.insert(0, source);
+    server.app.state.ensure_test_terminals();
+    let destination = server.app.public_workspace_id(1);
+    let (_control, _render) = connect_test_shell(&mut server, 9, 80, 23);
+    let method = Method::PaneRelocate(PaneRelocateParams {
+        pane_id: server.app.public_pane_id(0, pane).unwrap(),
+        workspace_id: destination.clone(),
+    });
+    let ResponseResult::Relocated { tab_id, .. } = relocation(&mut server, None, method).unwrap()
+    else {
+        panic!("expected pane relocation");
+    };
+    assert_eq!(server.app.public_workspace_id(0), destination);
+    assert_eq!(server.app.parse_tab_id(&tab_id), Some((0, 2)));
+    assert_eq!(server.shell_tab_id_for_client(9).as_ref(), Some(&tab_id));
+    server.app.state.assert_invariants_for_test();
+
+    let method = Method::TabMoveV1(TabMoveV1Params {
+        tab_id,
+        workspace_id: "new".into(),
+    });
+    let ResponseResult::Relocated { tab_id, .. } = relocation(&mut server, None, method).unwrap()
+    else {
+        panic!("expected new workspace");
+    };
+    assert_eq!(server.app.parse_tab_id(&tab_id), Some((2, 0)));
+    assert_eq!(server.shell_tab_id_for_client(9), Some(tab_id));
+    assert_eq!(server.shell_focus_target(9).unwrap().pane_id, pane);
+    server.app.state.assert_invariants_for_test();
+}

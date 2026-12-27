@@ -113,6 +113,13 @@ impl ClientShellState {
                     .workspaces
                     .iter()
                     .enumerate()
+                    .filter(|(_, w)| {
+                        !self.sections.prefs.hidden(
+                            &endpoint.endpoint_id,
+                            sections::SPACES,
+                            &w.workspace_id,
+                        )
+                    })
                     .map(|(index, _)| WorkspaceEntry {
                         index,
                         indented: false,
@@ -126,7 +133,16 @@ impl ClientShellState {
                     self.collapsed_groups_for_endpoint(&endpoint.endpoint_id)
                         .unwrap_or(&empty_collapsed_groups)
                 };
-                render::workspace_entries(snapshot, collapsed_groups)
+                if mobile {
+                    render::workspace_entries(snapshot, collapsed_groups)
+                } else {
+                    sidebar::visible_workspace_entries(
+                        snapshot,
+                        collapsed_groups,
+                        &self.sections.prefs,
+                        &endpoint.endpoint_id,
+                    )
+                }
             };
             for entry in entries {
                 targets.push(WorkspaceNavigationTarget {

@@ -113,7 +113,7 @@ operations::define_operations! {
     PaneCopySearch(PaneCopySearchParams) => "pane.copy_search", false, true;
     PaneList(PaneListParams) => "pane.list", false, false;
     PaneCurrent(PaneCurrentParams) => "pane.current", false, false;
-    PaneGet(PaneTarget) => "pane.get", false, false;
+    PaneGet(PaneTarget) => "pane.get", false, true;
     PaneFocus(PaneTarget) => "pane.focus", true, true;
     PaneInputSet(PaneInputSetParams) => "pane.input.set", true, true;
     PaneLinkActivate(PaneLinkActivateParams) => "pane.link.activate", false, true;
@@ -159,6 +159,9 @@ operations::define_operations! {
     AgentTakeover(AgentTakeoverParams) => "agent.takeover.v1", true, false;
     AgentExport(AgentExportParams) => "agent.export.v1", true, false;
     AgentTerminate(AgentTerminateParams) => "agent.terminate.v1", true, true;
+    GroupTakeover(GroupTakeoverParams) => "group.takeover.v1", true, false;
+    TabMoveV1(TabMoveV1Params) => "tab.move.v1", true, true;
+    PaneRelocate(PaneRelocateParams) => "pane.relocate.v1", true, true;
 }
 
 #[cfg(test)]

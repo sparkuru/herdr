@@ -334,6 +334,7 @@ impl ClientShellState {
                         .push(ClientMessage::ClientShellFocus { focused: true });
                 }
                 RawInputEvent::OuterFocusLost => {
+                    self.cancel_movement(&mut outcome);
                     if let Some(preview) = &mut self.file_preview {
                         preview.cancel_capture();
                         outcome.repaint = true;
@@ -638,6 +639,9 @@ impl ClientShellState {
         key: &crate::input::TerminalKey,
         outcome: &mut ClientShellInput,
     ) -> Option<ClientInputTarget> {
+        if key.code == KeyCode::Esc && self.cancel_movement(outcome) {
+            return None;
+        }
         if self.handle_modal_paste_shortcut_with(key, outcome, crate::platform::read_clipboard_text)
         {
             return None;

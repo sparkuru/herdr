@@ -99,11 +99,11 @@ herdr pane read w1:p2 --source recent --lines 50
 | セッション | `session.snapshot` |
 | ワークスペース | `workspace.create`、`workspace.list`、`workspace.get`、`workspace.focus`、`workspace.rename`、`workspace.move`、`workspace.move_block`、`workspace.report_metadata`、`workspace.close` |
 | Worktree | `worktree.list`、`worktree.create`、`worktree.open`、`worktree.remove` |
-| タブ | `tab.create`、`tab.list`、`tab.get`、`tab.focus`、`tab.rename`、`tab.move`、`tab.close` |
-| ペイン | `pane.split`、`pane.swap`、`pane.move`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.close`、`pane.wait_for_output` |
+| タブ | `tab.create`、`tab.list`、`tab.get`、`tab.focus`、`tab.rename`、`tab.move`、`tab.move.v1`、`tab.close` |
+| ペイン | `pane.split`、`pane.swap`、`pane.move`、`pane.relocate.v1`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.close`、`pane.wait_for_output` |
 | ポップアップ | `popup.close` |
 | レイアウト | `layout.export`、`layout.apply`、`layout.set_split_ratio` |
-| エージェント | `agent.list`、`agent.get`、`agent.read`、`agent.explain`、`agent.send_keys`、`agent.prompt`、`agent.wait`、`agent.rename`、`agent.focus`、`agent.start` |
+| エージェント | `agent.list`、`agent.get`、`agent.read`、`agent.explain`、`agent.send_keys`、`agent.prompt`、`agent.wait`、`agent.rename`、`agent.focus`、`agent.start`、`agent.background.v1`、`agent.pool.v1`、`agent.attach.v1`、`agent.terminate.v1`、`agent.takeover.v1`、`group.takeover.v1` |
 | イベント | `events.subscribe`、`events.wait` |
 | インテグレーション | `integration.install`、`integration.uninstall` |
 | プラグイン | `plugin.link`、`plugin.list`、`plugin.unlink`、`plugin.enable`、`plugin.disable`、`plugin.action.list`、`plugin.action.invoke`、`plugin.log.list`、`plugin.pane.open`、`plugin.pane.focus`、`plugin.pane.close` |
@@ -225,6 +225,23 @@ macOS では、`pane.send_input`（`pane run` が使用）と `agent.start` は�
 ```
 
 入れ替えは同じタブ内に限られます。分割の形、分割比率、ペイン id、実行中のプロセスを保存します。レスポンスは `type: "pane_swap"` で、`changed`、任意の `reason`、`source_pane_id`、任意の `target_pane_id`、`focused_pane_id`、`layout` を含みます。reason の値は `no_neighbor`、`same_pane`、`not_found`、`cross_tab` です。タブがズームされている場合、入れ替えはズームを維持したまま隠れた全タブレイアウトを変更します。
+
+各メソッドの対応状況を個別に確認します。`tab.move` は並べ替え用です。`tab.move.v1` はタブ全体を、`pane.relocate.v1` はペイン 1 つを独立したタブに移します。現在の公開 ID と、移動先のワークスペース ID または `new` を指定します。`relocated` の結果には `changed`、`workspace_id`、`tab_id`、`pane_id` が含まれます。元のワークスペースを指定すると `changed: false` が返ります。任意の `pane_ids` オブジェクトは、フォーカスのないペインを含め、各ペインの移動前の ID を移動後の ID に対応付けます。個別の対応は `pane.moved` でも確認できます。
+
+```json
+{"id":"tab","method":"tab.move.v1","params":{"tab_id":"w1:t2","workspace_id":"w2"}}
+{"id":"pane","method":"pane.relocate.v1","params":{"pane_id":"w1:p3","workspace_id":"new"}}
+```
+
+実行中の**移動先**セッションの標準ローカルソケットに `group.takeover.v1` を送ります。両セッションでホスト、ユーザー、Herdr ホームが一致する必要があります。`from` に加え、`source_workspace_id`、`tab_id`、完全な `terminal_id` のいずれか 1 つを指定します。`workspace_id` を省略するとワークスペースが作成されます。`result.pane` は移動先でフォーカスされたペインです。他のメンバーは一覧を更新して確認します。タイムアウト後は両セッションを確認してください。
+
+`SOURCE_BOOT_ID` は移動元の `terminal.instance.list` が返す現在の `result.boot_id` に置き換えます。移動元のサーバーが再起動すると古い値は無効になります。端末がプールに残っている場合だけ移動するには、`require_pooled` を `true` に設定します。
+
+```json
+{"id":"group","method":"group.takeover.v1","params":{"from":"default","expected_source_server":"SOURCE_BOOT_ID","tab_id":"w1:t2","workspace_id":"w3"}}
+```
+
+`agent.pool.v1` の `result.terminals` の各要素には `origin_workspace`、`origin_tab`、`cwd` が含まれる場合があります。省略または null は不明を示します。操作には完全な `terminal_id` を使います。短い接頭辞は CLI が解決します。
 
 `pane.move` は、実行中のペインを別のタブ、新しいタブ、または新しいワークスペースに移動します:
 

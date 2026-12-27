@@ -897,6 +897,8 @@ pub enum TabBarStatusSegment {
 
 pub(crate) struct PoolRoute {
     pub terminal_id: crate::terminal::TerminalId,
+    pub origin_workspace: Option<String>,
+    pub origin_tab: Option<String>,
     pub aliases: Vec<String>,
     pub raw_aliases: Vec<u32>,
     pub right_click_passthrough: bool,

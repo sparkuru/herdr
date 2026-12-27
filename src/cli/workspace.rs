@@ -2,6 +2,9 @@ use super::projection::ParseError;
 use super::workspace_bindings::{command, LEAVES};
 
 pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
+    if args.first().is_some_and(|arg| arg == "move") {
+        return super::organization::Family::Workspace.run(&args[1..]);
+    }
     let print_commands = || eprintln!("{}", super::projection::group_commands(&command()));
     let Some(subcommand) = args.first().map(String::as_str) else {
         print_commands();

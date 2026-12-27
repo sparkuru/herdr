@@ -148,6 +148,7 @@ impl ClientShellState {
             self.clear_machine_diagnostic(endpoint_id);
         }
         if endpoint_id == &self.active_endpoint_id && status != ClientEndpointStatus::Online {
+            self.sections.reset_pool();
             self.pending_workspace_highlight = None;
         }
         if let Some(endpoint) = self
@@ -205,6 +206,9 @@ impl ClientShellState {
             .iter_mut()
             .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
         {
+            if &self.active_endpoint_id == endpoint_id && endpoint.methods != methods {
+                self.sections.reset_pool();
+            }
             endpoint.methods = methods;
         }
     }

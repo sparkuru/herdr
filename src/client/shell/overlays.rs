@@ -169,17 +169,13 @@ pub(crate) fn render_context_menu(
     menu: &ClientContextMenuOverlay,
     palette: &Palette,
 ) -> Option<OverlayRender> {
-    let items = menu.items();
-    let max_item_width = items
-        .iter()
-        .map(|item| display_width(item.label))
-        .max()
-        .unwrap_or(0);
+    let (max_item_width, count, first, items) =
+        menu.visible_items(usize::from(screen.height.saturating_sub(2)));
     let width = max_item_width
         .saturating_add(4)
         .max(14)
         .min(screen.width.max(1));
-    let height = (items.len() as u16)
+    let height = (count.min(u16::MAX as usize) as u16)
         .saturating_add(2)
         .min(screen.height.max(1));
     let x = menu
@@ -193,8 +189,17 @@ pub(crate) fn render_context_menu(
     let rect = Rect::new(x, y, width, height);
     let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
     let mut rows = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let row_y = inner.y.saturating_add(index as u16);
+    let height = usize::from(inner.height);
+    let marker = Style::default().fg(palette.accent).bg(palette.panel_bg);
+    if first > 0 {
+        put_text(buffer, inner.x, rect.y, inner.width, "▲", marker);
+    }
+    if first + height < count {
+        put_text(buffer, inner.x, rect.bottom() - 1, inner.width, "▼", marker);
+    }
+    for (offset, item) in items.iter().enumerate() {
+        let index = first + offset;
+        let row_y = inner.y.saturating_add(offset as u16);
         if row_y >= inner.bottom() {
             break;
         }

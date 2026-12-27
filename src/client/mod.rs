@@ -50,7 +50,7 @@ mod loop_config;
 mod notifications;
 mod remote_browser;
 mod shell;
-pub(crate) use shell::WorkgroupSidebar;
+pub(crate) use shell::{SidebarMigration, WorkgroupSidebar};
 mod shell_runtime;
 mod startup;
 mod state;
@@ -735,8 +735,17 @@ async fn run_client_loop(
     let mut pending_activation: Option<endpoint::PendingEndpointActivation> = None;
     let mut scheduled_activation = None;
     let mut pending_catalog: Option<Result<Vec<endpoint::SavedSshEndpoint>, String>> = None;
-    if state.shell.is_some() && !is_remote_client && state.attach_escape.is_none() {
-        catalog_reload::watch_profiles(event_tx.clone(), should_quit.clone());
+    let sidebar_changed = Arc::new(AtomicBool::new(false));
+    if let Some(shell) = state
+        .shell
+        .as_ref()
+        .filter(|_| !is_remote_client && state.attach_escape.is_none())
+    {
+        catalog_reload::watch_profiles(
+            event_tx.clone(),
+            should_quit.clone(),
+            shell.sidebar_watcher(sidebar_changed.clone()),
+        );
     }
 
     // This (foreground) client owns the prefix ASCII input-source switch
@@ -2668,6 +2677,13 @@ async fn run_client_loop(
                     let (effects, outcome, mut frame, agent_patch) = {
                         let shell = state.shell.as_mut().expect("checked shell mode");
                         let mut outcome = shell.tick_selection_autoscroll(now);
+                        if pending_activation.is_none() && !state.presentation_frozen {
+                            if sidebar_changed.swap(false, Ordering::AcqRel) {
+                                outcome.repaint |= shell.reload_sidebar();
+                            }
+                            outcome.repaint |= shell.poll_organization(now);
+                            shell.request_sidebar_pool(&mut outcome);
+                        }
                         for expired in expired_endpoints {
                             if !shell.endpoint_is_active(&expired.endpoint_id) {
                                 continue;

@@ -36,9 +36,19 @@ New ordinary terminals use supervision by default on Linux and Windows x86_64. `
 - **`herdr server stop` ends the processes**, including pooled and waiting terminals. `--all` extends this to all sessions in the same scope. A failed handoff never falls back to stop.
 - `herdr server terminals --all --json` inspects local sessions without starting servers or taking control. Omit `--all` for one session. Look for `terminal_id` and the optional `pane_id`. JSON states distinguish a controller (`online`), a live host awaiting control (`waiting`), an unconfirmed host (`unreachable`) and saved data alone (`snapshot_only`).
 
+## Organize the desktop sidebar
+
+Click **Spaces**, **Agents** or **Background** to fold or expand a counted section. Drag a horizontal divider to resize the lists or double-click it to reset. Herdr saves the layout. In a short window, use the compact headings to switch lists.
+
+Right-click a workspace or agent and choose **Hide**, or drag the row to its own **Hidden** heading. Expand **Hidden** to click a row back into view, drag it back or choose **Unhide all** for that section. The dot signals work and **?** signals a pending question. Hiding a workspace also hides its agents and preserves their individual choices. Focus moves to a recently used visible workspace on that endpoint when possible. Hiding only changes the sidebar. **Closing a workspace still ends its attached processes.**
+
+Drag an agent row or a top tab to another highlighted workspace on the active endpoint, or to **+** to create one. Release over the original workspace or blank space to cancel. A tab keeps its splits, zoom, name and focus. An agent moves just its terminal. To move one terminal from a split, hold **Alt** and drag its pane with the left mouse button to a highlighted workspace, **+** or **Background**. If the application captures the mouse, start on the pane frame away from the resize handle. Press **Esc** to cancel. You can also right-click the pane frame and choose **Move to workspace...**. The new tab opens at the end and receives focus. The process keeps its environment and working directory. Herdr sends no input or `cd`. Unpinned native Files and Git follow the focused pane.
+
 ## Move a running agent
 
-Right-click the pane and choose **Move to background** before closing its workspace. Closing a workspace ends the processes still attached there. Moving its last pane to the pool can close the empty workspace. Right-click the destination workspace and choose **Background pool...**, then **Next terminal** if needed and **Attach here**. To end the selected process, choose **Terminate...** and confirm. Older endpoints only show actions they advertise.
+Before closing a workspace, drag the agent to **Background** or right-click its pane and choose **Move to background**. Moving the last pane can close the empty workspace. Click a pooled terminal for **Attach here** or drag it to an existing workspace. You can also right-click the destination and choose **Background pool...**, select a terminal and attach it. **Terminate...** requires confirmation.
+
+The list reflects the active endpoint. Use **↻** or reopen the section to refresh it. Right-click a row for **Terminal details...** or **Copy full terminal ID**. The workspace and tab names describe the last move into the pool. The directory is current or last known on the source host. Older servers may omit these details or lack individual actions.
 
 ```bash
 herdr agent background <pane_id>
@@ -55,6 +65,16 @@ herdr --session review agent takeover <terminal_id> --from default --workspace <
 ```
 
 This transfers exclusive control of an attached or pooled terminal. Both servers need supervision, standard sockets and compatible takeover support. Disconnect direct readers and controllers first. A missing workspace, stale identity or nontransferable integration callbacks can block takeover. Check both sessions with `server terminals --all` before stopping the source, especially after a timeout. Use the new pane ID in the destination. `agent attach --takeover` only replaces a direct controller and cannot be combined with `--workspace`.
+
+## Move a group between local sessions
+
+Right-click a workspace, tab or terminal and choose **Move to session...**. Select a running session or **+ New session...**. To bring in a pooled terminal, right-click the destination workspace and choose **Attach from another session...**. **Copy takeover command** copies a command for an existing destination without running it.
+
+The same host, user, home and supervision requirements apply to every member. Herdr checks the group together and preserves tab order, split ratios, focus and transferable screen history. Separate pooled terminals stay behind. A new workspace gets a new identity. File pins and worktree groups do not transfer. Dependent worktrees can block removal of the source workspace.
+
+After a confirmed local move, Herdr tries to carry over hidden agent settings. Moving a whole workspace into a new one also carries over its hidden setting and sidebar color when possible. A preference error does not undo a successful move.
+
+Open the destination in a separate terminal, for example `herdr --session review`. If the move is interrupted, inspect both sessions before retrying. Recovery may require restarting the indicated server. Never retry a group as separate terminal moves.
 
 ## Snapshot restore
 

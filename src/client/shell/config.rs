@@ -92,6 +92,8 @@ impl ClientShellState {
             .collect::<Vec<_>>();
         remote_collapsed_groups.sort_by(|left, right| left.profile_id.cmp(&right.profile_id));
         let preferences = preferences::ClientChromePreferences {
+            sections: self.sections.prefs.clone(),
+            local_accents: Default::default(),
             activity_width: Some(self.activity_width),
             dock_width: Some(self.dock_width),
             dock_visible: Some(self.dock_visible),
@@ -108,9 +110,18 @@ impl ClientShellState {
             collapsed_groups,
             remote_collapsed_groups,
         };
-        if let Err(error) = preferences::store(path, preferences) {
-            self.set_endpoint_error(error);
-            outcome.repaint = true;
+        match preferences::save_edits(path, &self.config.preferences, preferences) {
+            Ok(saved) => {
+                self.sections
+                    .prefs
+                    .hidden
+                    .clone_from(&saved.sections.hidden);
+                self.config.preferences = saved;
+            }
+            Err(error) => {
+                self.set_endpoint_error(error);
+                outcome.repaint = true;
+            }
         }
     }
 

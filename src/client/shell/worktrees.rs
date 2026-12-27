@@ -527,7 +527,9 @@ impl ClientShellState {
             }
             (
                 PendingEndpointKind::Generic
-                | PendingEndpointKind::Pool { .. }
+                | PendingEndpointKind::Relocation { .. }
+                | PendingEndpointKind::SidebarPool { .. }
+                | PendingEndpointKind::Organization(_)
                 | PendingEndpointKind::ProductAnnouncementDismiss { .. }
                 | PendingEndpointKind::ReleaseNotesDismiss
                 | PendingEndpointKind::PopupCommand

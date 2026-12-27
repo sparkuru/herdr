@@ -4,6 +4,9 @@ mod bindings;
 pub(crate) use bindings::command;
 
 pub(super) fn run_tab_command(args: &[String]) -> std::io::Result<i32> {
+    if args.first().is_some_and(|arg| arg == "move") {
+        return super::organization::Family::Tab.run(&args[1..]);
+    }
     super::run_json_request(bindings::request(args))
 }
 

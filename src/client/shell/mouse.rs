@@ -48,20 +48,6 @@ impl ClientShellState {
         }
     }
 
-    fn set_sidebar_section_from_row(&mut self, row: u16, outcome: &mut ClientShellInput) {
-        let divider = self.hits.sidebar_divider;
-        if divider.height == 0 {
-            return;
-        }
-        let ratio = row.saturating_sub(divider.y) as f32 / divider.height as f32;
-        let ratio = ratio.clamp(0.1, 0.9);
-        if (self.sidebar_section_split - ratio).abs() > f32::EPSILON {
-            self.sidebar_section_split = ratio;
-            self.sidebar_section_split_manual = true;
-            outcome.repaint = true;
-        }
-    }
-
     fn pane_scrollbar_offset(
         hit: &PaneHit,
         row: u16,
@@ -536,7 +522,9 @@ impl ClientShellState {
     }
 
     fn workspace_drop_target_at(&self, point: (u16, u16)) -> Option<(Option<String>, u16)> {
-        if self.hits.workspace_body.height == 0
+        if point.0 < self.hits.workspace_body.x
+            || point.0 >= self.hits.workspace_body.right()
+            || self.hits.workspace_body.height == 0
             || point.1 < self.hits.workspace_body.y.saturating_sub(1)
             || point.1 >= self.hits.new_workspace.y
             || self.hits.workspaces.iter().any(|hit| {
@@ -566,11 +554,7 @@ impl ClientShellState {
             })
             .map(|hit| (Some(hit.workspace_id.clone()), hit.rect.y.saturating_sub(1)))
             .collect::<Vec<_>>();
-        let empty_collapsed_groups = HashSet::new();
-        let collapsed_groups = self
-            .collapsed_groups_for_endpoint(&self.active_endpoint_id)
-            .unwrap_or(&empty_collapsed_groups);
-        let entries = render::workspace_entries(snapshot, collapsed_groups);
+        let entries = self.navigation_workspace_entries(snapshot);
         let last_hit = self
             .hits
             .workspaces
@@ -741,6 +725,16 @@ impl ClientShellState {
                 _ => {}
             }
         }
+        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+            self.cancel_movement(outcome);
+        }
+        if matches!(mouse.kind, MouseEventKind::Down(_)) && self.sections.press.take().is_some() {
+            self.workspace_press = None;
+            self.chrome_drag = None;
+        }
+        if self.sections.pane_press.is_some() && self.pane_move_gesture(mouse, outcome) {
+            return;
+        }
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
         let pointer = (self.config.mouse_capture
@@ -767,6 +761,7 @@ impl ClientShellState {
             && self.config.mouse_capture
             && self.overlay.is_none()
             && self.chrome_drag.is_none()
+            && self.sections.press.is_none()
             && self.outer_focused != Some(false);
         let previous = self
             .sidebar_pointer
@@ -1110,6 +1105,14 @@ impl ClientShellState {
             self.focus_visible_notification(outcome);
             return;
         }
+        if (self.sections.press.is_some() || self.overlay.is_none())
+            && self.sidebar_gesture(mouse, outcome)
+        {
+            if self.overlay.is_some() {
+                self.bind_sidebar_menu(point);
+            }
+            return;
+        }
         if self.handle_mobile_mouse(mouse, outcome) {
             return;
         }
@@ -1140,8 +1143,8 @@ impl ClientShellState {
                     self.set_dock_width_from_column(mouse.column, outcome);
                     return;
                 }
-                Some(ClientChromeDrag::SidebarSection) => {
-                    self.set_sidebar_section_from_row(mouse.row, outcome);
+                Some(ClientChromeDrag::SidebarSection(index)) => {
+                    self.drag_section(*index, mouse.row, outcome);
                     return;
                 }
                 Some(ClientChromeDrag::WorkspaceScrollbar { grab_row_offset }) => {
@@ -1307,6 +1310,7 @@ impl ClientShellState {
                     return;
                 }
                 Some(ClientChromeDrag::Tab { .. }) => {
+                    self.update_tab_destination(point);
                     let insert_index = self.tab_drop_index_at(point);
                     if let Some(ClientChromeDrag::Tab {
                         insert_index: current,
@@ -1357,14 +1361,13 @@ impl ClientShellState {
                     .abs_diff(press.start_column)
                     .max(mouse.row.abs_diff(press.start_row));
                 if delta >= 1 {
-                    if let Some(insert_index) = self.tab_drop_index_at(point) {
-                        self.chrome_drag = Some(ClientChromeDrag::Tab {
-                            tab_id: press.tab_id.clone(),
-                            workspace_id: press.workspace_id.clone(),
-                            insert_index: Some(insert_index),
-                        });
-                        outcome.repaint = true;
-                    }
+                    self.chrome_drag = Some(ClientChromeDrag::Tab {
+                        tab_id: press.tab_id.clone(),
+                        workspace_id: press.workspace_id.clone(),
+                        insert_index: self.tab_drop_index_at(point),
+                    });
+                    self.update_tab_destination(point);
+                    outcome.repaint = true;
                 }
                 return;
             }
@@ -1372,13 +1375,21 @@ impl ClientShellState {
         if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
             if let Some(drag) = self.chrome_drag.take() {
                 self.workspace_press = None;
-                self.tab_press = None;
+                let tab_press = self.tab_press.take();
                 match drag {
                     ClientChromeDrag::Tab {
                         tab_id,
                         workspace_id,
                         ..
                     } => {
+                        let Some(press) = tab_press.filter(|p| self.tab_source_current(p)) else {
+                            outcome.repaint = true;
+                            return;
+                        };
+                        if press.movement.is_some() {
+                            self.finish_tab_move(&press, point, outcome);
+                            return;
+                        }
                         let insert_index = self.tab_drop_index_at(point);
                         let valid_drop = self.snapshot.as_deref().is_some_and(|snapshot| {
                             snapshot.focused_workspace_id.as_deref() == Some(workspace_id.as_str())
@@ -1473,7 +1484,7 @@ impl ClientShellState {
                     }
                     ClientChromeDrag::ActivityWidth
                     | ClientChromeDrag::SidebarWidth
-                    | ClientChromeDrag::SidebarSection
+                    | ClientChromeDrag::SidebarSection(_)
                     | ClientChromeDrag::DockWidth => {
                         self.persist_chrome_preferences(outcome);
                     }
@@ -1491,6 +1502,15 @@ impl ClientShellState {
                 return;
             }
             if let Some(press) = self.tab_press.take() {
+                if !self.tab_source_current(&press)
+                    || !self
+                        .hits
+                        .tabs
+                        .iter()
+                        .any(|(r, id)| id == &press.tab_id && super::contains(*r, point))
+                {
+                    return;
+                }
                 self.push_endpoint_method(
                     crate::api::schema::Method::TabFocus(crate::api::schema::TabTarget {
                         tab_id: press.tab_id,
@@ -1539,6 +1559,10 @@ impl ClientShellState {
                 .find(|(rect, _)| super::contains(*rect, point))
                 .copied();
             match mouse.kind {
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    self.scroll_context_menu(mouse.kind == MouseEventKind::ScrollDown);
+                    outcome.repaint = true;
+                }
                 MouseEventKind::Moved => {
                     if let (Some((_, index)), Some(ClientShellOverlay::ContextMenu(menu))) =
                         (row_hit, self.overlay.as_mut())
@@ -1548,6 +1572,7 @@ impl ClientShellState {
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
+                    self.preview_release = Some(MouseButton::Left);
                     if let Some((_, index)) = row_hit {
                         self.activate_context_menu_item(index, outcome);
                     } else {
@@ -1958,6 +1983,10 @@ impl ClientShellState {
                 if !self.config.mouse_capture {
                     return;
                 }
+                if !self.sidebar_collapsed && self.sidebar_menu(point, outcome) {
+                    self.bind_sidebar_menu(point);
+                    return;
+                }
                 let workspace_id = (!self.sidebar_collapsed)
                     .then(|| self.active_endpoint_workspace_at(point))
                     .flatten();
@@ -2094,9 +2123,7 @@ impl ClientShellState {
                     }
                     return;
                 }
-                if super::contains(self.hits.sidebar_section_divider, point) {
-                    self.chrome_drag = Some(ClientChromeDrag::SidebarSection);
-                    self.set_sidebar_section_from_row(mouse.row, outcome);
+                if self.sidebar_control(point, outcome) {
                     return;
                 }
                 if super::contains(self.hits.workspace_scrollbar, point) {
@@ -2235,6 +2262,9 @@ impl ClientShellState {
                         start_row: mouse.row,
                     });
                 if let Some(workspace_press) = workspace_press {
+                    if !self.sidebar_collapsed {
+                        self.press_sidebar_item(point);
+                    }
                     self.workspace_press = Some(workspace_press);
                     return;
                 }
@@ -2254,6 +2284,13 @@ impl ClientShellState {
                                     .iter()
                                     .find(|tab| tab.tab_id == *tab_id)?;
                                 Some(ClientTabPress {
+                                    source: self.sidebar_item(
+                                        &self.active_endpoint_id,
+                                        sections::SPACES,
+                                        &tab.workspace_id,
+                                    ),
+                                    bounds: self.hits.sidebar_divider,
+                                    movement: None,
                                     tab_id: tab.tab_id.clone(),
                                     workspace_id: tab.workspace_id.clone(),
                                     start_column: mouse.column,
@@ -2266,22 +2303,7 @@ impl ClientShellState {
                     self.tab_press = Some(tab_press);
                     return;
                 }
-                if self.handle_endpoint_agent_click(point, outcome) {
-                    return;
-                }
-                let agent_pane_id = self
-                    .hits
-                    .agents
-                    .iter()
-                    .find(|(rect, _)| super::contains(*rect, point))
-                    .map(|(_, pane_id)| pane_id.clone());
-                if let Some(pane_id) = agent_pane_id {
-                    self.push_endpoint_method(
-                        crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget {
-                            pane_id,
-                        }),
-                        outcome,
-                    );
+                if self.press_sidebar_item(point) {
                     return;
                 }
                 let scrollbar_hit = self
@@ -2356,6 +2378,12 @@ impl ClientShellState {
                     .find(|hit| super::contains(hit.rect, point))
                     .cloned();
                 if let Some(hit) = pane_hit {
+                    if mouse.modifiers == crossterm::event::KeyModifiers::ALT
+                        && !(hit.mouse_reporting && super::contains(hit.inner_rect, point))
+                        && self.press_pane_move(&hit)
+                    {
+                        return;
+                    }
                     if hit.mouse_reporting && super::contains(hit.inner_rect, point) {
                         self.push_pane_mouse_event(&hit, mouse, mouse.modifiers, outcome);
                         self.pane_mouse_gesture = Some(ClientPaneMouseGesture {

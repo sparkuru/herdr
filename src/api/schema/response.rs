@@ -136,6 +136,14 @@ pub enum ResponseResult {
     PaneMove {
         move_result: PaneMoveResult,
     },
+    Relocated {
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        pane_ids: std::collections::BTreeMap<String, String>,
+        changed: bool,
+        workspace_id: String,
+        tab_id: String,
+        pane_id: String,
+    },
     PaneZoom {
         zoom: PaneZoomResult,
     },

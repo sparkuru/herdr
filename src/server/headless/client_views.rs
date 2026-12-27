@@ -230,11 +230,14 @@ impl HeadlessServer {
             Method::CommandInvoke(_)
                 | Method::AgentExport(_)
                 | Method::AgentTakeover(_)
+                | Method::GroupTakeover(_)
                 | Method::AgentAttach(_)
                 | Method::AgentBackground(_)
                 | Method::PaneClose(_)
                 | Method::PaneEditScrollback(_)
                 | Method::PaneMove(_)
+                | Method::PaneRelocate(_)
+                | Method::TabMoveV1(_)
                 | Method::PaneSplit(_)
                 | Method::TabClose(_)
                 | Method::TabCreate(_)
@@ -274,6 +277,7 @@ impl HeadlessServer {
                 | Method::LayoutSetSplitRatio(_)
                 | Method::AgentExport(_)
                 | Method::AgentTakeover(_)
+                | Method::GroupTakeover(_)
                 | Method::AgentAttach(_)
                 | Method::AgentBackground(_)
                 | Method::PaneClose(_)
@@ -286,6 +290,8 @@ impl HeadlessServer {
                 | Method::PaneLinkActivate(_)
                 | Method::PaneLinkResolve(_)
                 | Method::PaneRename(_)
+                | Method::PaneRelocate(_)
+                | Method::TabMoveV1(_)
                 | Method::PaneResize(_)
                 | Method::PaneScroll(_)
                 | Method::PaneClear(_)
@@ -319,12 +325,15 @@ impl HeadlessServer {
                 | Method::LayoutSetSplitRatio(_)
                 | Method::AgentExport(_)
                 | Method::AgentTakeover(_)
+                | Method::GroupTakeover(_)
                 | Method::AgentAttach(_)
                 | Method::AgentBackground(_)
                 | Method::PaneClose(_)
                 | Method::PaneEditScrollback(_)
                 | Method::PaneFocus(_)
                 | Method::PaneFocusDirection(_)
+                | Method::PaneRelocate(_)
+                | Method::TabMoveV1(_)
                 | Method::PaneResize(_)
                 | Method::PaneSplit(_)
                 | Method::PaneSwap(_)
@@ -896,12 +905,17 @@ impl HeadlessServer {
         let create_focus_requested = match &msg.request.method {
             api::schema::Method::WorkspaceCreate(params) => params.focus,
             api::schema::Method::TabCreate(params) => params.focus,
-            api::schema::Method::AgentAttach(_) | api::schema::Method::AgentTakeover(_) => true,
+            api::schema::Method::AgentAttach(_)
+            | api::schema::Method::AgentTakeover(_)
+            | api::schema::Method::GroupTakeover(_) => true,
             _ => false,
         };
         let inspect_plugin_pane_open =
             matches!(&msg.request.method, api::schema::Method::PluginPaneOpen(_));
         let inspect_pane_move = matches!(
+            &msg.request.method,
+            api::schema::Method::TabMoveV1(_) | api::schema::Method::PaneRelocate(_)
+        ) || matches!(
             &msg.request.method,
             api::schema::Method::PaneMove(params) if params.focus
         );
@@ -919,10 +933,11 @@ impl HeadlessServer {
         let proxied_request_succeeded = proxied_result.is_some();
         // Same-tab and zoomed moves succeed without moving or requesting focus.
         let pane_move_focus_succeeded = inspect_pane_move
-            && matches!(
-                &proxied_result,
-                Some(api::schema::ResponseResult::PaneMove { move_result }) if move_result.changed
-            );
+            && match &proxied_result {
+                Some(api::schema::ResponseResult::PaneMove { move_result }) => move_result.changed,
+                Some(api::schema::ResponseResult::Relocated { changed, .. }) => *changed,
+                _ => false,
+            };
         let successful_agent_focus_target = proxied_request_succeeded
             .then(|| {
                 agent_focus_target.as_deref().and_then(|target| {

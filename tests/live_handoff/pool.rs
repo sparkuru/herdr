@@ -52,6 +52,18 @@ fn agent_pool_last_pane_survives_handoff_and_crash_with_one_input_owner() {
         let _guard = test_lock();
         let mut home = Home::new();
         let (old, pid) = home.start("default", true);
+        let info = call(&home, "pane.get", json!({"pane_id":old}));
+        let pane = &info["result"]["pane"];
+        assert_ok(call(
+            &home,
+            "workspace.rename",
+            json!({"workspace_id":pane["workspace_id"],"label":"Source WS"}),
+        ));
+        assert_ok(call(
+            &home,
+            "tab.rename",
+            json!({"tab_id":pane["tab_id"],"label":"Build 日志"}),
+        ));
         home.send(
             "default",
             &old,
@@ -59,6 +71,12 @@ fn agent_pool_last_pane_survives_handoff_and_crash_with_one_input_owner() {
         );
         assert_eq!(wait_for_pid_marker(&home.root.join("ready"), TIMEOUT), pid);
         let terminal = background(&home, &old);
+        let check_origin = |member: &Value| {
+            assert_eq!(member["origin_workspace"], "Source WS");
+            assert_eq!(member["origin_tab"], "Build 日志");
+            assert_eq!(member["cwd"], json!(home.root));
+        };
+        check_origin(&pool(&home)[0]);
         assert_eq!(
             call(&home, "workspace.list", json!({}))["result"]["workspaces"],
             json!([])
@@ -84,7 +102,9 @@ fn agent_pool_last_pane_survives_handoff_and_crash_with_one_input_owner() {
         );
         let _client = home.launch();
         wait_for_api(&home.socket("default"), TIMEOUT);
-        assert_eq!(pool(&home)[0]["terminal_id"], terminal);
+        let restored = pool(&home);
+        assert_eq!(restored[0]["terminal_id"], terminal);
+        check_origin(&restored[0]);
         assert_ok(call(
             &home,
             "pane.report_agent",
@@ -150,6 +170,7 @@ fn agent_pool_workspace_close_retry_and_selective_termination() {
     home.send("default", second, "echo $$ > attached.pid");
     let attached_pid = wait_for_pid_marker(&home.root.join("attached.pid"), TIMEOUT);
     let terminal = background(&home, &old);
+    assert_eq!(pool(&home)[0]["origin_tab"], "1");
     assert_ok(call(&home, "workspace.close", json!({"workspace_id":ws})));
     wait_dead(attached_pid);
     assert!(!home

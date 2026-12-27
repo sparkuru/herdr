@@ -30,6 +30,7 @@ fn shifted(index: usize, removed: usize, remaining: usize) -> usize {
 pub(super) fn detach(
     snapshot: &mut crate::persist::SessionSnapshot,
     raw: u32,
+    refresh_identity: bool,
 ) -> io::Result<PaneSnapshot> {
     let (w, t) = snapshot
         .workspaces
@@ -69,12 +70,32 @@ pub(super) fn detach(
             let n = snapshot.workspaces.len();
             snapshot.active = snapshot.active.filter(|_| n != 0).map(|i| shifted(i, w, n));
             snapshot.selected = shifted(snapshot.selected, w, n);
+            return Ok(saved);
+        }
+    }
+    // Mirror capture_workspace when the first root has moved. A crash
+    // before the next autosave must not restore the departed pane's cwd.
+    if refresh_identity {
+        if let Some(root) = ws
+            .tabs
+            .first()
+            .and_then(|tab| tab.panes.get(&tab.root_pane?))
+        {
+            ws.identity_cwd.clone_from(&root.cwd);
         }
     }
     Ok(saved)
 }
 
 pub(super) fn extract(manifest: &mut HandoffManifest, id: &TerminalId) -> io::Result<Offer> {
+    let offer = extract_member(manifest, id)?;
+    if !manifest.supervisors.is_empty() {
+        reattach::validate_mapping(manifest)?;
+    }
+    Ok(offer)
+}
+
+pub(super) fn extract_member(manifest: &mut HandoffManifest, id: &TerminalId) -> io::Result<Offer> {
     let identity = manifest
         .recovery
         .as_mut()
@@ -84,7 +105,7 @@ pub(super) fn extract(manifest: &mut HandoffManifest, id: &TerminalId) -> io::Re
         .remove(id)
         .ok_or(io::ErrorKind::NotFound)?
     {
-        Some(raw) => (raw, detach(&mut manifest.snapshot, raw)?),
+        Some(raw) => (raw, detach(&mut manifest.snapshot, raw, true)?),
         None => {
             let slot = identity
                 .detached
@@ -116,9 +137,6 @@ pub(super) fn extract(manifest: &mut HandoffManifest, id: &TerminalId) -> io::Re
         .position(|p| p.pane_id == raw)
         .ok_or(io::ErrorKind::InvalidData)?;
     let state = manifest.panes.remove(index);
-    if !manifest.supervisors.is_empty() {
-        reattach::validate_mapping(manifest)?;
-    }
     Ok(Offer {
         ticket,
         pane,
@@ -132,26 +150,8 @@ pub(super) fn mount(
     id: &TerminalId,
     offer: Offer,
 ) -> io::Result<()> {
-    let Offer {
-        mut ticket,
-        pane,
-        mut state,
-    } = offer;
-    let raw = state.pane_id;
-    let identity = manifest
-        .recovery
-        .as_mut()
-        .ok_or(io::ErrorKind::InvalidData)?;
-    if identity.bindings.insert(id.clone(), Some(raw)).is_some()
-        || manifest
-            .supervisors
-            .values()
-            .any(|existing| existing.same_host(&ticket))
-    {
-        return Err(io::Error::other(
-            "terminal already present in target session",
-        ));
-    }
+    let raw = offer.state.pane_id;
+    let pane = bind(manifest, id, offer)?;
     let snapshot = &mut manifest.snapshot;
     let w = snapshot
         .workspaces
@@ -181,12 +181,42 @@ pub(super) fn mount(
     });
     snapshot.active = Some(w);
     snapshot.selected = w;
+    reattach::validate_mapping(manifest)
+}
+
+pub(super) fn bind(
+    manifest: &mut HandoffManifest,
+    id: &TerminalId,
+    offer: Offer,
+) -> io::Result<PaneSnapshot> {
+    let Offer {
+        mut ticket,
+        pane,
+        mut state,
+    } = offer;
+    let raw = state.pane_id;
+    let identity = manifest
+        .recovery
+        .as_mut()
+        .ok_or(io::ErrorKind::InvalidData)?;
+    if identity.bindings.insert(id.clone(), Some(raw)).is_some()
+        || manifest
+            .supervisors
+            .values()
+            .any(|existing| existing.same_host(&ticket))
+    {
+        return Err(io::Error::other(
+            "terminal already present in target session",
+        ));
+    }
     state.initial_history_ansi = None;
     manifest.panes.push(state);
     ticket.generation = ticket
         .generation
         .checked_add(1)
         .ok_or(io::ErrorKind::InvalidData)?;
-    manifest.supervisors.insert(raw, ticket);
-    reattach::validate_mapping(manifest)
+    if manifest.supervisors.insert(raw, ticket).is_some() {
+        return Err(io::Error::other("target supervisor slot collision"));
+    }
+    Ok(pane)
 }

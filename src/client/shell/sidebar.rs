@@ -51,6 +51,7 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
     config: &ClientShellConfig,
     endpoint: &ClientEndpointId,
     presentation: Option<&endpoint_agent_state::EndpointAgentPresentation>,
+    prefs: &sections::Preferences,
     selected_workspace_id: Option<&str>,
     hits: &mut ShellHitMap,
 ) {
@@ -62,6 +63,7 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
     for (index, workspace) in snapshot
         .workspaces
         .iter()
+        .filter(|w| !prefs.hidden(endpoint, sections::SPACES, &w.workspace_id))
         .take(workspace_area.height as usize)
         .enumerate()
     {
@@ -76,9 +78,8 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
         let automatic_background = config
             .auto_space_colors
             .then(|| {
-                super::super::space_colors::background(
-                    endpoint,
-                    &workspace.workspace_id,
+                super::super::space_colors::background_for_index(
+                    config.space_accent(endpoint, &workspace.workspace_id),
                     palette,
                     config.space_color_host,
                     active,
@@ -134,7 +135,7 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
             super::super::space_colors::draw_marker(
                 buffer,
                 rect,
-                super::super::space_colors::accent_index(endpoint, &workspace.workspace_id),
+                config.space_accent(endpoint, &workspace.workspace_id),
             );
         }
         hits.workspaces.push(WorkspaceHit {
@@ -165,6 +166,7 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
     );
     for (index, pane_id) in super::ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
         .into_iter()
+        .filter(|id| prefs.visible_id(endpoint, snapshot, id))
         .take(detail_content.height as usize)
         .enumerate()
     {
@@ -184,9 +186,8 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
         let automatic_background = config
             .auto_space_colors
             .then(|| {
-                super::super::space_colors::background(
-                    endpoint,
-                    &agent.workspace_id,
+                super::super::space_colors::background_for_index(
+                    config.space_accent(endpoint, &agent.workspace_id),
                     palette,
                     config.space_color_host,
                     agent.focused,
@@ -226,7 +227,7 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
             super::super::space_colors::draw_marker(
                 buffer,
                 rect,
-                super::super::space_colors::accent_index(endpoint, &agent.workspace_id),
+                config.space_accent(endpoint, &agent.workspace_id),
             );
         }
         hits.agents.push((rect, pane_id));
@@ -291,21 +292,18 @@ pub(crate) fn render_sidebar(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
-    let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
-    hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
-    section_title(buffer, workspace_area, "spaces", palette);
+    let (body, detail_area, workspace_area) = sections::draw(buffer, area, state, config, hits);
 
-    let entries = workspace_entries(snapshot, state.collapsed_groups);
-    let body = Rect::new(
-        workspace_area.x,
-        workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
-        workspace_area.width,
-        workspace_area
-            .height
-            .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
-    );
+    let entries = if body.is_empty() {
+        Vec::new()
+    } else {
+        visible_workspace_entries(
+            snapshot,
+            state.collapsed_groups,
+            &state.sections.prefs,
+            state.active_endpoint_id,
+        )
+    };
     hits.workspace_body = body;
     let row_heights = entries
         .iter()
@@ -388,9 +386,8 @@ pub(crate) fn render_sidebar(
         let automatic_background = config
             .auto_space_colors
             .then(|| {
-                super::super::space_colors::background(
-                    state.active_endpoint_id,
-                    &workspace.workspace_id,
+                super::super::space_colors::background_for_index(
+                    config.space_accent(state.active_endpoint_id, &workspace.workspace_id),
                     palette,
                     config.space_color_host,
                     selected || (workspace.focused && state.selected_workspace_id.is_none()),
@@ -434,10 +431,7 @@ pub(crate) fn render_sidebar(
             super::super::space_colors::draw_marker(
                 buffer,
                 rect,
-                super::super::space_colors::accent_index(
-                    state.active_endpoint_id,
-                    &workspace.workspace_id,
-                ),
+                config.space_accent(state.active_endpoint_id, &workspace.workspace_id),
             );
         }
         hits.workspaces.push(WorkspaceHit {
@@ -461,7 +455,7 @@ pub(crate) fn render_sidebar(
 
     if let Some(row) = state
         .workspace_drop_indicator_row
-        .filter(|row| *row >= workspace_area.y.saturating_add(1) && *row < body.bottom())
+        .filter(|row| *row >= body.y.saturating_sub(1) && *row < body.bottom())
     {
         put_text(
             buffer,
@@ -473,9 +467,9 @@ pub(crate) fn render_sidebar(
         );
     }
 
-    if config.mouse_capture && menu_in_activity {
+    if config.mouse_capture && !workspace_area.is_empty() && menu_in_activity {
         render_new_workspace_button(buffer, workspace_area, hits, palette);
-    } else if config.mouse_capture {
+    } else if config.mouse_capture && !workspace_area.is_empty() {
         let footer_y = workspace_area.bottom().saturating_sub(1);
         hits.new_workspace = Rect::new(
             workspace_area.x,
@@ -542,6 +536,7 @@ pub(crate) fn render_sidebar(
             .find(|endpoint| endpoint.endpoint_id == *state.active_endpoint_id)
             .map(|endpoint| &endpoint.agent_presentation),
         state.agent_scroll,
+        state.sections,
         hits,
     );
 
@@ -568,8 +563,34 @@ pub(crate) fn workspace_entries(
     snapshot: &ClientShellSnapshot,
     collapsed_groups: &HashSet<String>,
 ) -> Vec<WorkspaceEntry> {
+    grouped_entries(snapshot, collapsed_groups, |_| true)
+}
+
+pub(in crate::client::shell) fn visible_workspace_entries(
+    snapshot: &ClientShellSnapshot,
+    collapsed_groups: &HashSet<String>,
+    prefs: &sections::Preferences,
+    endpoint: &ClientEndpointId,
+) -> Vec<WorkspaceEntry> {
+    grouped_entries(snapshot, collapsed_groups, |w| {
+        !prefs.hidden(endpoint, sections::SPACES, &w.workspace_id)
+    })
+}
+
+// Filter before grouping so hiding the only parent cannot strand its children
+// behind a collapsed worktree control that is no longer visible.
+fn grouped_entries(
+    snapshot: &ClientShellSnapshot,
+    collapsed_groups: &HashSet<String>,
+    visible: impl Fn(&ClientShellWorkspace) -> bool,
+) -> Vec<WorkspaceEntry> {
     let mut members = HashMap::<&str, Vec<usize>>::new();
-    for (index, workspace) in snapshot.workspaces.iter().enumerate() {
+    let workspaces = snapshot
+        .workspaces
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| visible(w));
+    for (index, workspace) in workspaces.clone() {
         if let Some(worktree) = &workspace.worktree {
             members.entry(&worktree.key).or_default().push(index);
         }
@@ -593,7 +614,7 @@ pub(crate) fn workspace_entries(
         .collect::<HashSet<_>>();
     let mut emitted = HashSet::<&str>::new();
     let mut entries = Vec::new();
-    for (index, workspace) in snapshot.workspaces.iter().enumerate() {
+    for (index, workspace) in workspaces {
         let Some(worktree) = workspace
             .worktree
             .as_ref()

@@ -81,28 +81,6 @@ impl ClientShellState {
         true
     }
 
-    pub(super) fn handle_endpoint_agent_click(
-        &mut self,
-        point: (u16, u16),
-        outcome: &mut ClientShellInput,
-    ) -> bool {
-        let Some((endpoint_id, pane_id)) = self
-            .hits
-            .endpoint_agents
-            .iter()
-            .find(|(rect, _, _)| super::contains(*rect, point))
-            .map(|(_, endpoint_id, pane_id)| (endpoint_id.clone(), pane_id.clone()))
-        else {
-            return false;
-        };
-        self.focus_or_activate(
-            endpoint_id,
-            ClientEndpointFocusTarget::Pane(pane_id),
-            outcome,
-        );
-        true
-    }
-
     pub(super) fn handle_endpoint_navigation(
         &mut self,
         action: crate::input::KeybindAction,
@@ -128,12 +106,23 @@ impl ClientShellState {
                             render::workspace_entries(snapshot, &HashSet::new())
                                 .into_iter()
                                 .filter_map(|entry| {
-                                    snapshot.workspaces.get(entry.index).map(|workspace| {
-                                        (
-                                            endpoint.endpoint_id.clone(),
-                                            workspace.workspace_id.clone(),
-                                        )
-                                    })
+                                    snapshot
+                                        .workspaces
+                                        .get(entry.index)
+                                        .filter(|w| {
+                                            self.mobile_layout_active()
+                                                || !self.sections.prefs.hidden(
+                                                    &endpoint.endpoint_id,
+                                                    sections::SPACES,
+                                                    &w.workspace_id,
+                                                )
+                                        })
+                                        .map(|workspace| {
+                                            (
+                                                endpoint.endpoint_id.clone(),
+                                                workspace.workspace_id.clone(),
+                                            )
+                                        })
                                 })
                                 .collect()
                         })
@@ -170,11 +159,24 @@ impl ClientShellState {
             action,
             KeybindAction::PreviousAgent | KeybindAction::NextAgent | KeybindAction::FocusAgent(_)
         ) {
-            let agents = super::aggregate_navigation::online_agent_targets(
+            let mut agents = super::aggregate_navigation::online_agent_targets(
                 &self.endpoints,
                 &self.active_endpoint_id,
                 self.config.agent_panel_sort,
             );
+            if !self.mobile_layout_active() {
+                agents.retain(|target| {
+                    self.endpoints
+                        .iter()
+                        .find(|e| e.endpoint_id == target.endpoint_id)
+                        .and_then(|e| e.snapshot.as_deref())
+                        .is_some_and(|s| {
+                            self.sections
+                                .prefs
+                                .visible_id(&target.endpoint_id, s, &target.pane_id)
+                        })
+                });
+            }
             if agents.is_empty() {
                 return true;
             }

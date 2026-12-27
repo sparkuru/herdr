@@ -22,8 +22,19 @@ impl TerminalId {
         Self(format!("term_{a:016x}{b:016x}{counter:016x}"))
     }
 
+    /// Display only. Resolve collisions against the source before acting.
+    pub(crate) fn short(id: &str) -> &str {
+        id.strip_prefix("term_")
+            .and_then(|suffix| suffix.get(..8))
+            .unwrap_or(id)
+    }
+
     pub(crate) fn valid(&self) -> bool {
-        self.0.strip_prefix("term_").is_some_and(|suffix| {
+        Self::valid_str(&self.0)
+    }
+
+    pub(crate) fn valid_str(id: &str) -> bool {
+        id.strip_prefix("term_").is_some_and(|suffix| {
             !suffix.is_empty()
                 && suffix.len() <= 48
                 && suffix.bytes().all(|b| b.is_ascii_hexdigit())

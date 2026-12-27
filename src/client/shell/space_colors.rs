@@ -145,6 +145,18 @@ pub(super) fn background_available(palette: &Palette, host: ColorHost) -> bool {
     background_base(palette, host).is_some()
 }
 
+impl super::ClientShellConfig {
+    pub(super) fn space_accent(&self, endpoint: &ClientEndpointId, id: &str) -> usize {
+        if endpoint.is_local() {
+            if let Some(index) = self.preferences.local_accents.get(id) {
+                return *index;
+            }
+        }
+        accent_index(endpoint, id)
+    }
+}
+
+#[cfg(test)]
 pub(super) fn background(
     endpoint: &ClientEndpointId,
     workspace_id: &str,

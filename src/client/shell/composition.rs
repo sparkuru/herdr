@@ -21,6 +21,29 @@ fn restore_mode_bar(
 
 impl ClientShellState {
     fn render_control_hover(&self, buffer: &mut Buffer) {
+        if let Some(row) = self.movement_highlight() {
+            buffer.set_style(
+                row,
+                Style::default()
+                    .bg(self.config.palette.active_row_bg)
+                    .fg(self.config.palette.accent),
+            );
+            return;
+        }
+        if let Some(press) = self.sections.press.as_ref() {
+            if let Some(row) = press
+                .over
+                .filter(|_| self.overlay.is_none() && self.hits.sidebar_divider == press.bounds)
+            {
+                buffer.set_style(
+                    row,
+                    Style::default()
+                        .bg(self.config.palette.active_row_bg)
+                        .fg(self.config.palette.accent),
+                );
+            }
+            return;
+        }
         if self.overlay.is_some() || self.chrome_drag.is_some() || self.outer_focused == Some(false)
         {
             return;
@@ -29,15 +52,16 @@ impl ClientShellState {
             return;
         };
         let rect = match control {
+            HoverControl::Section(rect) => rect,
             HoverControl::Divider(rect) => {
                 if render::control_at(&self.hits, point) == Some(control) {
-                    buffer.set_style(rect, Style::default().fg(self.config.palette.overlay1));
+                    buffer.set_style(rect, Style::default().fg(self.config.palette.accent));
                 }
                 return;
             }
             HoverControl::AgentSort => {
-                let row = self.hits.agent_sort_toggle;
-                if super::contains(row, point) {
+                let row = self.hits.sections.headings[sections::AGENTS];
+                if super::contains(row, point) && !self.hits.agent_sort_toggle.is_empty() {
                     let label = match self.config.agent_panel_sort {
                         crate::config::AgentPanelSortConfig::Spaces => "grouped",
                         crate::config::AgentPanelSortConfig::Priority => "priority",
@@ -140,6 +164,7 @@ impl ClientShellState {
             reveal_focused_workspace: &mut self.reveal_focused_workspace,
             reveal_focused_tab: &mut self.reveal_focused_tab,
             sidebar_collapsed: false,
+            sections: &self.sections,
             sidebar_section_split: self.sidebar_section_split,
             tab_drag_insert_index: None,
             selected_workspace_id: self
@@ -351,6 +376,7 @@ impl ClientShellState {
                 reveal_focused_workspace: &mut self.reveal_focused_workspace,
                 reveal_focused_tab: &mut self.reveal_focused_tab,
                 sidebar_collapsed: self.sidebar_collapsed,
+                sections: &self.sections,
                 sidebar_section_split: self.sidebar_section_split,
                 tab_drag_insert_index,
                 selected_workspace_id: self

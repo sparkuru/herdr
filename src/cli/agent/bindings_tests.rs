@@ -163,7 +163,7 @@ fn agent_projection_rename_and_local_adapters() {
     let Operation::Attach(params) = parse(&["attach", "opaque", "--takeover"]).unwrap() else {
         panic!("attach")
     };
-    assert_eq!(params.target, "opaque");
+    assert_eq!(params.target.as_deref(), Some("opaque"));
     assert!(params.takeover);
     let Operation::Explain(params) = parse(&[
         "explain",
@@ -223,4 +223,48 @@ fn agent_pool_attach_keeps_direct_takeover_separate() {
     assert!(!mount.takeover);
     assert!(parse(&["attach", "term_1", "--takeover", "--workspace", "w1"]).is_err());
     assert!(parse(&["attach", "term_1", "--workspace"]).is_err());
+}
+
+#[test]
+fn agent_pool_selection_requires_explicit_intent_and_destination() {
+    assert!(matches!(
+        parse(&["terminate", "--interactive"]),
+        Ok(Operation::Terminate(None))
+    ));
+    let Operation::Attach(attach) = parse(&["attach", "--interactive", "--workspace=w2"]).unwrap()
+    else {
+        panic!("expected attach");
+    };
+    assert_eq!(attach.workspace.as_deref(), Some("w2"));
+    assert!(attach.target.is_none());
+    let Operation::Takeover(pick) =
+        parse(&["takeover", "--workspace=w1", "--interactive"]).unwrap()
+    else {
+        panic!("expected takeover");
+    };
+    assert!(pick.from.is_none() && pick.terminal_id.is_none());
+    let Operation::Takeover(named) =
+        parse(&["takeover", "0123abcd", "--from=default", "--workspace=w1"]).unwrap()
+    else {
+        panic!("expected takeover");
+    };
+    assert_eq!(named.from.as_deref(), Some("default"));
+    assert_eq!(named.terminal_id.as_deref(), Some("0123abcd"));
+    for args in [
+        vec!["terminate"],
+        vec!["terminate", "deadbeef", "--interactive"],
+        vec!["attach", "--interactive"],
+        vec!["attach", "--interactive", "--workspace=w1", "--takeover"],
+        vec!["takeover", "--interactive"],
+        vec!["takeover", "deadbeef", "--workspace=w1"],
+        vec![
+            "takeover",
+            "deadbeef",
+            "--from=a",
+            "--from=b",
+            "--workspace=w1",
+        ],
+    ] {
+        assert!(parse(&args).is_err(), "{args:?}");
+    }
 }

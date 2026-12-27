@@ -35,6 +35,10 @@ pub struct SessionSnapshot {
 pub struct PoolSnapshot {
     #[serde(flatten)]
     pub terminal: PaneSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_tab: Option<String>,
     // Only same-boot imports can still have the original callback environment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
@@ -346,6 +350,8 @@ pub fn capture(
             id.clone(),
             PoolSnapshot {
                 terminal: saved,
+                origin_workspace: None,
+                origin_tab: None,
                 aliases: Vec::new(),
             },
         );

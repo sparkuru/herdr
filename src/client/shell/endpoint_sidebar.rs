@@ -22,6 +22,12 @@ pub(super) fn render_collapsed(
     let palette = &config.palette;
     super::render::render_sidebar_background(buffer, area, palette);
     let (workspace_area, divider_y, detail_area) = super::sidebar::collapsed_sidebar_sections(area);
+    let visible = |endpoint: &ClientEndpointId, w: &ClientShellWorkspace| {
+        !state
+            .sections
+            .prefs
+            .hidden(endpoint, sections::SPACES, &w.workspace_id)
+    };
     let mut total_rows = 0usize;
     let mut selected_row = None;
     let reveal = std::mem::take(state.reveal_navigation_workspace);
@@ -39,11 +45,16 @@ pub(super) fn render_collapsed(
                     selected_row = snapshot
                         .workspaces
                         .iter()
+                        .filter(|w| visible(&endpoint.endpoint_id, w))
                         .position(|workspace| workspace.workspace_id == target.workspace_id)
                         .map(|index| total_rows + index);
                 }
             }
-            total_rows += snapshot.workspaces.len();
+            total_rows += snapshot
+                .workspaces
+                .iter()
+                .filter(|w| visible(&endpoint.endpoint_id, w))
+                .count();
         }
     }
     let height = usize::from(workspace_area.height);
@@ -121,7 +132,11 @@ pub(super) fn render_collapsed(
         let Some(snapshot) = endpoint.snapshot.as_deref() else {
             continue;
         };
-        for workspace in &snapshot.workspaces {
+        for workspace in snapshot
+            .workspaces
+            .iter()
+            .filter(|w| visible(&endpoint.endpoint_id, w))
+        {
             if skip > 0 {
                 skip -= 1;
                 continue;
@@ -143,9 +158,8 @@ pub(super) fn render_collapsed(
             let automatic_background = config
                 .auto_space_colors
                 .then(|| {
-                    super::space_colors::background(
-                        &endpoint.endpoint_id,
-                        &workspace.workspace_id,
+                    super::space_colors::background_for_index(
+                        config.space_accent(&endpoint.endpoint_id, &workspace.workspace_id),
                         palette,
                         config.space_color_host,
                         active,
@@ -212,10 +226,7 @@ pub(super) fn render_collapsed(
                 super::space_colors::draw_marker(
                     buffer,
                     rect,
-                    super::space_colors::accent_index(
-                        &endpoint.endpoint_id,
-                        &workspace.workspace_id,
-                    ),
+                    config.space_accent(&endpoint.endpoint_id, &workspace.workspace_id),
                 );
             }
             hits.workspaces.push(WorkspaceHit {
@@ -244,6 +255,7 @@ pub(super) fn render_collapsed(
         state.endpoints,
         state.active_endpoint_id,
         config,
+        &state.sections.prefs,
         hits,
     );
     hits.sidebar_toggle = if area.is_empty() || workspace_area.width == 0 {
@@ -282,11 +294,7 @@ pub(super) fn render_expanded(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
-    let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
-    hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
-    render::section_title(buffer, workspace_area, "machines", palette);
+    let (body, detail_area, workspace_area) = sections::draw(buffer, area, state, config, hits);
 
     let empty_collapsed_groups = HashSet::new();
 
@@ -299,6 +307,9 @@ pub(super) fn render_expanded(
     }
     let mut rows = Vec::new();
     for (endpoint_index, endpoint) in state.endpoints.iter().enumerate() {
+        if body.is_empty() {
+            break;
+        }
         rows.push(Row::Endpoint(endpoint_index));
         if state.collapsed_endpoints.contains(&endpoint.endpoint_id) {
             continue;
@@ -307,23 +318,20 @@ pub(super) fn render_expanded(
             let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                 .unwrap_or(&empty_collapsed_groups);
             rows.extend(
-                super::sidebar::workspace_entries(snapshot, collapsed_groups)
-                    .into_iter()
-                    .map(|entry| Row::Workspace {
-                        endpoint: endpoint_index,
-                        entry,
-                    }),
+                super::sidebar::visible_workspace_entries(
+                    snapshot,
+                    collapsed_groups,
+                    &state.sections.prefs,
+                    &endpoint.endpoint_id,
+                )
+                .into_iter()
+                .map(|entry| Row::Workspace {
+                    endpoint: endpoint_index,
+                    entry,
+                }),
             );
         }
     }
-    let body = Rect::new(
-        workspace_area.x,
-        workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
-        workspace_area.width,
-        workspace_area
-            .height
-            .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
-    );
     hits.workspace_body = body;
     let row_heights = rows
         .iter()
@@ -495,9 +503,8 @@ pub(super) fn render_expanded(
                 let automatic_background = config
                     .auto_space_colors
                     .then(|| {
-                        super::space_colors::background(
-                            &endpoint.endpoint_id,
-                            &workspace.workspace_id,
+                        super::space_colors::background_for_index(
+                            config.space_accent(&endpoint.endpoint_id, &workspace.workspace_id),
                             palette,
                             config.space_color_host,
                             selected
@@ -551,10 +558,7 @@ pub(super) fn render_expanded(
                     super::space_colors::draw_marker(
                         buffer,
                         rect,
-                        super::space_colors::accent_index(
-                            &endpoint.endpoint_id,
-                            &workspace.workspace_id,
-                        ),
+                        config.space_accent(&endpoint.endpoint_id, &workspace.workspace_id),
                     );
                 }
                 hits.workspaces.push(WorkspaceHit {
@@ -576,9 +580,9 @@ pub(super) fn render_expanded(
         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
     }
 
-    if config.mouse_capture && menu_in_activity {
+    if config.mouse_capture && !workspace_area.is_empty() && menu_in_activity {
         super::sidebar::render_new_workspace_button(buffer, workspace_area, hits, palette);
-    } else if config.mouse_capture {
+    } else if config.mouse_capture && !workspace_area.is_empty() {
         let footer_y = workspace_area.bottom().saturating_sub(1);
         let label = format!(" new · {}", active_endpoint_label(state));
         hits.new_workspace = Rect::new(
@@ -623,6 +627,7 @@ pub(super) fn render_expanded(
         state.active_endpoint_id,
         config,
         state.agent_scroll,
+        state.sections,
         hits,
     );
     if menu_in_activity {

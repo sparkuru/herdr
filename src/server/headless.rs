@@ -3087,6 +3087,7 @@ impl HeadlessServer {
             &msg.request.method,
             api::schema::Method::AgentTakeoverProbe(_)
                 | api::schema::Method::AgentTakeover(_)
+                | api::schema::Method::GroupTakeover(_)
                 | api::schema::Method::AgentExport(_)
         ) {
             return self.handle_takeover(msg);

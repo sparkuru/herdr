@@ -725,6 +725,83 @@ mod tests {
     }
 
     #[test]
+    fn workspace_files_local_snapshot_retires_stale_context_and_respects_pins() {
+        use crate::client::file_connection::FileConnection;
+        use crate::protocol::files::{self, Action, Payload, Reply};
+
+        fn project(
+            files: &mut FileConnection,
+            shell: &mut ClientShellState,
+            pane: &str,
+            cwd: &str,
+        ) {
+            let mut current = snapshot("w1", "t1");
+            current.focused_pane_id = Some(pane.into());
+            current.panes.push(crate::protocol::ClientShellPane {
+                pane_id: pane.into(),
+                workspace_id: "w1".into(),
+                tab_id: "t1".into(),
+                label: None,
+                cwd: Some(cwd.into()),
+                foreground_cwd: None,
+                focused: true,
+                right_click_passthrough: false,
+            });
+            shell.set_snapshot(Box::new(current));
+            files.snapshot_changed(shell);
+        }
+
+        let (_, mut shell, _, sent) = fixture();
+        let mut caps = files::CAPABILITIES.map(String::from).to_vec();
+        caps.push(files::LOCAL_CAPABILITY.into());
+        let mut endpoints = EndpointRegistry::new(
+            Capture(sent.clone()),
+            7,
+            EndpointNegotiation::new(Vec::new(), caps),
+        );
+        let mut files = FileConnection::default();
+        files.browser.set_local(true);
+        let mut setup = ClientShellInput::default();
+        shell.set_dock_available(true, &mut setup);
+        shell.set_dock_visible(true, &mut setup);
+        let last_context = || {
+            let messages = sent.lock().unwrap();
+            let ClientMessage::EndpointControl { kind, data } = messages.last().unwrap() else {
+                panic!("expected file request");
+            };
+            assert_eq!(kind, files::REQUEST);
+            let request: files::Request = serde_json::from_str(data).unwrap();
+            assert!(matches!(request.action, Action::LocalContext));
+            request.id
+        };
+        let pinned = |id| Reply {
+            id,
+            result: Ok(Payload::Context {
+                token: 42,
+                root: "/pinned".into(),
+                pinned: true,
+            }),
+        };
+
+        project(&mut files, &mut shell, "a", "/repo");
+        files.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        let old = last_context();
+        project(&mut files, &mut shell, "a", "/plain");
+        files.receive(7, pinned(old));
+        files.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        let fresh = last_context();
+        assert_ne!(fresh, old);
+        files.receive(7, pinned(fresh));
+        let revision = files.browser.revision();
+        project(&mut files, &mut shell, "a", "/repo");
+        assert_eq!(files.browser.revision(), revision);
+        project(&mut files, &mut shell, "b", "/repo");
+        assert_ne!(files.browser.revision(), revision);
+        files.reconcile(&mut shell, &mut endpoints, (106, 30), false);
+        assert_ne!(last_context(), fresh);
+    }
+
+    #[test]
     fn local_capability_opens_installed_entry_and_rejects_old_connections() {
         let (mut host, mut shell, mut endpoints, sent) = fixture();
         host.reconcile(&mut shell, &mut endpoints, (106, 30), false);

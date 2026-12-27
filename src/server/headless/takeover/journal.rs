@@ -8,11 +8,35 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 mod reboot;
+mod rollback;
 
 const JOURNAL: &str = "takeover-v1";
 const LIMIT: usize = 16 * 1024 * 1024;
 
+fn sync(dir: &Path, phase: &str) -> io::Result<()> {
+    if cfg!(debug_assertions)
+        && std::env::var("HERDR_TEST_HANDOFF_IMPORT_FAIL").as_deref() == Ok(phase)
+    {
+        return Err(io::Error::other("injected takeover directory sync failure"));
+    }
+    platform::sync_parent_directory(dir)
+}
+
 pub(super) fn write(name: &str, value: &impl Serialize) -> io::Result<()> {
+    sync(&replace(name, value)?, "takeover_record_sync")
+}
+
+pub(super) fn ready(exchange: &Exchange, value: &impl Serialize) -> io::Result<()> {
+    let dir = replace(&exchange.file("ready"), value)?;
+    // Ready is a transient signal. Once visible it cannot be cancelled:
+    // even on sync failure the target must wait behind the coordinator.
+    if let Err(error) = sync(&dir, "takeover_ready_sync") {
+        tracing::warn!(%error, "ready visible, awaiting durable takeover decision");
+    }
+    Ok(())
+}
+
+fn replace(name: &str, value: &impl Serialize) -> io::Result<PathBuf> {
     let dir = batch::directory()?;
     let bytes = serde_json::to_vec(value)?;
     if bytes.len() > LIMIT * 2 + 65536 {
@@ -24,7 +48,7 @@ pub(super) fn write(name: &str, value: &impl Serialize) -> io::Result<()> {
     platform::replace_file(&path, &dir.join(name)).inspect_err(|_| {
         let _ = fs::remove_file(&path);
     })?;
-    platform::sync_parent_directory(&dir)
+    Ok(dir)
 }
 
 pub(super) fn read<T: serde::de::DeserializeOwned>(name: &str) -> io::Result<T> {
@@ -41,6 +65,7 @@ pub(super) fn read<T: serde::de::DeserializeOwned>(name: &str) -> io::Result<T> 
 pub(super) fn remove(name: &str) -> io::Result<()> {
     let dir = batch::directory()?;
     match fs::remove_file(dir.join(name)) {
+        Ok(()) if name.starts_with(JOURNAL) => sync(&dir, "takeover_remove_sync"),
         Ok(()) => platform::sync_parent_directory(&dir),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
@@ -57,12 +82,28 @@ pub(super) struct Progress {
 }
 
 #[derive(Serialize, Deserialize)]
+pub(super) struct Member {
+    pub terminal: TerminalId,
+    pub ticket: Ticket,
+    pub connection: u64,
+}
+
+// Keep single-terminal journals readable in both directions. An older
+// coordinator must reject a group before interpreting its first member.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Connections {
+    Single(u64),
+    Group { first: u64, rest: Vec<Member> },
+}
+
+#[derive(Serialize, Deserialize)]
 pub(super) struct Decision {
     #[serde(default)]
     pub progress: Progress,
     pub request: Reservation,
     pub ticket: Ticket,
-    pub connection: u64,
+    pub connection: Connections,
     pub source: HandoffManifest,
     pub target: HandoffManifest,
 }
@@ -73,22 +114,29 @@ impl Decision {
         let dir = batch::directory()?;
         // Both participants have reconciled under the coordinator. A remaining
         // journal belongs to another pair and must never be overwritten.
-        self.progress.name = if dir.join(JOURNAL).try_exists()? {
+        let name = if dir.join(JOURNAL).try_exists()? {
             format!("{JOURNAL}-{}", self.request.transaction)
         } else {
             JOURNAL.to_owned()
         };
-        if dir.join(&self.progress.name).try_exists()? {
+        if dir.join(&name).try_exists()? {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         self.progress.before = Some(reboot::fingerprints(&self.request)?);
-        write(&self.progress.name, self)
+        let dir = replace(&name, self)?;
+        self.progress.name = name;
+        sync(&dir, "takeover_prepare_sync")
+    }
+
+    // Before rename a rejected preflight can resume its original readers.
+    // After rename only a fenced replay may retire the visible decision.
+    pub fn published(&self) -> bool {
+        !self.progress.name.is_empty()
     }
 
     fn validate(&self) -> io::Result<()> {
         let source = self.request.source_api()?;
         let target = self.request.target_api()?;
-        let id = &self.request.terminal;
         for (path, manifest) in [(&source, &self.source), (&target, &self.target)] {
             let identity = manifest
                 .recovery
@@ -106,9 +154,31 @@ impl Decision {
                 reattach::validate_mapping(manifest)?;
             }
         }
-        let ticket = self.next_ticket()?;
-        if source == target
-            || !id.valid()
+        if source == target {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut seen = HashSet::new();
+        for (id, ticket, _) in self.members() {
+            if !seen.insert(id) {
+                return Err(io::Error::other("duplicate takeover terminal"));
+            }
+            self.validate_member(id, ticket)?;
+        }
+        Ok(())
+    }
+
+    fn members(&self) -> impl Iterator<Item = (&TerminalId, &Ticket, u64)> {
+        let (first, rest) = match &self.connection {
+            Connections::Single(peer) => (*peer, &[][..]),
+            Connections::Group { first, rest } => (*first, rest.as_slice()),
+        };
+        std::iter::once((&self.request.terminal, &self.ticket, first))
+            .chain(rest.iter().map(|m| (&m.terminal, &m.ticket, m.connection)))
+    }
+
+    fn validate_member(&self, id: &TerminalId, original: &Ticket) -> io::Result<()> {
+        let ticket = self.next_ticket(id)?;
+        if !id.valid()
             || !self.target.snapshot.workspaces.iter().any(|ws| {
                 ws.id.as_ref() == Some(&self.request.workspace)
                     && ws.tabs.iter().any(|tab| {
@@ -117,10 +187,10 @@ impl Decision {
                             .any(|p| p.terminal_id.as_ref() == Some(id))
                     })
             })
-            || !ticket.same_host(&self.ticket)
-            || Some(ticket.generation) != self.ticket.generation.checked_add(1)
-            || ticket.pid != self.ticket.pid
-            || ticket.cursor != self.ticket.cursor
+            || !ticket.same_host(original)
+            || Some(ticket.generation) != original.generation.checked_add(1)
+            || ticket.pid != original.pid
+            || ticket.cursor != original.cursor
             || self
                 .source
                 .supervisors
@@ -137,12 +207,12 @@ impl Decision {
         Ok(())
     }
 
-    fn next_ticket(&self) -> io::Result<&Ticket> {
+    fn next_ticket(&self, id: &TerminalId) -> io::Result<&Ticket> {
         let raw = self
             .target
             .recovery
             .as_ref()
-            .and_then(|r| r.bindings.get(&self.request.terminal))
+            .and_then(|r| r.bindings.get(id))
             .copied()
             .flatten()
             .ok_or(io::ErrorKind::InvalidData)?;
@@ -152,20 +222,6 @@ impl Decision {
             .ok_or(io::ErrorKind::InvalidData.into())
     }
 
-    pub fn committed(&self) -> io::Result<bool> {
-        let status = self.ticket.inspect()?;
-        if status.generation == self.ticket.generation {
-            return Ok(false);
-        }
-        if status.generation != self.next_ticket()?.generation
-            || status.owner.is_some_and(|owner| owner != self.connection)
-            || status.exit.is_some()
-        {
-            return Err(io::Error::other("takeover controller changed unexpectedly"));
-        }
-        Ok(true)
-    }
-
     pub fn finish(&mut self, committed: bool) -> io::Result<()> {
         if !committed && self.progress.confirmed {
             return Err(io::Error::other("takeover generation regressed"));
@@ -173,11 +229,13 @@ impl Decision {
         if committed {
             if !self.progress.confirmed {
                 self.progress.confirmed = true;
-                write(&self.progress.name, self)?;
+                let dir = replace(&self.progress.name, self)?;
+                sync(&dir, "takeover_confirm_sync")?;
             }
             let target = self.request.target_api()?;
-            let ticket = self.next_ticket()?;
-            ticket.publish_owner(&target)?;
+            for (id, _, _) in self.members() {
+                self.next_ticket(id)?.publish_owner(&target)?;
+            }
             persist(&self.request.target, &self.target)?;
             persist(&self.request.source, &self.source)?;
         }
@@ -194,7 +252,13 @@ fn persist(name: &str, manifest: &HandoffManifest) -> io::Result<()> {
     let data = (!manifest.supervisors.is_empty())
         .then(|| serde_json::to_vec(manifest))
         .transpose()?;
-    runtime::save_for(&socket, data.as_deref())
+    runtime::save_for(&socket, data.as_deref())?;
+    // Removal of the last supervisor checkpoint also needs a directory fence.
+    if data.is_none() {
+        let dir = runtime::records_dir(&socket)?.ok_or(io::ErrorKind::NotFound)?;
+        sync(&dir, "takeover_source_sync")?;
+    }
+    Ok(())
 }
 
 fn layout_path(name: &str) -> io::Result<PathBuf> {
@@ -218,7 +282,7 @@ fn save_layout(name: &str, snapshot: &crate::persist::SessionSnapshot) -> io::Re
         out.sync_all()?;
         drop(out);
         platform::replace_file(&tmp, &path)?;
-        platform::sync_parent_directory(dir)
+        sync(dir, "takeover_layout_sync")
     })();
     result.inspect_err(|_| {
         let _ = fs::remove_file(tmp);
@@ -228,6 +292,8 @@ fn save_layout(name: &str, snapshot: &crate::persist::SessionSnapshot) -> io::Re
 #[derive(Deserialize)]
 struct Header {
     request: Participants,
+    #[serde(default)]
+    rollback: bool,
 }
 
 #[derive(Deserialize)]
@@ -251,8 +317,12 @@ impl Participants {
 // The caller holds the coordinator. Read only the participants before checking
 // socket ancestors or decoding tickets, which may fail for an unrelated pair.
 pub(in crate::server) fn reconcile_takeover(path: &Path) -> io::Result<()> {
+    // Another participant may have renamed a decision or unlinked it
+    // before failing its directory sync. Fence that view before reuse.
+    let dir = batch::directory()?;
+    platform::sync_parent_directory(&dir)?;
     let mut pending = None;
-    for item in fs::read_dir(batch::directory()?)? {
+    for item in fs::read_dir(dir)? {
         let name = item?.file_name();
         let Some(name) = name.to_str() else { continue };
         if name != JOURNAL && !name.starts_with("takeover-v1-term_") {
@@ -266,6 +336,9 @@ pub(in crate::server) fn reconcile_takeover(path: &Path) -> io::Result<()> {
         }
     }
     let Some(name) = pending else { return Ok(()) };
+    if read::<Header>(&name)?.rollback {
+        return rollback::resume(&name);
+    }
     let mut decision: Decision = read(&name)?;
     decision.validate()?;
     if name != JOURNAL && name != format!("{JOURNAL}-{}", decision.request.transaction) {

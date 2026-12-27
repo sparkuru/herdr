@@ -60,17 +60,21 @@ pub(super) struct FileConnection {
 impl FileConnection {
     // Called only for a newly projected snapshot, before the next compose.
     pub(super) fn snapshot_changed(&mut self, shell: &mut ClientShellState) {
-        // The snapshot's focused pane is not necessarily the local tab's
-        // first pane. Only the server's LocalContext can invalidate that root.
-        if self.pinned || self.browser.local {
+        let snapshot = shell.remote_dock_snapshot();
+        // Even a pinned or identical directory needs a new runtime grant.
+        // Retire visible replies before compose. Reconcile resets the rest.
+        let focus_changed = snapshot.and_then(|s| s.focused_pane_id.as_ref())
+            != self.focus.as_ref()
+            || snapshot.and_then(|s| s.focused_workspace_id.as_ref()) != self.workspace.as_ref();
+        if self.pinned && !focus_changed {
             self.snapshot_cwd = None;
             return;
         }
-        let cwd = shell.remote_dock_snapshot().and_then(|s| {
+        let cwd = snapshot.and_then(|s| {
             let pane = s.panes.iter().find(|p| p.focused)?;
             pane.cwd.as_deref()
         });
-        if self.snapshot_cwd.as_deref() != cwd {
+        if focus_changed || self.snapshot_cwd.as_deref() != cwd {
             self.snapshot_cwd = cwd.map(str::to_owned);
             if !self.browser.visible() {
                 if self.browser.downloading_batch() {

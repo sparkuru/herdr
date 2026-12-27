@@ -63,8 +63,20 @@ pub(super) fn control_at(hits: &ShellHitMap, point: (u16, u16)) -> Option<HoverC
     if super::contains(hits.new_tab, point) {
         return Some(HoverControl::NewTab);
     }
-    if super::contains(hits.agent_sort_toggle, point) {
+    if !hits.agent_sort_toggle.is_empty()
+        && super::contains(hits.sections.headings[sections::AGENTS], point)
+    {
         return Some(HoverControl::AgentSort);
+    }
+    if let Some(row) = hits
+        .sections
+        .headings
+        .iter()
+        .chain(&hits.sections.hidden)
+        .chain(hits.sections.rows.iter().map(|(r, _)| r))
+        .find(|r| super::contains(**r, point))
+    {
+        return Some(HoverControl::Section(*row));
     }
     let activity = hits.activity;
     let activity_edge = Rect::new(
@@ -76,6 +88,7 @@ pub(super) fn control_at(hits: &ShellHitMap, point: (u16, u16)) -> Option<HoverC
     for rect in [
         hits.sidebar_divider,
         hits.sidebar_section_divider,
+        hits.sections.background_divider,
         hits.dock_divider,
         activity_edge,
     ] {
@@ -348,6 +361,7 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) reveal_focused_workspace: &'a mut bool,
     pub(super) reveal_focused_tab: &'a mut bool,
     pub(super) sidebar_collapsed: bool,
+    pub(super) sections: &'a sections::Sections,
     pub(super) sidebar_section_split: f32,
     pub(super) tab_drag_insert_index: Option<usize>,
     pub(super) selected_workspace_id: Option<&'a WorkspaceNavigationTarget>,
@@ -406,6 +420,7 @@ pub(super) fn render_shell(
                     .iter()
                     .find(|endpoint| endpoint.endpoint_id == *state.active_endpoint_id)
                     .map(|endpoint| &endpoint.agent_presentation),
+                &state.sections.prefs,
                 state
                     .selected_workspace_id
                     .map(|target| target.workspace_id.as_str()),
@@ -436,6 +451,7 @@ pub(super) fn render_shell(
         );
     }
     if !config.mouse_capture {
+        hits.sections = sections::Hits::default();
         hits.sidebar_divider = Rect::default();
         hits.sidebar_section_divider = Rect::default();
         hits.workspace_scrollbar = Rect::default();

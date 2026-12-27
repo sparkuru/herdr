@@ -3,11 +3,13 @@ use super::*;
 pub(super) fn watch_profiles(
     event_tx: tokio::sync::mpsc::Sender<ClientLoopEvent>,
     should_quit: Arc<AtomicBool>,
+    mut check_sidebar: impl FnMut() + Send + 'static,
 ) {
     // One bounded read per second per client, independent of rendering and pane count.
     std::thread::spawn(move || {
         let mut previous = None;
         while !should_quit.load(Ordering::Acquire) {
+            check_sidebar();
             let current = endpoint::EndpointCatalog::load_profiles();
             if previous.as_ref() != Some(&current) {
                 previous = Some(current.clone());

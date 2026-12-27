@@ -438,10 +438,6 @@ impl App {
             }
             saved
         });
-        let pool_ids: Vec<_> = snapshot
-            .iter()
-            .flat_map(|saved| saved.pool.keys().cloned())
-            .collect();
         let mut plugin_installation_leases = crate::plugin_installations::Leases::new();
         let mut plugin_installation_cleanup_allowed = true;
         if policy.persist_plugin_registry {
@@ -464,14 +460,14 @@ impl App {
         )));
         #[cfg(herdr_pty_supervisor)]
         let mut reboot_state = reboot::State::default();
-        let (workspaces, active, selected) = if let Some(snap) = snapshot {
+        let (workspaces, active, selected) = if let Some(snap) = snapshot.as_ref() {
             let history = config
                 .experimental
                 .pane_history
                 .then(crate::persist::load_history)
                 .flatten();
             let (ws, terminals, terminal_runtimes) = crate::persist::restore(
-                &snap,
+                snap,
                 history.as_ref(),
                 24,
                 80,
@@ -485,7 +481,7 @@ impl App {
             );
             #[cfg(herdr_pty_supervisor)]
             if let Some(reboot) = policy.reboot {
-                reboot_state = reboot::State::restore(&snap, &ws, &terminals, reboot);
+                reboot_state = reboot::State::restore(snap, &ws, &terminals, reboot);
             }
             restored_terminals = terminals;
             restored_terminal_runtimes = terminal_runtimes.into();
@@ -744,9 +740,9 @@ impl App {
             client_shell_keybindings_profile,
             endpoint_commands,
         };
-        for id in pool_ids {
-            if app.terminal_runtimes.get(&id).is_some() {
-                app.register_pool_runtime(&id)?;
+        for (id, saved) in snapshot.iter().flat_map(|snap| &snap.pool) {
+            if app.terminal_runtimes.get(id).is_some() {
+                app.register_pool_runtime(id, Some(saved))?;
             }
         }
         app.configure_tab_bar_status(&config.ui.tab_bar_right, &config.ui.tab_bar_right_separator);

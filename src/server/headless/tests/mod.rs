@@ -8495,8 +8495,8 @@ async fn agent_pool_private_source_rejects_direct_control_and_preserves_binding_
         TerminalState::new(id.clone(), std::env::temp_dir()),
     );
     server.app.terminal_runtimes.insert(id.clone(), runtime);
-    server.app.register_pool_runtime(&id).unwrap();
-    assert!(server.app.register_pool_runtime(&id).is_err());
+    server.app.register_pool_runtime(&id, None).unwrap();
+    assert!(server.app.register_pool_runtime(&id, None).is_err());
     assert!(server
         .resolve_terminal_target_id_string(id.as_str())
         .is_none());

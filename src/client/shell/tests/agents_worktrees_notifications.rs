@@ -735,12 +735,17 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
     );
 
     let first = state.hits.agents[0].0;
-    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: first.x,
-        row: first.y,
-        modifiers: KeyModifiers::empty(),
-    })]);
+    let click_agent = |kind| {
+        RawInputEvent::Mouse(MouseEvent {
+            kind,
+            column: first.x,
+            row: first.y,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    let down = state.handle_raw_events(vec![click_agent(MouseEventKind::Down(MouseButton::Left))]);
+    assert!(down.actions.is_empty());
+    let click = state.handle_raw_events(vec![click_agent(MouseEventKind::Up(MouseButton::Left))]);
     let [ClientShellAction::Endpoint { request, .. }] = &click.actions[..] else {
         panic!("agent row should focus through endpoint API");
     };
@@ -992,15 +997,16 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     state.set_pane_surface(surface());
     let frame = state.compose(106, 30).expect("agent sidebar frame");
     let toggle = state.hits.agent_sort_toggle;
+    let heading = state.hits.sections.headings[sections::AGENTS];
     let title = |frame: &FrameData| {
-        frame_rows(frame)[usize::from(toggle.y)]
+        frame_rows(frame)[usize::from(heading.y)]
             .chars()
-            .skip(usize::from(toggle.x))
-            .take(usize::from(toggle.width))
+            .skip(usize::from(heading.x))
+            .take(usize::from(heading.width))
             .collect::<String>()
     };
     let baseline = title(&frame.frame);
-    assert_eq!(baseline.trim(), "agents");
+    assert!(baseline.starts_with("▾ 1") && baseline.contains("agents"));
     let moved = |column, row| {
         RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Moved,

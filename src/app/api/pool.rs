@@ -24,12 +24,15 @@ impl App {
     }
 
     pub(crate) fn is_pool_terminal(&self, id: &TerminalId) -> bool {
-        self.terminal_runtimes.get(id).is_some_and(|runtime| {
-            self.state
-                .pool_routes
-                .get(&runtime.event_source())
-                .is_some_and(|route| route.terminal_id == *id)
-        })
+        self.pool_route(id).is_some()
+    }
+
+    pub(crate) fn pool_route(&self, id: &TerminalId) -> Option<&PoolRoute> {
+        let source = self.terminal_runtimes.get(id)?.event_source();
+        self.state
+            .pool_routes
+            .get(&source)
+            .filter(|route| route.terminal_id == *id)
     }
 
     // Integration events can follow a terminal without granting input,
@@ -51,7 +54,11 @@ impl App {
         matches.next().is_none().then_some(source)
     }
 
-    pub(crate) fn register_pool_runtime(&mut self, id: &TerminalId) -> std::io::Result<()> {
+    pub(crate) fn register_pool_runtime(
+        &mut self,
+        id: &TerminalId,
+        saved: Option<&crate::persist::snapshot::PoolSnapshot>,
+    ) -> std::io::Result<()> {
         let runtime = self
             .terminal_runtimes
             .get(id)
@@ -82,6 +89,8 @@ impl App {
             source,
             PoolRoute {
                 terminal_id: id.clone(),
+                origin_workspace: saved.and_then(|entry| entry.origin_workspace.clone()),
+                origin_tab: saved.and_then(|entry| entry.origin_tab.clone()),
                 aliases: Vec::new(),
                 raw_aliases: Vec::new(),
                 right_click_passthrough: false,
@@ -138,9 +147,13 @@ impl App {
             Err((code, reason)) => return encode_error(id, code, reason),
         };
         let workspace_id = self.public_workspace_id(ws);
-        let tab_id = self.state.workspaces[ws]
-            .find_tab_index_for_pane(source)
-            .and_then(|idx| self.public_tab_id(ws, idx));
+        // Removing the last pane can destroy both labels or renumber the tabs.
+        let workspace = &self.state.workspaces[ws];
+        let tab = workspace.find_tab_index_for_pane(source);
+        let tab_id = tab.and_then(|idx| self.public_tab_id(ws, idx));
+        let origin_workspace =
+            workspace.display_name_from(&self.state.terminals, &self.terminal_runtimes);
+        let origin_tab = tab.and_then(|idx| workspace.tab_display_name(idx));
         let layout = self.layout_update_target_after_pane_removal(ws, source);
         if self.last_focus == Some((ws, source)) {
             self.send_pane_focus_event(ws, source, crate::ghostty::FocusEvent::Lost);
@@ -170,6 +183,8 @@ impl App {
             source,
             PoolRoute {
                 terminal_id: terminal_id.clone(),
+                origin_workspace: Some(origin_workspace),
+                origin_tab,
                 aliases,
                 raw_aliases,
                 right_click_passthrough: taken.moved.pane_state.right_click_passthrough,
@@ -231,11 +246,14 @@ impl App {
 
     pub(super) fn agent_pool(&self, id: String) -> String {
         let mut terminals = Vec::new();
-        for route in self.state.pool_routes.values() {
+        for (&event_source, route) in &self.state.pool_routes {
             let Some(terminal) = self.state.terminals.get(&route.terminal_id) else {
                 continue;
             };
-            if !self.is_pool_terminal(&terminal.id) {
+            let Some(runtime) = self.terminal_runtimes.get(&terminal.id) else {
+                continue;
+            };
+            if runtime.event_source() != event_source {
                 continue;
             }
             let (source, observed) = terminal.pool_observation();
@@ -245,6 +263,13 @@ impl App {
                 .map(|duration| duration.as_millis() as u64);
             terminals.push(PoolMember {
                 terminal_id: terminal.id.to_string(),
+                origin_workspace: route.origin_workspace.clone(),
+                origin_tab: route.origin_tab.clone(),
+                cwd: runtime
+                    .cwd()
+                    .filter(|path| path.is_absolute())
+                    .or_else(|| terminal.cwd.is_absolute().then(|| terminal.cwd.clone()))
+                    .map(|path| path.display().to_string()),
                 agent: terminal
                     .agent_name
                     .clone()
@@ -383,5 +408,32 @@ impl App {
         });
         self.emit_layout_updated_event(ws, tab);
         encode_success(id, ResponseResult::PaneInfo { pane })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ResponseResult;
+
+    #[test]
+    fn agent_pool_accepts_legacy_members_without_origin() {
+        let legacy = serde_json::json!({
+            "type": "agent_pool",
+            "terminals": [{
+                "terminal_id": "term_1",
+                "agent": "review",
+                "agent_status": "working",
+                "status_source": "hook",
+                "observed_at_ms": 123
+            }]
+        });
+        let result: ResponseResult = serde_json::from_value(legacy.clone()).unwrap();
+        let ResponseResult::AgentPool { terminals } = &result else {
+            panic!("expected agent pool");
+        };
+        assert_eq!(terminals[0].origin_workspace, None);
+        assert_eq!(terminals[0].origin_tab, None);
+        assert_eq!(terminals[0].cwd, None);
+        assert_eq!(serde_json::to_value(result).unwrap(), legacy);
     }
 }

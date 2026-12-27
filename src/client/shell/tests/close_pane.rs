@@ -348,6 +348,9 @@ fn agent_pool_menu_negotiates_methods_and_confirms_a_specific_terminal() {
             .into_iter()
             .map(|terminal_id| PoolMember {
                 terminal_id: terminal_id.into(),
+                origin_workspace: None,
+                origin_tab: None,
+                cwd: None,
                 agent: None,
                 agent_status: AgentStatus::Working,
                 status_source: "hook".into(),
@@ -360,7 +363,7 @@ fn agent_pool_menu_negotiates_methods_and_confirms_a_specific_terminal() {
             Ok(ResponseResult::AgentPool { terminals }),
         );
         state.compose(80, 20).unwrap();
-        assert!(choose(&mut state, Action::PoolNext).is_empty());
+        assert!(choose(&mut state, Action::Choose(1)).is_empty());
         let Some(terminate) = terminate else {
             let Some(ClientShellOverlay::ContextMenu(menu)) = &state.overlay else {
                 panic!()

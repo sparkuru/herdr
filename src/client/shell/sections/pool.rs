@@ -1,0 +1,160 @@
+use super::*;
+use crate::terminal::TerminalId;
+
+impl Sections {
+    pub(in crate::client::shell) fn new(prefs: Preferences) -> Self {
+        Self {
+            prefs,
+            refresh: true,
+            ..Default::default()
+        }
+    }
+
+    pub(in crate::client::shell) fn reset_pool(&mut self) {
+        self.refresh = true;
+        self.pool_failed = false;
+        self.pool.clear();
+        self.scroll[BACKGROUND] = 0;
+    }
+
+    pub(in crate::client::shell) fn receive_pool(
+        &mut self,
+        members: Option<Vec<PoolMember>>,
+    ) -> bool {
+        self.pool_failed = members.is_none();
+        self.pool = members.unwrap_or_default();
+        true
+    }
+
+    pub(super) fn draw_pool(
+        &self,
+        buffer: &mut Buffer,
+        area: Rect,
+        endpoint: &ClientShellEndpoint,
+        hits: &mut Hits,
+        palette: &Palette,
+    ) {
+        if area.is_empty() {
+            return;
+        }
+        let muted = Style::default().fg(palette.overlay1);
+        if self.pool.is_empty() {
+            let hint = if self.pool_failed {
+                " Unavailable"
+            } else if self.refresh {
+                " Loading…"
+            } else {
+                " Empty"
+            };
+            render::put_text(buffer, area.x, area.y, area.width, hint, muted);
+            return;
+        }
+        let height = area.height.min(2);
+        let count = usize::from(area.height / height);
+        hits.max_scroll[BACKGROUND] = self.pool.len().saturating_sub(count);
+        let start = self.scroll[BACKGROUND].min(hits.max_scroll[BACKGROUND]);
+        for (i, member) in self.pool.iter().skip(start).take(count).enumerate() {
+            let row = Rect::new(area.x, area.y + i as u16 * height, area.width, height);
+            let id = TerminalId::short(&member.terminal_id);
+            let name = member.agent.as_deref().unwrap_or("Terminal");
+            let source = member
+                .origin_workspace
+                .as_deref()
+                .unwrap_or(&endpoint.label);
+            let tab = member.origin_tab.as_deref().unwrap_or("?");
+            let status = status_text(member.agent_status);
+            let label = if height == 1 {
+                format!(" {status} {name} · {source}")
+            } else {
+                format!(" {id} {name}")
+            };
+            render::put_text(
+                buffer,
+                row.x,
+                row.y,
+                row.width,
+                &label,
+                Style::default().fg(status_color(member.agent_status, palette)),
+            );
+            if height > 1 {
+                render::put_text(
+                    buffer,
+                    row.x,
+                    row.y + 1,
+                    row.width,
+                    &format!(" {status} · {source} · {tab}"),
+                    muted,
+                );
+            }
+            if let Some(item) = Item::new(endpoint, BACKGROUND, &member.terminal_id, false) {
+                hits.rows.push((row, item));
+            }
+        }
+    }
+}
+
+impl ClientShellState {
+    // The timer only drains an invalidation. No periodic API polling or frame work.
+    pub(crate) fn request_sidebar_pool(&mut self, outcome: &mut ClientShellInput) {
+        if !self.sections.refresh
+            || self.sidebar_collapsed
+            || self.sections.prefs.folded[BACKGROUND]
+            || self.hits.sections.headings[BACKGROUND].is_empty()
+            || (self.hits.sections.compact && self.sections.compact != BACKGROUND)
+            || !self.endpoint_is_online(&self.active_endpoint_id)
+            || self
+                .pending_requests
+                .values()
+                .any(|p| matches!(p.kind, PendingEndpointKind::SidebarPool { .. }))
+        {
+            return;
+        }
+        self.sections.refresh = false;
+        if !self.advertises_pool_method("agent.pool.v1") {
+            return;
+        }
+        self.push_endpoint_method_with_kind(
+            crate::api::schema::Method::AgentPool(Default::default()),
+            PendingEndpointKind::SidebarPool {
+                endpoint: self.active_endpoint_id.clone(),
+                generation: self.active_snapshot_generation,
+            },
+            outcome,
+        );
+    }
+
+    pub(super) fn pool_details(&mut self, item: &Item, point: (u16, u16)) {
+        let Some(member) = self.sections.pool.iter().find(|m| m.terminal_id == item.id) else {
+            return;
+        };
+        let workspace = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.focused_workspace_id.clone());
+        let name = format!(
+            "{}  {}",
+            TerminalId::short(&item.id),
+            member.agent.as_deref().unwrap_or("Terminal")
+        );
+        let status = format!(
+            "{} · {}",
+            status_text(member.agent_status),
+            member.status_source
+        );
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            x: point.0,
+            y: point.1,
+            highlighted: 0,
+            target: ClientContextMenuTarget::Pool {
+                endpoint: item.endpoint.clone(),
+                boot: item.boot.clone(),
+                can_attach: workspace.is_some() && self.advertises_pool_method("agent.attach.v1"),
+                can_terminate: self.advertises_pool_method("agent.terminate.v1"),
+                workspace_id: workspace.unwrap_or_default(),
+                entries: vec![(member.terminal_id.clone(), name, status)],
+                selected: 0,
+                confirming: false,
+            },
+        }));
+    }
+}

@@ -14,12 +14,13 @@ use crate::session;
 use crate::terminal::{TerminalId, TerminalRuntime};
 use serde::{Deserialize, Serialize};
 
+mod group;
 mod journal;
 mod layout;
 mod source;
 pub(in crate::server) use journal::reconcile_takeover;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Reservation {
     boot: String,
     transaction: String,
@@ -76,7 +77,7 @@ impl Exchange {
 
 impl Drop for Exchange {
     fn drop(&mut self) {
-        for name in ["request", "offer", "ready"] {
+        for name in ["request", "group", "offer", "ready"] {
             let _ = journal::remove(&self.file(name));
         }
     }
@@ -123,6 +124,7 @@ impl HeadlessServer {
                 .and_then(|()| match msg.request.method {
                     Method::AgentTakeoverProbe(_) => ok(id.clone()),
                     Method::AgentTakeover(params) => self.import_terminal(id.clone(), params),
+                    Method::GroupTakeover(params) => self.import_group(id.clone(), params),
                     Method::AgentExport(params) => {
                         self.export_terminal(params, &msg.respond_to, &id)
                     }
@@ -251,46 +253,12 @@ impl HeadlessServer {
         )?;
         let mut offer: Offer = journal::read(&exchange.file("offer"))?;
         let tid = request.terminal;
-        if offer.pane.terminal_id.as_ref() != Some(&tid)
-            || !offer.ticket.supports_callbacks()
-            || offer.state.child_pid != offer.ticket.pid
-        {
-            return Err(io::Error::other(
-                "invalid terminal identity or incompatible callback route",
-            ));
-        }
-        let mut state = offer.pane.pool_terminal(tid.clone());
-        if let Some(agent) = offer.state.agent_state.clone() {
-            state.restore_handoff_agent_state(agent);
-        }
-        if let Some(program) = offer.state.program_status.clone() {
-            state.restore_handoff_program_status(program);
-        }
-        offer.state.pane_id = crate::layout::PaneId::alloc().raw();
+        let (state, mut imported, connection) = self.stage_offer(&mut offer, &tid)?;
         let ticket = offer.ticket.clone();
-        let import = ImportedHandoffRuntime {
-            state: offer.state.clone(),
-            master_fd: runtime::stage(ticket.clone(), None)?,
-        };
-        let app = &mut self.app;
-        let mut imported = TerminalRuntime::from_handoff_fd(
-            import,
-            app.state.pane_scrollback_limit_bytes,
-            app.state.host_terminal_theme,
-            None,
-            app.event_tx.clone(),
-            app.render_notify.clone(),
-            app.render_dirty.clone(),
-        )?;
-        imported.sync_detection_authority(&state);
         let link = imported.supervisor().ok_or(io::ErrorKind::NotConnected)?;
-        let (pid, connection) = link.standby()?;
-        if pid != ticket.pid {
-            return Err(io::Error::other("standby controller identity mismatch"));
-        }
         layout::mount(&mut manifest, &request.workspace, &tid, offer)?;
         self.takeover_available()?;
-        journal::write(&exchange.file("ready"), &(connection, manifest))?;
+        journal::ready(&exchange, &(connection, manifest))?;
         #[cfg(debug_assertions)]
         if std::env::var("HERDR_TEST_HANDOFF_IMPORT_FAIL").as_deref() == Ok("takeover_after_ready")
         {
@@ -324,15 +292,31 @@ impl HeadlessServer {
         }
         link.claim().inspect_err(|_| self.suspend_takeover())?;
         imported.assume_handoff_ownership();
-        let callbacks = imported
-            .supervisor()
-            .ok_or(io::ErrorKind::NotConnected)?
-            .bind_callbacks();
-        imported.set_handoff_reader_paused(false);
         self.app.state.terminals.insert(tid.clone(), state);
         self.app.terminal_runtimes.insert(tid.clone(), imported);
+        // As in group import, install the owned link before a fallible bind
+        // so a failed callback cannot drop the newly committed child.
+        let callbacks = self
+            .app
+            .terminal_runtimes
+            .get(&tid)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
+            .and_then(|runtime| {
+                runtime
+                    .supervisor()
+                    .ok_or(io::ErrorKind::NotConnected)?
+                    .bind_callbacks()?;
+                runtime.set_handoff_reader_paused(false);
+                Ok(())
+            });
+        if let Err(error) = callbacks {
+            self.suspend_takeover();
+            return Err(io::Error::other(format!(
+                "terminal transferred, callback binding failed: {error}"
+            )));
+        }
         self.app
-            .register_pool_runtime(&tid)
+            .register_pool_runtime(&tid, None)
             .inspect_err(|_| self.suspend_takeover())?;
         self.app.sync_agent_metadata_deadline();
         let response = self.app.attach_agent(
@@ -342,16 +326,70 @@ impl HeadlessServer {
                 workspace_id: request.workspace,
             },
         );
-        self.takeover_checkpoint().map_err(|e| {
-            io::Error::other(format!(
-                "terminal transferred, target checkpoint refresh failed: {e}"
-            ))
-        })?;
-        callbacks.map_err(|e| {
-            io::Error::other(format!(
-                "terminal transferred, callback binding failed: {e}"
-            ))
-        })?;
+        if !matches!(
+            serde_json::from_str::<SuccessResponse>(&response),
+            Ok(SuccessResponse {
+                result: ResponseResult::PaneInfo { .. },
+                ..
+            })
+        ) {
+            self.suspend_takeover();
+            return Err(io::Error::other(
+                "terminal transferred, target attachment failed",
+            ));
+        }
+        self.takeover_checkpoint()
+            .inspect_err(|_| self.suspend_takeover())
+            .map_err(|e| {
+                io::Error::other(format!(
+                    "terminal transferred, target checkpoint refresh failed: {e}"
+                ))
+            })?;
         Ok(response)
+    }
+
+    fn stage_offer(
+        &self,
+        offer: &mut Offer,
+        tid: &TerminalId,
+    ) -> io::Result<(crate::terminal::TerminalState, TerminalRuntime, u64)> {
+        if offer.pane.terminal_id.as_ref() != Some(tid)
+            || !offer.ticket.supports_callbacks()
+            || offer.state.child_pid != offer.ticket.pid
+        {
+            return Err(io::Error::other(
+                "invalid terminal identity or incompatible callback route",
+            ));
+        }
+        let mut state = offer.pane.pool_terminal(tid.clone());
+        if let Some(agent) = offer.state.agent_state.clone() {
+            state.restore_handoff_agent_state(agent);
+        }
+        if let Some(program) = offer.state.program_status.clone() {
+            state.restore_handoff_program_status(program);
+        }
+        offer.state.pane_id = crate::layout::PaneId::alloc().raw();
+        let ticket = offer.ticket.clone();
+        let import = ImportedHandoffRuntime {
+            state: offer.state.clone(),
+            master_fd: runtime::stage(ticket.clone(), None)?,
+        };
+        let app = &self.app;
+        let imported = TerminalRuntime::from_handoff_fd(
+            import,
+            app.state.pane_scrollback_limit_bytes,
+            app.state.host_terminal_theme,
+            None,
+            app.event_tx.clone(),
+            app.render_notify.clone(),
+            app.render_dirty.clone(),
+        )?;
+        imported.sync_detection_authority(&state);
+        let link = imported.supervisor().ok_or(io::ErrorKind::NotConnected)?;
+        let (pid, connection) = link.standby()?;
+        if pid != ticket.pid {
+            return Err(io::Error::other("standby controller identity mismatch"));
+        }
+        Ok((state, imported, connection))
     }
 }

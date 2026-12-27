@@ -200,6 +200,7 @@ pub(crate) fn command() -> Command {
     Command::new("workspace")
         .about("Manage workspaces over the socket API")
         .subcommands(LEAVES.iter().map(Leaf::command))
+        .subcommand(crate::cli::organization::Family::Workspace.command())
 }
 
 #[cfg(test)]

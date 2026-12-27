@@ -288,6 +288,12 @@ pub(super) fn takeover_waiter() -> io::Result<impl FnOnce() -> io::Result<File>>
     let file = coordinator_file()?;
     Ok(move || {
         let guard = lock_coordinator(file)?;
+        #[cfg(debug_assertions)]
+        if std::env::var("HERDR_TEST_HANDOFF_IMPORT_FAIL").as_deref()
+            == Ok("takeover_before_reconcile")
+        {
+            std::process::exit(91);
+        }
         reconcile_takeover(&api::socket_path())?;
         Ok(guard)
     })

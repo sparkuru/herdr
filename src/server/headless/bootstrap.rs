@@ -108,7 +108,7 @@ pub fn run_server() -> io::Result<()> {
             if let Some(identity) = &manifest.recovery {
                 reattach::restore_bindings(&mut restored, identity, &manifest.snapshot, detached)?;
                 for (id, _) in identity.detached.values() {
-                    restored.register_pool_runtime(id)?;
+                    restored.register_pool_runtime(id, manifest.snapshot.pool.get(id))?;
                 }
                 for route in restored.state.pool_routes.values_mut() {
                     if let Some(saved) = manifest.snapshot.pool.get(&route.terminal_id) {

@@ -146,7 +146,7 @@ Apply when changing Space creation, restore, failed Pane move recovery, terminal
 
 ### 3. Contracts
 
-Preserve the nonce on recovery of the same Space, including a failed move that recreates the source. Read the latest host revision before applying input. Use the current client's unzoomed first Pane cwd unless pinned. Keep file and Git work off the host and rendering path. Invalidate pending work on context, root or expansion changes. Acknowledge only after drawing the new visible context.
+Preserve the nonce on recovery of the same Space, including a failed move that recreates the source. Read the latest host revision before applying input. Native Files and Git follow the current client's focused Pane cwd unless pinned. Moving a Tab with a focused second split must preserve that choice. The plugin context still uses its unzoomed first Pane. Keep file and Git work off the host and rendering path. Invalidate pending work on context, root or expansion changes. Acknowledge only after drawing the new visible context.
 
 ### 4. Validation and errors
 

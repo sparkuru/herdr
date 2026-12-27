@@ -735,6 +735,7 @@ pub(super) fn command() -> Command {
     Command::new("pane")
         .about("Control terminal panes")
         .subcommands(LEAVES.iter().map(Leaf::command))
+        .subcommand(crate::cli::organization::Family::Pane.command())
 }
 
 #[cfg(test)]

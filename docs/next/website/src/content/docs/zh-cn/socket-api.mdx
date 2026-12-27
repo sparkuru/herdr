@@ -99,11 +99,11 @@ herdr pane read w1:p2 --source recent --lines 50
 | 会话 | `session.snapshot` |
 | 工作区 | `workspace.create`、`workspace.list`、`workspace.get`、`workspace.focus`、`workspace.rename`、`workspace.move`、`workspace.move_block`、`workspace.report_metadata`、`workspace.close` |
 | Worktree | `worktree.list`、`worktree.create`、`worktree.open`、`worktree.remove` |
-| 标签页 | `tab.create`、`tab.list`、`tab.get`、`tab.focus`、`tab.rename`、`tab.move`、`tab.close` |
-| 窗格 | `pane.split`、`pane.swap`、`pane.move`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.close`、`pane.wait_for_output` |
+| 标签页 | `tab.create`、`tab.list`、`tab.get`、`tab.focus`、`tab.rename`、`tab.move`、`tab.move.v1`、`tab.close` |
+| 窗格 | `pane.split`、`pane.swap`、`pane.move`、`pane.relocate.v1`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.close`、`pane.wait_for_output` |
 | 弹窗 | `popup.close` |
 | 布局 | `layout.export`、`layout.apply`、`layout.set_split_ratio` |
-| 智能体 | `agent.list`、`agent.get`、`agent.read`、`agent.explain`、`agent.send_keys`、`agent.prompt`、`agent.wait`、`agent.rename`、`agent.focus`、`agent.start` |
+| 智能体 | `agent.list`、`agent.get`、`agent.read`、`agent.explain`、`agent.send_keys`、`agent.prompt`、`agent.wait`、`agent.rename`、`agent.focus`、`agent.start`、`agent.background.v1`、`agent.pool.v1`、`agent.attach.v1`、`agent.terminate.v1`、`agent.takeover.v1`、`group.takeover.v1` |
 | 事件 | `events.subscribe`、`events.wait` |
 | 集成 | `integration.install`、`integration.uninstall` |
 | 插件 | `plugin.link`、`plugin.list`、`plugin.unlink`、`plugin.enable`、`plugin.disable`、`plugin.action.list`、`plugin.action.invoke`、`plugin.log.list`、`plugin.pane.open`、`plugin.pane.focus`、`plugin.pane.close` |
@@ -225,6 +225,23 @@ CLI 的 `herdr api snapshot` 会把当前 `session.snapshot` 响应输出为 JSO
 ```
 
 交换仅限同一标签页。它保留分割形状、分割比例、窗格 id 和运行中的进程。响应是 `type: "pane_swap"`,带 `changed`、可选的 `reason`、`source_pane_id`、可选的 `target_pane_id`、`focused_pane_id` 和 `layout`。reason 的取值有 `no_neighbor`、`same_pane`、`not_found` 和 `cross_tab`。标签页处于缩放状态时,交换保持缩放,并修改隐藏的整页布局。
+
+请分别确认各方法是否可用。`tab.move` 用于排序。`tab.move.v1` 移动整个标签页，`pane.relocate.v1` 把单个窗格移到独立标签页。使用当前公开 ID，目标填工作区 ID 或 `new`。`relocated` 结果包含 `changed`、`workspace_id`、`tab_id` 和 `pane_id`。目标为原工作区时返回 `changed: false`。可选的 `pane_ids` 对象将每个窗格的旧 ID 映射到新 ID，包括未聚焦的分屏。也可从 `pane.moved` 获取单个窗格的映射。
+
+```json
+{"id":"tab","method":"tab.move.v1","params":{"tab_id":"w1:t2","workspace_id":"w2"}}
+{"id":"pane","method":"pane.relocate.v1","params":{"pane_id":"w1:p3","workspace_id":"new"}}
+```
+
+通过运行中的**目标会话**的标准本地套接字发送 `group.takeover.v1`。两端须同机、同用户且共用 Herdr 主目录。传入 `from`，并从 `source_workspace_id`、`tab_id` 和完整 `terminal_id` 中只选一项。省略 `workspace_id` 即新建工作区。`result.pane` 返回目标中聚焦的窗格。刷新列表查看其他成员，超时后先检查两端。
+
+将 `SOURCE_BOOT_ID` 替换为源服务 `terminal.instance.list` 返回的当前 `result.boot_id`。源服务重启后旧值失效。若要求指定终端仍在后台池内，将 `require_pooled` 设为 `true`。
+
+```json
+{"id":"group","method":"group.takeover.v1","params":{"from":"default","expected_source_server":"SOURCE_BOOT_ID","tab_id":"w1:t2","workspace_id":"w3"}}
+```
+
+`agent.pool.v1` 的 `result.terminals` 条目可含 `origin_workspace`、`origin_tab` 和 `cwd`。缺失或为 null 表示未知。操作使用完整 `terminal_id`，短前缀由 CLI 解析。
 
 `pane.move` 把运行中的窗格移动到另一个标签页、新标签页或新工作区:
 

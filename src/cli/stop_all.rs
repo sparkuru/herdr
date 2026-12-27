@@ -199,7 +199,7 @@ pub(crate) fn raw_session_paths(name: Option<&str>) -> Result<(PathBuf, PathBuf)
     Ok((api, client))
 }
 
-fn reject_socket_symlink_ancestors(path: &Path) -> Result<(), String> {
+pub(super) fn reject_socket_symlink_ancestors(path: &Path) -> Result<(), String> {
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component);

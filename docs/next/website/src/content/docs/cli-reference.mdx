@@ -170,6 +170,7 @@ herdr workspace focus <workspace_id>
 herdr workspace rename <workspace_id> <label>
 herdr workspace report-metadata <workspace_id> --source ID [--token NAME=VALUE] [--clear-token NAME] [--seq N] [--ttl-ms N]
 herdr workspace close <workspace_id> [--group]
+herdr workspace move <workspace_id> (--to-session NAME | --new-session NAME)
 ```
 
 Create a workspace without stealing focus:
@@ -204,6 +205,7 @@ herdr tab get <tab_id>
 herdr tab focus <tab_id>
 herdr tab rename <tab_id> <label>
 herdr tab close <tab_id>
+herdr tab move <tab_id> --workspace ID|new [--to-session NAME | --new-session NAME]
 ```
 
 A tab is another terminal layout inside a workspace. Without `--workspace`, `tab create` uses the active workspace and fails if none exists. Its JSON response exposes `.result.tab.tab_id` and `.result.root_pane.pane_id`. Closing a workspace's last tab also closes the workspace, matching the TUI close-tab action. If `confirm_close` is enabled and closing the tab would also close a whole worktree group, `tab close` returns a `confirmation_required` error instead.
@@ -233,7 +235,18 @@ herdr pane swap --source-pane ID --target-pane ID
 herdr pane move <pane_id> --tab <tab_id> --split right|down [--target-pane ID] [--ratio FLOAT] [--focus|--no-focus]
 herdr pane move <pane_id> --new-tab [--workspace ID] [--label TEXT] [--focus|--no-focus]
 herdr pane move <pane_id> --new-workspace [--label TEXT] [--tab-label TEXT] [--focus|--no-focus]
+herdr pane relocate <pane_id> --workspace ID|new [--to-session NAME | --new-session NAME]
 herdr pane close <pane_id>
+```
+
+Use current IDs from `tab list` or `pane list`. `tab move` keeps all splits together. `pane relocate` moves one terminal into its own tab. Both append and focus the tab. Within one session the original workspace returns `changed: false` without changing focus. Use `pane move` to split an existing tab.
+
+For these moves `--session` selects the **source**. Use `--to-session` for another running local session or `--new-session` for an unused name. A new session requires `--workspace new` for tabs and panes. `workspace move` always creates a workspace and takes no `--workspace`. Each example is independent.
+
+```bash
+herdr pane relocate w1:p3 --workspace new
+herdr --session default tab move w1:t2 --to-session review --workspace w3
+herdr --session default workspace move w1 --new-session audit
 ```
 
 For pane commands that accept `--current`, Herdr uses the calling pane's
@@ -360,9 +373,21 @@ herdr agent pool
 herdr agent attach <terminal_id> --workspace <workspace_id>
 herdr agent terminate <terminal_id>
 herdr --session <destination> agent takeover <terminal_id> --from <source> --workspace <workspace_id>
+herdr agent attach --interactive --workspace <workspace_id>
+herdr agent terminate --interactive
+herdr --session <destination> agent takeover --interactive [--from <source>] --workspace <workspace_id>
 herdr agent start <name> --kind KIND --pane ID [--timeout MS] [-- <agent-args...>]
 herdr agent explain <target> [--json|--verbose]
 herdr agent explain --file PATH --agent LABEL [--json|--verbose]
+```
+
+To attach or terminate a pooled terminal, use its full `term_…` ID or a unique prefix of 8–48 hexadecimal digits without `term_`. Ambiguous prefixes list the full candidates and stop. `agent takeover` searches both the pool and attached panes in `--from`. Here `--session` selects the **destination**, and `--workspace` must exist there. With `--machine`, supply the full ID and `--from` for takeover.
+
+Replace the ID with `--interactive` to select by number. Press Enter with no selection to cancel. Omit `--from` in interactive takeover to choose a running local source. Prompts require a terminal on stdin and stderr. **Only interactive termination asks you to type `yes`.**
+
+```bash
+herdr agent attach 0123abcd --workspace w1
+herdr --session review agent takeover --interactive --workspace w2
 ```
 
 Agent targets are either a unique live agent name or the pane ID that currently hosts the agent. Terminal IDs and bare agent-kind labels are not agent targets. Agents started through `agent start` require a name; manually launched agents remain unnamed and use their pane ID.

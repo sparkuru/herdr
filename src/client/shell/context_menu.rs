@@ -8,6 +8,18 @@ impl ClientContextMenuOverlay {
             ClientContextMenuItem { label, action }
         }
         let mut items = match &self.target {
+            ClientContextMenuTarget::Picker(menu) => return menu.items(),
+            ClientContextMenuTarget::Sidebar(item_target) => {
+                if item_target.hidden {
+                    vec![
+                        item("Unhide", Action::Unhide),
+                        item("Unhide all", Action::UnhideAll),
+                    ]
+                } else {
+                    vec![item("Hide", Action::Hide)]
+                }
+            }
+            ClientContextMenuTarget::Hidden(_) => vec![item("Unhide all", Action::UnhideAll)],
             ClientContextMenuTarget::Pool {
                 entries,
                 selected,
@@ -32,9 +44,6 @@ impl ClientContextMenuOverlay {
                 ];
                 if *can_attach {
                     choices.push(item("Attach here", Action::PoolAttach));
-                }
-                if entries.len() > 1 {
-                    choices.push(item("Next terminal", Action::PoolNext));
                 }
                 if *can_terminate {
                     choices.push(item("Terminate...", Action::PoolTerminate));
@@ -128,17 +137,17 @@ impl ClientContextMenuOverlay {
                 items
             }
         };
-        match self.target {
-            ClientContextMenuTarget::Workspace { pool: Some(_), .. } => {
-                items.push(item("Background pool...", Action::ShowPool));
-            }
-            ClientContextMenuTarget::Pane {
-                background: Some(_),
+        if let Some(menu) = self.organization_menu() {
+            items.extend(menu.items());
+        }
+        if matches!(
+            self.target,
+            ClientContextMenuTarget::Workspace {
+                sidebar: Some(_),
                 ..
-            } => {
-                items.push(item("Move to background", Action::Background));
             }
-            _ => {}
+        ) {
+            items.push(item("Hide", Action::Hide));
         }
         items
     }
@@ -179,10 +188,13 @@ impl ClientShellState {
         });
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
+                organize: self.workspace_menu(&workspace_id, x, y),
+                sidebar: self.sidebar_item(
+                    &self.active_endpoint_id,
+                    sections::SPACES,
+                    &workspace_id,
+                ),
                 workspace_id,
-                pool: self
-                    .advertises_pool_method("agent.pool.v1")
-                    .then(|| (self.active_endpoint_id.clone(), snapshot.boot_id.clone())),
                 is_git: worktree.is_some() || workspace.branch.is_some(),
                 is_linked_worktree: worktree.is_some_and(|worktree| worktree.is_linked_worktree),
                 has_worktree_children,
@@ -205,6 +217,7 @@ impl ClientShellState {
         };
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Tab {
+                organize: self.tab_menu(&tab_id, x, y),
                 tab_id,
                 workspace_id: tab.workspace_id.clone(),
             },
@@ -239,9 +252,7 @@ impl ClientShellState {
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
                 staged_image,
-                background: self
-                    .advertises_pool_method("agent.background.v1")
-                    .then(|| (self.active_endpoint_id.clone(), snapshot.boot_id.clone())),
+                organize: self.pane_menu(&pane_id, x, y),
                 pane_id,
                 workspace_id: pane.workspace_id.clone(),
                 source_pane_id,
@@ -258,12 +269,33 @@ impl ClientShellState {
         let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
             return;
         };
-        let item_count = menu.items().len();
+        let item_count = menu.item_count();
         if item_count == 0 {
             return;
         }
         menu.highlighted = (menu.highlighted as isize + delta)
             .clamp(0, item_count.saturating_sub(1) as isize) as usize;
+        let height = self.hits.context_menu_rows.len().max(1);
+        menu.set_top(menu.first_row(height, item_count));
+    }
+
+    pub(super) fn scroll_context_menu(&mut self, down: bool) {
+        let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
+            return;
+        };
+        let height = self.hits.context_menu_rows.len().max(1);
+        let count = menu.item_count();
+        if count <= height {
+            return;
+        }
+        let first = menu.first_row(height, count);
+        let next = if down {
+            (first + 3).min(count - height)
+        } else {
+            first.saturating_sub(3)
+        };
+        menu.highlighted = next + menu.highlighted.saturating_sub(first).min(height - 1);
+        menu.set_top(next);
     }
 
     pub(super) fn activate_context_menu_item(
@@ -274,102 +306,54 @@ impl ClientShellState {
         let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.take() else {
             return;
         };
-        let Some(action) = menu.items().get(index).map(|item| item.action) else {
+        let Some(action) = menu.action_at(index) else {
             outcome.repaint = true;
             return;
         };
-        let origin = match (&menu.target, action) {
-            (
-                ClientContextMenuTarget::Pane { background, .. },
-                ClientContextMenuAction::Background,
-            ) => background.as_ref(),
-            (
-                ClientContextMenuTarget::Workspace { pool, .. },
-                ClientContextMenuAction::ShowPool,
-            ) => pool.as_ref(),
-            _ => None,
-        };
-        if origin.is_some_and(|(endpoint, boot)| {
-            endpoint != &self.active_endpoint_id
-                || self.snapshot.as_ref().is_none_or(|s| &s.boot_id != boot)
-        }) {
-            outcome.repaint = true;
-            return;
+        outcome.repaint = true;
+        self.hits.context_menu_rows.clear();
+        if let Some(bound) = menu.organization_menu() {
+            if !bound.current(self) {
+                return;
+            }
         }
         match menu.target {
-            ClientContextMenuTarget::Workspace { workspace_id, .. }
-                if action == ClientContextMenuAction::ShowPool =>
+            ClientContextMenuTarget::Picker(bound) => {
+                self.choose_organization(*bound, action, outcome);
+            }
+            ClientContextMenuTarget::Workspace {
+                organize: Some(bound),
+                ..
+            }
+            | ClientContextMenuTarget::Tab {
+                organize: Some(bound),
+                ..
+            }
+            | ClientContextMenuTarget::Pane {
+                organize: Some(bound),
+                ..
+            } if bound.handles(action) => {
+                self.choose_organization(*bound, action, outcome);
+            }
+            ClientContextMenuTarget::Hidden(section) => self.unhide_all(section, outcome),
+            ClientContextMenuTarget::Sidebar(item)
+                if action == ClientContextMenuAction::UnhideAll =>
             {
-                self.push_endpoint_method_with_kind(
-                    crate::api::schema::Method::AgentPool(Default::default()),
-                    PendingEndpointKind::Pool {
-                        endpoint: self.active_endpoint_id.clone(),
-                        workspace_id,
-                        x: menu.x,
-                        y: menu.y,
-                    },
-                    outcome,
-                );
-            }
-            ClientContextMenuTarget::Pool {
-                endpoint,
-                boot,
-                workspace_id,
-                entries,
-                selected,
-                confirming,
-                can_attach,
-                can_terminate,
-            } => {
-                use crate::api::schema::{AgentAttachParams, AgentTerminateParams, Method};
-                use ClientContextMenuAction as Action;
-                let Some((terminal_id, _, _)) = entries.get(selected) else {
-                    outcome.repaint = true;
-                    return;
-                };
-                if self.active_endpoint_id != endpoint
-                    || self.snapshot.as_ref().is_none_or(|s| s.boot_id != boot)
-                {
-                    outcome.repaint = true;
-                    return;
-                }
-                match action {
-                    Action::PoolAttach => self.push_endpoint_method(
-                        Method::AgentAttach(AgentAttachParams {
-                            terminal_id: terminal_id.clone(),
-                            workspace_id,
-                        }),
-                        outcome,
-                    ),
-                    Action::PoolConfirm if confirming => self.push_endpoint_method(
-                        Method::AgentTerminate(AgentTerminateParams {
-                            terminal_id: terminal_id.clone(),
-                        }),
-                        outcome,
-                    ),
-                    Action::PoolNext | Action::PoolTerminate => {
-                        let selected =
-                            (selected + usize::from(action == Action::PoolNext)) % entries.len();
-                        self.overlay =
-                            Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-                                x: menu.x,
-                                y: menu.y,
-                                highlighted: 0,
-                                target: ClientContextMenuTarget::Pool {
-                                    endpoint,
-                                    boot,
-                                    workspace_id,
-                                    entries,
-                                    selected,
-                                    can_attach,
-                                    can_terminate,
-                                    confirming: action == Action::PoolTerminate,
-                                },
-                            }));
-                    }
-                    _ => {}
+                if self.sidebar_item_current(&item) {
+                    self.unhide_all(item.section, outcome);
                 }
             }
+            ClientContextMenuTarget::Workspace {
+                sidebar: Some(item),
+                ..
+            } if action == ClientContextMenuAction::Hide => {
+                self.set_sidebar_hidden(&item, true, outcome)
+            }
+            ClientContextMenuTarget::Sidebar(item) => {
+                self.set_sidebar_hidden(&item, action == ClientContextMenuAction::Hide, outcome);
+            }
+            // The side panel's Pool target is bound on right-down.
+            ClientContextMenuTarget::Pool { .. } => {}
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,
@@ -378,6 +362,7 @@ impl ClientShellState {
             ClientContextMenuTarget::Tab {
                 tab_id,
                 workspace_id,
+                ..
             } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
             ClientContextMenuTarget::Pane {
                 pane_id,
@@ -634,9 +619,6 @@ impl ClientShellState {
                 {
                     staged.request = Some(request);
                 }
-            }
-            ClientContextMenuAction::Background => {
-                self.push_endpoint_method(Method::AgentBackground(PaneTarget { pane_id }), outcome)
             }
             ClientContextMenuAction::ClosePane => self.request_pane_close(pane_id, outcome),
             _ => {}

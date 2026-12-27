@@ -11,6 +11,9 @@ pub(crate) fn command() -> clap::Command {
 }
 
 pub(super) fn run_pane_command(args: &[String]) -> std::io::Result<i32> {
+    if args.first().is_some_and(|arg| arg == "relocate") {
+        return super::organization::Family::Pane.run(&args[1..]);
+    }
     let Some(name) = args.first() else {
         command().print_help()?;
         println!();

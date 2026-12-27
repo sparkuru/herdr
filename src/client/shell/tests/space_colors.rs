@@ -142,6 +142,7 @@ fn pending_question_changes_only_agent_indicator_for_both_focus_states() {
                 None,
                 &ClientEndpointId::Local,
                 true,
+                &state.sections.prefs,
             )
             .expect("test agent row");
             let mut buffer = Buffer::empty(Rect::new(0, 0, 24, 1));
@@ -224,6 +225,34 @@ fn space_colors_cover_entries_and_match_agents_without_changing_text() {
             original[(second.x, second.y)].bg,
             state.config.palette.sidebar_bg
         );
+    }
+}
+
+#[test]
+fn space_colors_follow_migrated_workspace_and_agents_in_both_layouts() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    report_dark_host(&mut state);
+    state.set_snapshot(Box::new(spaces_with_agents()));
+    state.set_pane_surface(surface());
+    let accent = super::super::space_colors::accent_index(&ClientEndpointId::Local, "w7");
+    state
+        .config
+        .preferences
+        .local_accents
+        .insert("ws_2".into(), accent);
+    let expected = super::super::space_colors::background_for_index(
+        accent,
+        &state.config.palette,
+        state.config.space_color_host,
+        false,
+    )
+    .unwrap();
+    for compact in [false, true] {
+        state.sidebar_collapsed = compact;
+        let frame = state.compose(100, 40).unwrap().to_ratatui_buffer().unwrap();
+        for row in [workspace_rect(&state, "ws_2"), agent_rect(&state, "pane_2")] {
+            assert_eq!(frame[(row.x, row.y)].bg, expected);
+        }
     }
 }
 

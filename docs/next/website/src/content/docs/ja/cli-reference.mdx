@@ -160,6 +160,7 @@ herdr workspace focus <workspace_id>
 herdr workspace rename <workspace_id> <label>
 herdr workspace report-metadata <workspace_id> --source ID [--token NAME=VALUE] [--clear-token NAME] [--seq N] [--ttl-ms N]
 herdr workspace close <workspace_id> [--group]
+herdr workspace move <workspace_id> (--to-session NAME | --new-session NAME)
 ```
 
 フォーカスを奪わずにワークスペースを作成します:
@@ -194,6 +195,7 @@ herdr tab get <tab_id>
 herdr tab focus <tab_id>
 herdr tab rename <tab_id> <label>
 herdr tab close <tab_id>
+herdr tab move <tab_id> --workspace ID|new [--to-session NAME | --new-session NAME]
 ```
 
 タブはワークスペース内の別のターミナルレイアウトです。`--workspace` を省略すると、`tab create` はアクティブなワークスペースを使い、存在しなければ失敗します。JSON レスポンスの `.result.tab.tab_id` と `.result.root_pane.pane_id` から ID を取得できます。ワークスペースの最後のタブを閉じると、そのワークスペースも閉じられます。`ui.confirm_close` が有効で、親ワークツリーの最後のタブを閉じるとワークツリーグループ全体が閉じられる場合、`tab close` は `confirmation_required` エラーを返します。
@@ -222,7 +224,18 @@ herdr pane swap --source-pane ID --target-pane ID
 herdr pane move <pane_id> --tab <tab_id> --split right|down [--target-pane ID] [--ratio FLOAT] [--focus|--no-focus]
 herdr pane move <pane_id> --new-tab [--workspace ID] [--label TEXT] [--focus|--no-focus]
 herdr pane move <pane_id> --new-workspace [--label TEXT] [--tab-label TEXT] [--focus|--no-focus]
+herdr pane relocate <pane_id> --workspace ID|new [--to-session NAME | --new-session NAME]
 herdr pane close <pane_id>
+```
+
+`tab list` または `pane list` で現在の ID を確認します。`tab move` はタブを分割ごと移し、`pane relocate` は端末を 1 つだけ独立したタブに移します。どちらも末尾にタブを追加してフォーカスします。同じセッションで元のワークスペースを指定すると、フォーカスは変わらず `changed: false` が返ります。既存のタブを分割するには `pane move` を使います。
+
+移動コマンドの `--session` は**移動元**を指定します。別の実行中のローカルセッションには `--to-session`、未使用の名前には `--new-session` を使います。タブやペインを新規セッションに移す場合は `--workspace new` が必要です。`workspace move` は常にワークスペースを新規作成し、`--workspace` を受け付けません。各例は独立しています。
+
+```bash
+herdr pane relocate w1:p3 --workspace new
+herdr --session default tab move w1:t2 --to-session review --workspace w3
+herdr --session default workspace move w1 --new-session audit
 ```
 
 `--current` を受け付けるペインコマンドは、Herdr ペイン内から実行した場合、呼び出し元の `HERDR_PANE_ID` を使います。`pane split` では、明示したペイン ID または `--pane ID` がそのペインを分割します。対象を省略すると `HERDR_PANE_ID` があれば呼び出し元ペインを、なければフォーカス中のペインを使います。`--current` は呼び出し元ペインを必須とし、`HERDR_PANE_ID` がない場合はエラーになります。分割レスポンスでは、新しいペイン ID は `.result.pane.pane_id` にあります。
@@ -333,9 +346,21 @@ herdr agent pool
 herdr agent attach <terminal_id> --workspace <workspace_id>
 herdr agent terminate <terminal_id>
 herdr --session <destination> agent takeover <terminal_id> --from <source> --workspace <workspace_id>
+herdr agent attach --interactive --workspace <workspace_id>
+herdr agent terminate --interactive
+herdr --session <destination> agent takeover --interactive [--from <source>] --workspace <workspace_id>
 herdr agent start <name> --kind KIND --pane ID [--timeout MS] [-- <agent-args...>]
 herdr agent explain <target> [--json|--verbose]
 herdr agent explain --file PATH --agent LABEL [--json|--verbose]
+```
+
+プール内の端末の接続や終了には、完全な `term_…` ID または `term_` を除いた先頭 8～48 桁の一意な 16 進数を使います。複数一致すると候補の完全な ID を表示して停止します。`agent takeover` は `--from` で指定したセッションのプールと接続中のペインを検索します。この場合 `--session` は**移動先**で、`--workspace` には移動先にあるワークスペースを指定します。`--machine` 経由で引き継ぐ場合は完全な ID と `--from` が必要です。
+
+ID の代わりに `--interactive` を指定して番号で選びます。空欄のまま Enter を押すとキャンセルできます。対話式の引き継ぎでは `--from` を省略して実行中のローカルセッションを選べます。標準入力と標準エラー出力には端末が必要です。**終了時に `yes` の入力を求めるのは対話式だけです。**
+
+```bash
+herdr agent attach 0123abcd --workspace w1
+herdr --session review agent takeover --interactive --workspace w2
 ```
 
 エージェントターゲットは、一意なライブエージェント名、または現在そのエージェントをホストしているペイン ID です。ターミナル ID とエージェント kind のラベルだけでは指定できません。`agent start` で起動するエージェントには名前が必須で、手動で起動したエージェントは名前なしのままペイン ID で指定します。

@@ -63,6 +63,7 @@ pub(crate) fn command() -> Command {
         .about("Manage tabs over the socket API")
         .subcommand_required(true)
         .subcommands(LEAVES.iter().map(Leaf::command))
+        .subcommand(crate::cli::organization::Family::Tab.command())
 }
 
 pub(crate) fn request(args: &[String]) -> Result<Request, ParseError> {

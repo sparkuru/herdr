@@ -3,6 +3,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+mod migration;
+pub(crate) use migration::SidebarMigration;
+
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,10 @@ pub(super) struct ClientRemoteCollapsedGroups {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(super) struct ClientChromePreferences {
+    #[serde(default)]
+    pub(super) sections: super::sections::Preferences,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(super) local_accents: std::collections::BTreeMap<String, usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) activity_width: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,6 +76,7 @@ impl WorkgroupSidebar {
         {
             return Err(std::io::Error::other("invalid workgroup sidebar split"));
         }
+        let _guard = lock(path)?;
         // Merge the three fields without dropping newer clients' preferences.
         let mut prefs = read_preferences::<serde_json::Map<String, serde_json::Value>>(path)?
             .unwrap_or_default();
@@ -128,6 +136,7 @@ pub(super) fn load(path: &Path) -> Option<ClientChromePreferences> {
     serde_json::from_str(&content).ok()
 }
 
+#[cfg(test)]
 pub(super) fn store(path: &Path, preferences: ClientChromePreferences) -> Result<(), String> {
     store_json(path, &preferences)
 }
@@ -153,6 +162,172 @@ fn store_json(path: &Path, preferences: &impl Serialize) -> Result<(), String> {
         let _ = std::fs::remove_file(&temp_path);
         format!("failed to replace client shell state: {error}")
     })
+}
+
+// Lock a stable sibling: atomic replacement changes the preferences file's inode.
+// All local sessions share this directory, so opposite moves cannot deadlock.
+fn lock(path: &Path) -> std::io::Result<std::fs::File> {
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(dir)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(".chrome.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+type Document = serde_json::Map<String, serde_json::Value>;
+
+fn read_document(path: &Path) -> Result<(Document, ClientChromePreferences), String> {
+    let document = read_preferences::<Document>(path)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let prefs = serde_json::from_value(serde_json::Value::Object(document.clone()))
+        .map_err(|e| e.to_string())?;
+    Ok((document, prefs))
+}
+
+// Retain unknown keys, including those inside sections. A missing optional
+// field in the edited value explicitly clears a previously set preference.
+fn patch(document: &mut Document, before: &Document, after: &Document) {
+    for key in before.keys() {
+        if !after.contains_key(key) {
+            document.remove(key);
+        }
+    }
+    for (key, value) in after {
+        if before.get(key) == Some(value) {
+            continue;
+        }
+        if let (Some(old), Some(new), Some(saved)) = (
+            before.get(key).and_then(|v| v.as_object()),
+            value.as_object(),
+            document.get_mut(key).and_then(|v| v.as_object_mut()),
+        ) {
+            patch(saved, old, new);
+        } else {
+            document.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+fn write_changes(
+    path: &Path,
+    mut document: Document,
+    before: &ClientChromePreferences,
+    after: &ClientChromePreferences,
+) -> Result<(), String> {
+    let encode =
+        |prefs: &ClientChromePreferences| serde_json::to_value(prefs).map_err(|e| e.to_string());
+    let (serde_json::Value::Object(old), serde_json::Value::Object(new)) =
+        (encode(before)?, encode(after)?)
+    else {
+        return Err("Invalid client preferences".into());
+    };
+    if old != new {
+        patch(&mut document, &old, &new);
+        store_json(path, &document)?;
+    }
+    Ok(())
+}
+
+pub(super) fn save_edits(
+    path: &Path,
+    baseline: &ClientChromePreferences,
+    mut edited: ClientChromePreferences,
+) -> Result<ClientChromePreferences, String> {
+    let _guard = lock(path).map_err(|e| e.to_string())?;
+    let (document, latest) = read_document(path)?;
+    // Clients may have loaded the same file before a takeover. Apply only
+    // explicit additions/removals, never a stale copy of an entire hidden set.
+    let mut before = baseline.clone();
+    // These controls save concrete values even when the file omitted them.
+    // Their startup defaults are not user edits.
+    before
+        .activity_width
+        .get_or_insert(super::activity::MIN_WIDTH);
+    before.dock_width.get_or_insert(super::DEFAULT_DOCK_WIDTH);
+    before.dock_visible.get_or_insert(false);
+    before.local_accents = latest.local_accents;
+    before.sections.hidden = latest.sections.hidden;
+    edited.local_accents.clone_from(&before.local_accents);
+    let changes = std::mem::replace(&mut edited.sections.hidden, before.sections.hidden.clone());
+    let original = &baseline.sections.hidden;
+    for (endpoint, sets) in original {
+        if let Some(saved) = edited.sections.hidden.get_mut(endpoint) {
+            for (i, old) in sets.iter().enumerate() {
+                saved[i].retain(|id| {
+                    !old.contains(id)
+                        || changes.get(endpoint).is_some_and(|new| new[i].contains(id))
+                });
+            }
+        }
+    }
+    for (endpoint, sets) in changes {
+        let saved = edited.sections.hidden.entry(endpoint.clone()).or_default();
+        for (i, new) in sets.into_iter().enumerate() {
+            saved[i].extend(new.into_iter().filter(|id| {
+                !original
+                    .get(&endpoint)
+                    .is_some_and(|old| old[i].contains(id))
+            }));
+        }
+    }
+    edited
+        .sections
+        .hidden
+        .retain(|_, sets| sets.iter().any(|s| !s.is_empty()));
+    write_changes(path, document, &before, &edited)?;
+    Ok(edited)
+}
+
+impl super::ClientShellState {
+    // Run on the existing catalog worker. Coalesce notifications, not stale
+    // snapshots: a local edit may have committed before the next UI tick.
+    pub(in crate::client) fn sidebar_watcher(
+        &self,
+        changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> impl FnMut() + Send + 'static {
+        let path = self.config.preferences_path.clone();
+        let mut previous = None;
+        move || {
+            let Some(path) = &path else { return };
+            let Ok(metadata) = std::fs::metadata(path) else {
+                return;
+            };
+            let current = (metadata.modified().ok(), metadata.len());
+            if previous != Some(current) {
+                previous = Some(current);
+                changed.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    pub(in crate::client) fn reload_sidebar(&mut self) -> bool {
+        let Some(saved) = self.config.preferences_path.as_deref().and_then(load) else {
+            return false;
+        };
+        self.apply_sidebar_preferences(saved)
+    }
+
+    fn apply_sidebar_preferences(&mut self, saved: ClientChromePreferences) -> bool {
+        let baseline = &mut self.config.preferences;
+        if saved.sections.hidden == baseline.sections.hidden
+            && saved.local_accents == baseline.local_accents
+        {
+            return false;
+        }
+        baseline.local_accents = saved.local_accents;
+        baseline.sections.hidden = saved.sections.hidden;
+        self.sections
+            .prefs
+            .hidden
+            .clone_from(&baseline.sections.hidden);
+        true
+    }
 }
 
 #[cfg(test)]

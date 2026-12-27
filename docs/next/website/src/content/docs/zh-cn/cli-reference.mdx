@@ -166,6 +166,7 @@ herdr workspace focus <workspace_id>
 herdr workspace rename <workspace_id> <label>
 herdr workspace report-metadata <workspace_id> --source ID [--token NAME=VALUE] [--clear-token NAME] [--seq N] [--ttl-ms N]
 herdr workspace close <workspace_id> [--group]
+herdr workspace move <workspace_id> (--to-session NAME | --new-session NAME)
 ```
 
 不抢占焦点地创建工作区:
@@ -200,6 +201,7 @@ herdr tab get <tab_id>
 herdr tab focus <tab_id>
 herdr tab rename <tab_id> <label>
 herdr tab close <tab_id>
+herdr tab move <tab_id> --workspace ID|new [--to-session NAME | --new-session NAME]
 ```
 
 标签页是工作区内的另一个终端布局。不指定 `--workspace` 时,`tab create` 使用活动工作区;如果没有活动工作区则失败。JSON 响应中的 `.result.tab.tab_id` 和 `.result.root_pane.pane_id` 是对应 ID。关闭工作区的最后一个标签页也会关闭该工作区。启用 `ui.confirm_close` 时，如果关闭父工作树的最后一个标签页会连带关闭整个工作树组，`tab close` 会返回 `confirmation_required` 错误。
@@ -228,7 +230,18 @@ herdr pane swap --source-pane ID --target-pane ID
 herdr pane move <pane_id> --tab <tab_id> --split right|down [--target-pane ID] [--ratio FLOAT] [--focus|--no-focus]
 herdr pane move <pane_id> --new-tab [--workspace ID] [--label TEXT] [--focus|--no-focus]
 herdr pane move <pane_id> --new-workspace [--label TEXT] [--tab-label TEXT] [--focus|--no-focus]
+herdr pane relocate <pane_id> --workspace ID|new [--to-session NAME | --new-session NAME]
 herdr pane close <pane_id>
+```
+
+请用 `tab list` 或 `pane list` 列出的当前 ID。`tab move` 移动整个标签页及其分屏。`pane relocate` 将单个终端放入独立标签页。两者都追加到末尾并聚焦。同一会话内指定原工作区会保持焦点不变，返回 `changed: false`。要在已有标签页内分屏，请用 `pane move`。
+
+移动命令的 `--session` 指定**源会话**。用 `--to-session` 选择另一个运行中的本地会话，或用 `--new-session` 指定未用过的名称。把标签页或窗格移到新会话时须指定 `--workspace new`。`workspace move` 总会新建工作区，不接受 `--workspace`。以下示例各自独立。
+
+```bash
+herdr pane relocate w1:p3 --workspace new
+herdr --session default tab move w1:t2 --to-session review --workspace w3
+herdr --session default workspace move w1 --new-session audit
 ```
 
 接受 `--current` 的窗格命令在 Herdr 窗格内运行时使用调用方的 `HERDR_PANE_ID`。对 `pane split` 而言，显式窗格 ID 或 `--pane ID` 拆分指定窗格。省略目标时，若存在 `HERDR_PANE_ID` 则拆分调用方窗格，否则使用当前聚焦的窗格。`--current` 必须有调用方窗格；缺少 `HERDR_PANE_ID` 时会报错。拆分响应中的新窗格 ID 位于 `.result.pane.pane_id`。
@@ -339,9 +352,21 @@ herdr agent pool
 herdr agent attach <terminal_id> --workspace <workspace_id>
 herdr agent terminate <terminal_id>
 herdr --session <destination> agent takeover <terminal_id> --from <source> --workspace <workspace_id>
+herdr agent attach --interactive --workspace <workspace_id>
+herdr agent terminate --interactive
+herdr --session <destination> agent takeover --interactive [--from <source>] --workspace <workspace_id>
 herdr agent start <name> --kind KIND --pane ID [--timeout MS] [-- <agent-args...>]
 herdr agent explain <target> [--json|--verbose]
 herdr agent explain --file PATH --agent LABEL [--json|--verbose]
+```
+
+挂载或结束池中终端时，用完整的 `term_…` ID 或去掉 `term_` 后唯一匹配的 8–48 位十六进制前缀。匹配多项时会列出完整候选 ID 并停止。`agent takeover` 会在 `--from` 指定的源会话中同时查找后台池和已挂载窗格。此时 `--session` 指定**目标会话**，`--workspace` 必须已存在于该会话。通过 `--machine` 接管时须提供完整 ID 和 `--from`。
+
+可用 `--interactive` 代替 ID，按编号选择，直接回车取消。交互接管时可省略 `--from` 来选择运行中的本地源会话。标准输入和标准错误都必须连接终端。**只有交互式结束才会要求输入 `yes` 确认。**
+
+```bash
+herdr agent attach 0123abcd --workspace w1
+herdr --session review agent takeover --interactive --workspace w2
 ```
 
 智能体目标只能是唯一的实时智能体名称,或当前承载该智能体的窗格 ID。终端 ID 和单独的智能体 kind 标签不能作为目标。通过 `agent start` 启动的智能体必须有名称;手动启动的智能体保持未命名,通过窗格 ID 寻址。

@@ -31,6 +31,51 @@ fn add_owner(server: &mut HeadlessServer, id: u64) -> ClientWriter {
     writer
 }
 
+#[tokio::test]
+async fn workspace_files_local_context_uses_focused_split_instead_of_plugin_origin() {
+    use crate::protocol::files::{Action, Payload, Reply, Request, RESPONSE};
+
+    let mut server = test_headless_server();
+    install_shared_view_test_runtime(&mut server);
+    let workspace = &mut server.app.state.workspaces[0];
+    let second = workspace.test_split(ratatui::layout::Direction::Horizontal);
+    // Only the second runtime has a process cwd. No shell input is required.
+    let (runtime, mut input) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+    runtime.test_set_child_pid(std::process::id());
+    workspace.insert_test_runtime(second, runtime);
+    let (writer, control, _render) = test_client_writer();
+    let mut client = ClientConnection::new(
+        (90, 30),
+        crate::kitty_graphics::HostCellSize::default(),
+        7,
+        RenderEncoding::SemanticFrame,
+        Some(writer),
+    );
+    client.terminal_host_enabled = true;
+    server.clients.insert(7, client);
+
+    let request = Request {
+        boot: server.client_shell_boot_id.clone(),
+        id: 1,
+        action: Action::LocalContext,
+    };
+    server.file_request(7, serde_json::to_string(&request).unwrap());
+    let frame = control.recv_timeout(Duration::from_secs(3)).unwrap();
+    let ServerMessage::EndpointControl { kind, data } = read_server_message(frame) else {
+        panic!("expected file control");
+    };
+    assert_eq!(kind, RESPONSE);
+    let reply: Reply = serde_json::from_str(&data).unwrap();
+    assert_eq!(reply.id, request.id);
+    let Payload::Context { root, pinned, .. } = reply.result.unwrap() else {
+        panic!("expected local context");
+    };
+    assert!(!pinned);
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(std::path::PathBuf::from(root), cwd);
+    assert!(input.try_recv().is_err());
+}
+
 fn add_direct_client(server: &mut HeadlessServer, id: u64) -> ClientWriter {
     let writer = ClientWriter::test_paused();
     server.clients.insert(

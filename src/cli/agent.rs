@@ -12,6 +12,7 @@ const PANE_SHELL_READINESS_RETRY_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) mod bindings;
 #[cfg(test)]
 mod bindings_tests;
+mod selection;
 
 pub(crate) fn command() -> clap::Command {
     bindings::command()
@@ -61,15 +62,18 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
                     "target does not support supervised session takeover v1",
                 ));
             }
-            pool_request(Method::AgentTakeover(params))
+            super::organization::agent_takeover(selection::takeover(params)?)
         }
         Operation::Pool => pool_request(Method::AgentPool(EmptyParams::default())),
         Operation::Background(pane_id) => pool_request(Method::AgentBackground(PaneTarget {
             pane_id: super::normalize_pane_id(&pane_id),
         })),
-        Operation::Terminate(terminal_id) => pool_request(Method::AgentTerminate(
-            crate::api::schema::AgentTerminateParams { terminal_id },
-        )),
+        Operation::Terminate(target) => {
+            let terminal_id = selection::termination_target(target)?;
+            pool_request(Method::AgentTerminate(
+                crate::api::schema::AgentTerminateParams { terminal_id },
+            ))
+        }
         Operation::Get(params) => agent_get(params),
         Operation::Focus(params) => agent_focus(params),
         Operation::Read(params) => agent_read(params),
@@ -401,11 +405,12 @@ fn agent_attach(params: bindings::Attach) -> std::io::Result<i32> {
     } = params;
     if let Some(workspace_id) = workspace {
         return pool_request(Method::AgentAttach(crate::api::schema::AgentAttachParams {
-            terminal_id: target,
+            terminal_id: selection::pooled(target)?,
             workspace_id,
         }));
     }
 
+    let target = target.ok_or_else(|| std::io::Error::other("direct attach requires a target"))?;
     let response = resolve_agent_target(&target, "cli:agent:attach:resolve")?;
     if response.get("error").is_some() {
         eprintln!("{}", serde_json::to_string(&response).unwrap());

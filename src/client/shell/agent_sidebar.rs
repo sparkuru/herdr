@@ -59,19 +59,33 @@ pub(super) fn render_agent_panel(
     endpoint: &ClientEndpointId,
     presentation: Option<&endpoint_agent_state::EndpointAgentPresentation>,
     agent_scroll: &mut usize,
+    sections: &sections::Sections,
     hits: &mut ShellHitMap,
 ) {
-    if !render_agent_panel_header(
-        buffer,
-        area,
-        snapshot.agent_view_label.as_deref(),
-        config,
-        hits,
-    ) {
+    let label = snapshot.agent_view_label.as_deref();
+    if area.is_empty() {
+        let count = snapshot
+            .agents
+            .iter()
+            .filter(|a| {
+                sections
+                    .prefs
+                    .visible_agent(endpoint, &a.workspace_id, &a.pane_id)
+                    && (label.is_none() || snapshot.agent_order.contains(&a.pane_id))
+            })
+            .count();
+        sections::agent_title(buffer, label, count, sections, config, hits);
         return;
     }
-
-    let rows = agent_rows(snapshot, config, None, endpoint, presentation);
+    let rows = agent_rows(
+        snapshot,
+        config,
+        None,
+        endpoint,
+        presentation,
+        &sections.prefs,
+    );
+    sections::agent_title(buffer, label, rows.len(), sections, config, hits);
     render_agent_list(
         buffer,
         area,
@@ -92,63 +106,6 @@ pub(super) fn render_agent_panel(
     );
 }
 
-pub(super) fn render_agent_panel_header(
-    buffer: &mut Buffer,
-    area: Rect,
-    agent_view_label: Option<&str>,
-    config: &ClientShellConfig,
-    hits: &mut ShellHitMap,
-) -> bool {
-    if area.height == 0 {
-        return false;
-    }
-    put_text(
-        buffer,
-        area.x,
-        area.y,
-        area.width,
-        &"─".repeat(area.width as usize),
-        Style::default().fg(config.palette.surface_dim),
-    );
-    if area.height < 2 {
-        return false;
-    }
-    let row = Rect::new(area.x, area.y + 1, area.width, 1);
-    hits.agent_sort_toggle = if config.mouse_capture && agent_view_label.is_none() {
-        row
-    } else {
-        Rect::default()
-    };
-    if let Some(label) = agent_view_label {
-        let width = display_width(label).min(usize::from(row.width)) as u16;
-        if row.width - width >= 7 {
-            put_text(
-                buffer,
-                row.x,
-                row.y,
-                6,
-                "agents",
-                Style::default()
-                    .fg(config.palette.overlay0)
-                    .add_modifier(Modifier::BOLD),
-            );
-        }
-        put_text(
-            buffer,
-            row.right() - width,
-            row.y,
-            width,
-            label,
-            Style::default()
-                .fg(config.palette.accent)
-                .add_modifier(Modifier::BOLD),
-        );
-    } else {
-        render::section_title(buffer, row, "agents", &config.palette);
-    }
-    true
-}
-
 pub(super) fn render_agent_list<T>(
     buffer: &mut Buffer,
     area: Rect,
@@ -160,12 +117,7 @@ pub(super) fn render_agent_list<T>(
     row_lines: impl Fn(&T) -> usize,
     mut render_row: impl FnMut(&mut Buffer, Rect, &T, &mut ShellHitMap),
 ) {
-    let body = Rect::new(
-        area.x,
-        area.y.saturating_add(3),
-        area.width,
-        area.height.saturating_sub(3),
-    );
+    let body = area;
     hits.agent_body = body;
     if body.is_empty() || rows.is_empty() {
         *agent_scroll = 0;
@@ -238,6 +190,7 @@ pub(super) fn agent_rows(
     machine: Option<&str>,
     endpoint: &ClientEndpointId,
     presentation: Option<&endpoint_agent_state::EndpointAgentPresentation>,
+    prefs: &sections::Preferences,
 ) -> Vec<AgentRow> {
     ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
         .into_iter()
@@ -249,6 +202,7 @@ pub(super) fn agent_rows(
                 machine,
                 endpoint,
                 presentation.is_some_and(|p| p.has_pending_question(&pane_id)),
+                prefs,
             )
         })
         .collect()
@@ -261,11 +215,15 @@ pub(super) fn agent_row(
     machine: Option<&str>,
     endpoint: &ClientEndpointId,
     pending_question: bool,
+    prefs: &sections::Preferences,
 ) -> Option<AgentRow> {
     let agent = snapshot
         .agents
         .iter()
         .find(|agent| agent.pane_id == pane_id)?;
+    if !prefs.visible_agent(endpoint, &agent.workspace_id, pane_id) {
+        return None;
+    }
     let workspace = snapshot
         .workspaces
         .iter()
@@ -329,7 +287,7 @@ pub(super) fn agent_row(
         focused: agent.focused,
         space_color_index: config
             .auto_space_colors
-            .then(|| super::space_colors::accent_index(endpoint, &agent.workspace_id)),
+            .then(|| config.space_accent(endpoint, &agent.workspace_id)),
         rows,
     })
 }
@@ -447,10 +405,6 @@ fn put_text(buffer: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: 
             cell.set_char(character).set_style(style);
         }
     }
-}
-
-fn display_width(text: &str) -> usize {
-    unicode_width::UnicodeWidthStr::width(text)
 }
 
 fn sidebar_status_text(status: crate::api::schema::AgentStatus) -> &'static str {

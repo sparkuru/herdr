@@ -259,7 +259,18 @@ mod tests {
         let schema =
             serde_json::to_value(schemars::schema_for!(crate::api::schema::Request)).unwrap();
         for (method, params, fields) in [
+            ("pane.get", "PaneTarget", &["pane_id"][..]),
             ("agent.background.v1", "PaneTarget", &["pane_id"][..]),
+            (
+                "tab.move.v1",
+                "TabMoveV1Params",
+                &["tab_id", "workspace_id"][..],
+            ),
+            (
+                "pane.relocate.v1",
+                "PaneRelocateParams",
+                &["pane_id", "workspace_id"][..],
+            ),
             ("agent.pool.v1", "EmptyParams", &[][..]),
             (
                 "agent.attach.v1",

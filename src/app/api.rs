@@ -8,6 +8,7 @@ mod layouts;
 mod panes;
 pub(crate) mod plugins;
 mod pool;
+mod relocation;
 pub(super) mod responses;
 mod session;
 mod tabs;
@@ -1028,7 +1029,10 @@ impl App {
                     "SSH agent registration requires a persistent local JSON API connection",
                 );
             }
-            Method::AgentTakeoverProbe(_) | Method::AgentTakeover(_) | Method::AgentExport(_) => {
+            Method::AgentTakeoverProbe(_)
+            | Method::AgentTakeover(_)
+            | Method::GroupTakeover(_)
+            | Method::AgentExport(_) => {
                 return responses::encode_error(
                     request.id,
                     "unsupported_takeover",
@@ -1229,6 +1233,8 @@ impl App {
             Method::PaneSplit(params) => return self.handle_pane_split(request.id, params),
             Method::PaneSwap(params) => return self.handle_pane_swap(request.id, params),
             Method::PaneMove(params) => return self.handle_pane_move(request.id, params),
+            Method::TabMoveV1(params) => return self.relocate_tab(request.id, params),
+            Method::PaneRelocate(params) => return self.relocate_pane(request.id, params),
             Method::PaneZoom(params) => return self.handle_pane_zoom(request.id, params),
             Method::PaneLayout(params) => return self.handle_pane_layout(request.id, params),
             Method::PaneProcessInfo(params) => {

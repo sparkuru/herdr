@@ -2,7 +2,6 @@ use super::*;
 
 pub(super) const MIN_TAB_WIDTH: u16 = 8;
 pub(super) const NEW_TAB_WIDTH: u16 = 3;
-pub(super) const WORKSPACE_HEADER_ROWS: u16 = 2;
 pub(super) const DEFAULT_DOCK_WIDTH: u16 = 28;
 pub(super) const MIN_DOCK_WIDTH: u16 = 12;
 pub(super) const MAX_DOCK_WIDTH: u16 = 80;
@@ -108,6 +107,7 @@ pub(super) enum ClientMobileTarget {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HoverControl {
     AgentSort,
+    Section(Rect),
     Divider(Rect),
     NewWorkspace,
     NewTab,
@@ -116,6 +116,7 @@ pub(super) enum HoverControl {
 
 #[derive(Default)]
 pub(super) struct ShellHitMap {
+    pub(super) sections: sections::Hits,
     pub(super) agent_effects: Vec<super::agent_motion::Effect>,
     pub(super) activity: Rect,
     pub(super) machines: Vec<MachineHit>,
@@ -229,6 +230,9 @@ pub(super) struct ClientWorkspacePress {
 }
 
 pub(super) struct ClientTabPress {
+    pub(super) source: Option<sections::Item>,
+    pub(super) bounds: Rect,
+    pub(super) movement: Option<sections::DropTarget>,
     pub(super) tab_id: String,
     pub(super) workspace_id: String,
     pub(super) start_column: u16,
@@ -238,7 +242,7 @@ pub(super) struct ClientTabPress {
 pub(super) enum ClientChromeDrag {
     ActivityWidth,
     SidebarWidth,
-    SidebarSection,
+    SidebarSection(usize),
     DockWidth,
     WorkspaceScrollbar {
         grab_row_offset: u16,
@@ -353,6 +357,7 @@ pub(super) enum ClientShellOverlayKind {
 
 #[derive(Debug)]
 pub(super) enum ClientRenameTarget {
+    NewSession(Box<organization::Menu>),
     NewWorkspace {
         source_workspace_id: Option<String>,
         cwd: Option<String>,
@@ -598,8 +603,18 @@ pub(super) enum ClientContextMenuAction {
     RecoverImage(u64, ImageRecovery),
     ClosePane,
     Background,
+    Hide,
+    Unhide,
+    UnhideAll,
     ShowPool,
-    PoolNext,
+    LocalMove,
+    Sessions,
+    Import,
+    Details,
+    CopyId,
+    CopyCommand,
+    Choose(usize),
+    NewSession,
     PoolAttach,
     PoolTerminate,
     PoolConfirm,
@@ -608,6 +623,9 @@ pub(super) enum ClientContextMenuAction {
 
 #[derive(Debug)]
 pub(super) enum ClientContextMenuTarget {
+    Picker(Box<organization::Menu>),
+    Sidebar(sections::Item),
+    Hidden(usize),
     Pool {
         endpoint: ClientEndpointId,
         boot: String,
@@ -620,7 +638,8 @@ pub(super) enum ClientContextMenuTarget {
     },
     Workspace {
         workspace_id: String,
-        pool: Option<(ClientEndpointId, String)>,
+        sidebar: Option<sections::Item>,
+        organize: Option<Box<organization::Menu>>,
         is_git: bool,
         is_linked_worktree: bool,
         has_worktree_children: bool,
@@ -628,6 +647,7 @@ pub(super) enum ClientContextMenuTarget {
         collapsed: bool,
     },
     Tab {
+        organize: Option<Box<organization::Menu>>,
         tab_id: String,
         workspace_id: String,
     },
@@ -635,7 +655,7 @@ pub(super) enum ClientContextMenuTarget {
         pane_id: String,
         workspace_id: String,
         source_pane_id: Option<String>,
-        background: Option<(ClientEndpointId, String)>,
+        organize: Option<Box<organization::Menu>>,
         has_manual_label: bool,
         staged_image: Option<u64>,
         right_click_passthrough: bool,
@@ -710,12 +730,15 @@ impl ClientShellOverlay {
 
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
-    Pool {
+    Relocation {
         endpoint: ClientEndpointId,
-        workspace_id: String,
-        x: u16,
-        y: u16,
+        generation: Option<u64>,
     },
+    SidebarPool {
+        endpoint: ClientEndpointId,
+        generation: Option<u64>,
+    },
+    Organization(u64),
     Generic,
     ProductAnnouncementDismiss {
         version: String,
@@ -783,6 +806,7 @@ pub(super) struct PendingEndpointRequest {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ClientEndpointNoticeKind {
+    Success,
     Image,
     Unsupported,
     Rejected,
@@ -980,6 +1004,7 @@ pub(crate) struct ClientShellState {
     pub(super) preview_profile: Result<(), &'static str>,
     pub(super) preview_pixels_measured: bool,
     pub(super) preview_cache: Option<crate::kitty_graphics::HostGraphicsCache>,
+    pub(super) organization: organization::Jobs,
     pub(super) preview_release: Option<crossterm::event::MouseButton>,
     pub(super) workspace_search: dock::WorkspaceSearch,
     pub(super) dock_visible: bool,
@@ -1009,6 +1034,7 @@ pub(crate) struct ClientShellState {
     pub(super) sidebar_collapsed_manual: bool,
     pub(super) sidebar_width: u16,
     pub(super) sidebar_width_manual: bool,
+    pub(super) sections: sections::Sections,
     pub(super) sidebar_section_split: f32,
     pub(super) sidebar_section_split_manual: bool,
     pub(super) agent_panel_sort_manual: bool,
@@ -1191,6 +1217,7 @@ impl ClientShellState {
             preview_profile: Err("Image preview requires Kitty graphics support."),
             preview_pixels_measured: false,
             preview_cache: None,
+            organization: Default::default(),
             preview_release: None,
             workspace_search: dock::WorkspaceSearch::Unavailable,
             dock_visible: preferences.dock_visible.unwrap_or(false),
@@ -1226,6 +1253,7 @@ impl ClientShellState {
             sidebar_collapsed_manual: preferences.sidebar_collapsed.is_some(),
             sidebar_width,
             sidebar_width_manual: preferences.sidebar_width.is_some(),
+            sections: sections::Sections::new(preferences.sections),
             sidebar_section_split,
             sidebar_section_split_manual: preferences.sidebar_section_split.is_some(),
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
@@ -1373,10 +1401,12 @@ impl ClientShellState {
         if self.mobile_layout_active() {
             render::workspace_entries(snapshot, &empty_collapsed_groups)
         } else {
-            render::workspace_entries(
+            sidebar::visible_workspace_entries(
                 snapshot,
                 self.collapsed_groups_for_endpoint(&self.active_endpoint_id)
                     .unwrap_or(&empty_collapsed_groups),
+                &self.sections.prefs,
+                &self.active_endpoint_id,
             )
         }
     }
@@ -1469,6 +1499,9 @@ impl ClientShellState {
         self.last_composed_size = None;
         self.last_composed_at = None;
         self.selection_repaint_deadline = None;
+        self.sections.press = None;
+        self.sections.pane_press = None;
+        self.sections.reset_pool();
         self.pending_requests.clear();
         self.pane_scroll_in_flight.clear();
         self.pane_scroll_queued.clear();
@@ -1535,6 +1568,31 @@ impl ClientShellState {
             })
         {
             return;
+        }
+        if generation_changed || endpoint_boot_changed || self.snapshot.is_none() {
+            self.sections.reset_pool();
+        } else if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.panes.len() != snapshot.panes.len())
+        {
+            self.sections.refresh = true;
+        }
+        if let Some(id) = &snapshot.focused_workspace_id {
+            if self
+                .sections
+                .recent
+                .front()
+                .is_none_or(|(e, w)| e != &self.active_endpoint_id || w != id)
+            {
+                self.sections
+                    .recent
+                    .retain(|(e, w)| e != &self.active_endpoint_id || w != id);
+                self.sections
+                    .recent
+                    .push_front((self.active_endpoint_id.clone(), id.clone()));
+                self.sections.recent.truncate(128);
+            }
         }
         // Screen revisions restart per connection. Keep the displayed surface for selection
         // content comparisons, but retire speculative frames from the old connection.
@@ -1938,6 +1996,8 @@ impl ClientShellState {
             self.reset_copy_pipeline();
             self.chrome_drag = None;
             self.workspace_press = None;
+            self.sections.press = None;
+            self.sections.pane_press = None;
             self.tab_press = None;
             if self.pane_mouse_gesture.as_ref().is_some_and(|gesture| {
                 gesture.hit.popup && previous_popup.as_deref() == Some(gesture.hit.pane_id.as_str())

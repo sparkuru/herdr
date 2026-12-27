@@ -4,7 +4,7 @@ use super::*;
 use crate::persist::SessionSnapshot;
 use sha2::{Digest, Sha256};
 
-fn load(name: &str) -> io::Result<Vec<u8>> {
+pub(super) fn load(name: &str) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let path = layout_path(name)?;
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -26,7 +26,7 @@ pub(super) fn fingerprints(request: &Reservation) -> io::Result<[[u8; 32]; 2]> {
 
 // A private checkpoint may have disappeared with the runtime directory.
 // A newer checkpoint or an unexplained live host vetoes cold recovery.
-fn previous(api: &Path, expected: &str) -> io::Result<()> {
+pub(super) fn previous(api: &Path, expected: &str) -> io::Result<()> {
     batch::active::verify_previous(api, expected)?;
     if let Some(bytes) = runtime::read_checkpoint(api)? {
         if batch::runtime_boot(&bytes)?.as_deref() != Some(expected) {
@@ -50,7 +50,10 @@ fn copies(snapshot: &SessionSnapshot, id: &TerminalId) -> usize {
             .count()
 }
 
-fn matches_layout(actual: &SessionSnapshot, expected: &SessionSnapshot) -> io::Result<bool> {
+pub(super) fn matches_layout(
+    actual: &SessionSnapshot,
+    expected: &SessionSnapshot,
+) -> io::Result<bool> {
     // Map and set iteration order can change between processes.
     fn normalized(snapshot: &SessionSnapshot) -> io::Result<serde_json::Value> {
         let mut value = serde_json::to_value(snapshot)?;
@@ -73,7 +76,8 @@ fn legacy_source(mut snapshot: SessionSnapshot, id: &TerminalId) -> io::Result<S
             .flat_map(|tab| &tab.panes)
             .find_map(|(raw, pane)| (pane.terminal_id.as_ref() == Some(id)).then_some(*raw))
             .ok_or(io::ErrorKind::InvalidData)?;
-        layout::detach(&mut snapshot, raw)?;
+        // Legacy journals retained the old workspace identity after detach.
+        layout::detach(&mut snapshot, raw, false)?;
     }
     Ok(snapshot)
 }
@@ -90,9 +94,6 @@ impl Decision {
         let source: SessionSnapshot = serde_json::from_slice(&source_bytes)?;
         let target: SessionSnapshot = serde_json::from_slice(&target_bytes)?;
         let conflict = || io::Error::other("conflicting takeover layouts after reboot");
-        if copies(&self.source.snapshot, id) != 0 || copies(&self.target.snapshot, id) != 1 {
-            return Err(conflict());
-        }
         let source_before = match copies(&source, id) {
             0 if matches_layout(&source, &self.source.snapshot)? => false,
             1 => true,
@@ -103,6 +104,20 @@ impl Decision {
             1 if matches_layout(&target, &self.target.snapshot)? => false,
             _ => return Err(conflict()),
         };
+        for (member, _, _) in self.members() {
+            if copies(&self.source.snapshot, member) != 0
+                || copies(&self.target.snapshot, member) != 1
+                || copies(&source, member) != usize::from(source_before)
+                || copies(&target, member) != usize::from(!target_before)
+            {
+                return Err(conflict());
+            }
+        }
+        if matches!(self.connection, Connections::Group { .. })
+            && (self.progress.before.is_none() || (!target_before && !self.progress.confirmed))
+        {
+            return Err(conflict());
+        }
         if let Some([a, b]) = self.progress.before {
             if (source_before && a != <[u8; 32]>::from(Sha256::digest(source_bytes)))
                 || (target_before && b != <[u8; 32]>::from(Sha256::digest(target_bytes)))
@@ -123,10 +138,19 @@ impl Decision {
             if self.progress.before.is_none() {
                 return Err(conflict());
             }
-            save_layout(&request.target, &self.target.snapshot)?;
         }
-        if source_before {
-            save_layout(&request.source, &self.source.snapshot)?;
+        // A visible postimage may be the result of a failed directory sync.
+        // Fence both replacements before retiring the only journal.
+        for (name, before, snapshot) in [
+            (&request.target, target_before, &self.target.snapshot),
+            (&request.source, source_before, &self.source.snapshot),
+        ] {
+            if before {
+                save_layout(name, snapshot)?;
+            } else {
+                let path = layout_path(name)?;
+                platform::sync_parent_directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+            }
         }
         Ok(())
     }

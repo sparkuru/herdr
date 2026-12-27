@@ -282,14 +282,38 @@ impl Workspace {
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
     ) -> Self {
-        let id = generate_workspace_id();
-        let root_pane = moved.pane_id;
         let tab = Tab::from_existing_pane(1, tab_label, moved, events, render_notify, render_dirty);
-        let mut public_pane_numbers = HashMap::new();
-        public_pane_numbers.insert(root_pane, 1);
+        Self::from_existing_tab(label, identity_cwd, tab)
+    }
+
+    pub(crate) fn take_tab_for_move(&mut self, index: usize) -> Tab {
+        let tab = self.tabs.remove(index);
+        for &pane in tab.panes.keys() {
+            self.unregister_pane(pane);
+        }
+        self.adjust_active_tab_after_removal(index);
+        tab
+    }
+
+    pub(crate) fn append_existing_tab(&mut self, mut tab: Tab) -> usize {
+        tab.number = self.next_public_tab_number;
+        self.next_public_tab_number += 1;
+        for pane in tab.layout.pane_ids() {
+            self.register_new_pane_with_number(pane, self.next_public_pane_number);
+        }
+        self.tabs.push(tab);
+        self.tabs.len() - 1
+    }
+
+    pub(crate) fn from_existing_tab(
+        label: Option<String>,
+        identity_cwd: PathBuf,
+        tab: Tab,
+    ) -> Self {
+        let id = generate_workspace_id();
         let (cached_git_space, cached_auto_label, cached_git_status_key) =
             discover_workspace_git_identity(&identity_cwd);
-        Self {
+        let mut workspace = Self {
             state_identity: WorkspaceStateIdentity::new(&id, None),
             id,
             custom_name: label,
@@ -303,14 +327,16 @@ impl Workspace {
             worktree_space: None,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
-            public_pane_numbers,
-            next_public_pane_number: 2,
-            next_public_tab_number: 2,
-            tabs: vec![tab],
+            public_pane_numbers: HashMap::new(),
+            next_public_pane_number: 1,
+            next_public_tab_number: 1,
+            tabs: Vec::new(),
             active_tab: 0,
             #[cfg(test)]
             test_runtimes: HashMap::new(),
-        }
+        };
+        workspace.append_existing_tab(tab);
+        workspace
     }
 
     pub fn new(

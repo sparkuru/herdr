@@ -54,7 +54,14 @@ impl App {
             self.state.selected,
         );
         // Popups also have a runtime outside the workspace layout.
-        snapshot.pool.retain(|id, _| self.is_pool_terminal(id));
+        snapshot.pool.retain(|id, saved| {
+            let Some(route) = self.pool_route(id) else {
+                return false;
+            };
+            saved.origin_workspace.clone_from(&route.origin_workspace);
+            saved.origin_tab.clone_from(&route.origin_tab);
+            true
+        });
         #[cfg(herdr_pty_supervisor)]
         self.preserve_pending_sizes(&mut snapshot);
         snapshot
@@ -252,7 +259,7 @@ mod tests {
             app.capture_session_save_job(),
             SessionSaveJob::Clear
         ));
-        app.register_pool_runtime(&id).unwrap();
+        app.register_pool_runtime(&id, None).unwrap();
         assert!(!app.ensure_default_workspace());
         let SessionSaveJob::Save { snapshot, .. } = app.capture_session_save_job() else {
             panic!("empty layout lost its background terminal");

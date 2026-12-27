@@ -2207,6 +2207,49 @@
           ],
           "type": "object"
         },
+        "GroupTakeoverParams": {
+          "additionalProperties": false,
+          "properties": {
+            "expected_source_server": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "require_pooled": {
+              "type": "boolean"
+            },
+            "source_workspace_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tab_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "terminal_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workspace_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "from",
+            "expected_source_server"
+          ],
+          "type": "object"
+        },
         "HandoffPhase": {
           "enum": [
             "prepare",
@@ -2929,6 +2972,23 @@
             "pane_id",
             "source",
             "agent"
+          ],
+          "type": "object"
+        },
+        "PaneRelocateParams": {
+          "additionalProperties": false,
+          "properties": {
+            "pane_id": {
+              "type": "string"
+            },
+            "workspace_id": {
+              "description": "Current workspace ID or \"new\" to create a workspace.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "workspace_id"
           ],
           "type": "object"
         },
@@ -4409,6 +4469,23 @@
           "required": [
             "tab_id",
             "insert_index"
+          ],
+          "type": "object"
+        },
+        "TabMoveV1Params": {
+          "additionalProperties": false,
+          "properties": {
+            "tab_id": {
+              "type": "string"
+            },
+            "workspace_id": {
+              "description": "Current workspace ID or \"new\" to create a workspace.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tab_id",
+            "workspace_id"
           ],
           "type": "object"
         },
@@ -6632,6 +6709,54 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/AgentTerminateParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "group.takeover.v1",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/GroupTakeoverParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "tab.move.v1",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TabMoveV1Params"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.relocate.v1",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneRelocateParams"
             }
           },
           "required": [
@@ -9575,11 +9700,29 @@
             "agent_status": {
               "$ref": "#/schemas/success_response/$defs/AgentStatus"
             },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "observed_at_ms": {
               "format": "uint64",
               "minimum": 0,
               "type": [
                 "integer",
+                "null"
+              ]
+            },
+            "origin_tab": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "origin_workspace": {
+              "type": [
+                "string",
                 "null"
               ]
             },
@@ -10117,6 +10260,40 @@
               "required": [
                 "type",
                 "move_result"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "changed": {
+                  "type": "boolean"
+                },
+                "pane_id": {
+                  "type": "string"
+                },
+                "pane_ids": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "tab_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "relocated",
+                  "type": "string"
+                },
+                "workspace_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "changed",
+                "workspace_id",
+                "tab_id",
+                "pane_id"
               ],
               "type": "object"
             },

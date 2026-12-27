@@ -185,6 +185,8 @@ mod tests {
                         id,
                         PoolSnapshot {
                             terminal,
+                            origin_workspace: None,
+                            origin_tab: None,
                             aliases: Vec::new(),
                         },
                     );

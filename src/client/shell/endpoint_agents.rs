@@ -7,9 +7,10 @@ pub(super) fn render_collapsed(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    prefs: &sections::Preferences,
     hits: &mut ShellHitMap,
 ) {
-    let rows = agent_rows(endpoints, active_endpoint_id, config);
+    let rows = agent_rows(endpoints, active_endpoint_id, config, prefs);
     for (index, row) in rows.into_iter().take(area.height as usize).enumerate() {
         let rect = Rect::new(area.x, area.y + index as u16, area.width, 1);
         let automatic_background = row.agent.space_color_index.and_then(|index| {
@@ -84,18 +85,29 @@ pub(super) fn render_expanded(
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
+    sections: &sections::Sections,
     hits: &mut ShellHitMap,
 ) {
-    if !super::agent_sidebar::render_agent_panel_header(
-        buffer,
-        area,
-        agent_view_label,
-        config,
-        hits,
-    ) {
+    if area.is_empty() {
+        let count = super::aggregate_navigation::aggregate_agent_rows(
+            endpoints,
+            active_endpoint_id,
+            config.agent_panel_sort,
+        )
+        .iter()
+        .filter(|row| {
+            sections.prefs.visible_agent(
+                row.endpoint.endpoint_id,
+                &row.agent.workspace_id,
+                &row.agent.pane_id,
+            )
+        })
+        .count();
+        sections::agent_title(buffer, agent_view_label, count, sections, config, hits);
         return;
     }
-    let rows = agent_rows(endpoints, active_endpoint_id, config);
+    let rows = agent_rows(endpoints, active_endpoint_id, config, &sections.prefs);
+    sections::agent_title(buffer, agent_view_label, rows.len(), sections, config, hits);
     super::agent_sidebar::render_agent_list(
         buffer,
         area,
@@ -134,7 +146,12 @@ impl ClientShellState {
         if body_height == 0 {
             return;
         }
-        let rows = agent_rows(&self.endpoints, &self.active_endpoint_id, &self.config);
+        let rows = agent_rows(
+            &self.endpoints,
+            &self.active_endpoint_id,
+            &self.config,
+            &self.sections.prefs,
+        );
         let Some(target) = rows
             .iter()
             .position(|row| &row.endpoint_id == endpoint_id && row.agent.pane_id == pane_id)
@@ -170,6 +187,7 @@ fn agent_rows(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    prefs: &sections::Preferences,
 ) -> Vec<EndpointAgentRow> {
     let mut rendered_rows = endpoints
         .iter()
@@ -188,6 +206,7 @@ fn agent_rows(
                             endpoint
                                 .agent_presentation
                                 .has_pending_question(&agent.pane_id),
+                            prefs,
                         )
                     })
                     .map(|agent| ((endpoint.endpoint_id.clone(), agent.pane_id.clone()), agent))

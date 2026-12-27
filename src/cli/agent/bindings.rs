@@ -6,8 +6,7 @@ use crate::api::schema::agents::{
 };
 use crate::api::schema::{
     AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentStatus, AgentTakeoverParams, AgentTarget, AgentWaitParams, ReadFormat, ReadSource,
-    READ_FORMATS, READ_SOURCES,
+    AgentStatus, AgentTarget, AgentWaitParams, ReadFormat, ReadSource, READ_FORMATS, READ_SOURCES,
 };
 pub(crate) use crate::cli::projection::optional_text;
 use crate::cli::projection::{
@@ -190,18 +189,27 @@ cli_projection! {
     }
 }
 
+fn terminal_operand() -> Input<Option<String>> {
+    Input::positional("target", 0, |slot, value| {
+        *slot = Some(value.to_owned());
+        Ok(())
+    })
+    .value_name("TARGET")
+    .configure(|arg| arg.required(false).allow_hyphen_values(false))
+}
+
 pub(crate) struct Attach {
-    pub(crate) target: String,
+    pub(crate) target: Option<String>,
     pub(crate) takeover: bool,
     pub(crate) workspace: Option<String>,
 }
 
 cli_projection! {
     AttachProjection for Attach {
-        target => Field::new(String::new()).input(target()),
+        target => Field::new(None).input(terminal_operand()),
         workspace => Field::new(None).input(optional_text("workspace", "WORKSPACE")
-            .help("Mount a background terminal by terminal ID in this workspace")
-            .configure(|arg| arg.conflicts_with("takeover"))),
+            .help("Mount a background terminal by full ID or unique 8+ digit hex prefix")
+            .configure(|arg| arg.conflicts_with("takeover").allow_hyphen_values(false)).once()),
         takeover => Field::new(false).input(Input::flag("takeover", |slot, _| { *slot = true; Ok(()) })),
     }
 }
@@ -229,26 +237,40 @@ cli_projection! {
     }
 }
 
+struct Terminate {
+    target: Option<String>,
+}
+
 cli_projection! {
-    TakeoverProjection for AgentTakeoverParams {
-        terminal_id => Field::new(String::new()).input(text_position("terminal", "TERMINAL", 0)),
-        from => Field::new(String::new()).input(Input::value("from", "SESSION", |slot, value| {
-            *slot = value.to_owned();
-            Ok(())
-        }).required().once()),
+    TerminateProjection for Terminate {
+        target => Field::new(None).input(terminal_operand()),
+    }
+}
+
+pub(crate) struct Takeover {
+    pub(crate) terminal_id: Option<String>,
+    pub(crate) from: Option<String>,
+    pub(crate) workspace_id: String,
+}
+
+cli_projection! {
+    TakeoverProjection for Takeover {
+        terminal_id => Field::new(None).input(terminal_operand()),
+        from => Field::new(None).input(optional_text("from", "SESSION")
+            .configure(|arg| arg.required_unless_present("interactive").allow_hyphen_values(false)).once()),
         workspace_id => Field::new(String::new()).input(Input::value("workspace", "WORKSPACE", |slot, value| {
             *slot = value.to_owned();
             Ok(())
-        }).required().once()),
+        }).configure(|arg| arg.allow_hyphen_values(false)).required().once()),
     }
 }
 
 pub(crate) enum Operation {
-    Takeover(AgentTakeoverParams),
+    Takeover(Takeover),
     List,
     Background(String),
     Pool,
-    Terminate(String),
+    Terminate(Option<String>),
     Get(AgentTarget),
     Focus(AgentTarget),
     Read(AgentReadParams),
@@ -265,15 +287,33 @@ fn leaf(name: &'static str, arguments: Vec<clap::Arg>, about: &'static str) -> C
     crate::cli::projection::command(name, arguments).about(about)
 }
 
+fn selectable(command: Command) -> Command {
+    let interactive = clap::Arg::new("interactive")
+        .long("interactive")
+        .action(clap::ArgAction::SetTrue)
+        .help("Choose a terminal by number instead of supplying an ID");
+    let interactive = if command.get_name() == "attach" {
+        interactive.requires("workspace")
+    } else {
+        interactive
+    };
+    command.arg(interactive).group(
+        ArgGroup::new("selection")
+            .args(["target", "interactive"])
+            .required(true),
+    )
+}
+
 pub(crate) fn command() -> Command {
     Command::new("agent")
         .about("Control and inspect agent panes")
         .subcommand_required(true)
         .subcommand(leaf("background", TargetProjection::arguments(), "Move a pane into the background pool"))
-        .subcommand(leaf("takeover", TakeoverProjection::arguments(),
-            "Move a supervised terminal from another local session into this session"))
+        .subcommand(selectable(leaf("takeover", TakeoverProjection::arguments(),
+            "Move a supervised terminal by full ID or unique 8+ digit hex prefix")
+            .after_help("Use --interactive without --from to choose a local source session.")))
         .subcommand(leaf("pool", Vec::new(), "List background terminals"))
-        .subcommand(leaf("terminate", TargetProjection::arguments(), "Stop a background terminal by terminal ID"))
+        .subcommand(selectable(leaf("terminate", TerminateProjection::arguments(), "Stop a background terminal by full ID or unique 8+ digit hex prefix")))
         .subcommand(leaf("list", Vec::new(), "List agents"))
         .subcommand(leaf("get", TargetProjection::arguments(), "Show an agent"))
         .subcommand(leaf("focus", TargetProjection::arguments(), "Focus an agent"))
@@ -294,8 +334,8 @@ pub(crate) fn command() -> Command {
         .subcommand(leaf("start", AgentStartProjection::arguments(), "Start a supported interactive agent in an existing pane")
             .override_usage("herdr agent start <NAME> --kind <KIND> --pane <ID> [OPTIONS] [-- [AGENT_ARG]...]")
             .after_help("The pane must be at its interactive shell prompt. Success means the expected agent was detected in the same terminal and is ready for input.\n\nnext: herdr agent prompt <TARGET> <TEXT> --wait"))
-        .subcommand(leaf("attach", AttachProjection::arguments(), "Attach directly to an agent terminal")
-            .override_usage("herdr agent attach <TARGET> [OPTIONS]"))
+        .subcommand(selectable(leaf("attach", AttachProjection::arguments(), "Attach directly or mount a background terminal")
+            .override_usage("herdr agent attach <TARGET> [OPTIONS]\n       herdr agent attach --interactive --workspace <WORKSPACE>")))
         .subcommand(leaf("explain", ExplainProjection::arguments(), "Explain agent detection state")
             .group(ArgGroup::new("explain_source").args(["target", "file"]).required(true)))
 }
@@ -309,7 +349,7 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
         "background" => Operation::Background(TargetProjection::from_matches(matches)?.target),
         "pool" => Operation::Pool,
         "takeover" => Operation::Takeover(TakeoverProjection::from_matches(matches)?),
-        "terminate" => Operation::Terminate(TargetProjection::from_matches(matches)?.target),
+        "terminate" => Operation::Terminate(TerminateProjection::from_matches(matches)?.target),
         "get" => Operation::Get(TargetProjection::from_matches(matches)?),
         "focus" => Operation::Focus(TargetProjection::from_matches(matches)?),
         "read" => {

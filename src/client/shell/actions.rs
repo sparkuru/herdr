@@ -367,7 +367,9 @@ impl ClientShellState {
             {
                 return false;
             }
-        } else if !self.endpoint_notice_seen.insert(key.clone()) {
+        } else if kind != ClientEndpointNoticeKind::Success
+            && !self.endpoint_notice_seen.insert(key.clone())
+        {
             return false;
         }
         let duration_seconds = if kind == ClientEndpointNoticeKind::Rejected {
@@ -392,6 +394,8 @@ impl ClientShellState {
     ) -> bool {
         let changes_focus = match &method {
             crate::api::schema::Method::AgentAttach(_)
+            | crate::api::schema::Method::PaneRelocate(_)
+            | crate::api::schema::Method::TabMoveV1(_)
             | crate::api::schema::Method::WorkspaceFocus(_)
             | crate::api::schema::Method::TabFocus(_)
             | crate::api::schema::Method::PaneFocus(_)
@@ -440,6 +444,14 @@ impl ClientShellState {
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.saturating_add(1);
         let request_id = format!("client-shell:{request_id}");
+        let kind = match &method {
+            crate::api::schema::Method::PaneRelocate(_)
+            | crate::api::schema::Method::TabMoveV1(_) => PendingEndpointKind::Relocation {
+                endpoint: self.active_endpoint_id.clone(),
+                generation: self.active_snapshot_generation,
+            },
+            _ => kind,
+        };
         self.pending_requests.insert(
             request_id.clone(),
             PendingEndpointRequest {
@@ -556,6 +568,19 @@ impl ClientShellState {
         {
             return (false, Vec::new());
         }
+        if let PendingEndpointKind::SidebarPool {
+            endpoint,
+            generation,
+        } = &pending.kind
+        {
+            if &self.active_endpoint_id != endpoint
+                || self.active_snapshot_generation != *generation
+                || !self.advertises_pool_method("agent.pool.v1")
+                || !self.endpoint_is_online(endpoint)
+            {
+                return (false, Vec::new());
+            }
+        }
         if let PendingEndpointKind::PaneLinkResolve { target } = pending.kind {
             return self.complete_link_hover(target, result);
         }
@@ -609,64 +634,48 @@ impl ClientShellState {
                 self.push_endpoint_notice(kind, notice_code, title, body);
             }
         }
+        if result.is_ok()
+            && matches!(
+                pending.method_name.as_str(),
+                "agent.background.v1"
+                    | "agent.attach.v1"
+                    | "agent.terminate.v1"
+                    | "agent.takeover.v1"
+            )
+        {
+            self.sections.refresh = true;
+        }
         match pending.kind {
-            PendingEndpointKind::Pool {
+            PendingEndpointKind::SidebarPool { .. } => {
+                let members = match result {
+                    Ok(crate::api::schema::ResponseResult::AgentPool { terminals }) => {
+                        Some(terminals)
+                    }
+                    _ => None,
+                };
+                return (self.sections.receive_pool(members), Vec::new());
+            }
+            PendingEndpointKind::Organization(ticket) => {
+                let mut outcome = ClientShellInput::default();
+                self.complete_organization(ticket, result.ok(), &mut outcome);
+                return (true, outcome.actions);
+            }
+            PendingEndpointKind::Relocation {
                 endpoint,
-                workspace_id,
-                x,
-                y,
+                generation,
             } => {
-                if let Ok(crate::api::schema::ResponseResult::AgentPool { terminals }) = result {
-                    if self.overlay.is_none() && self.active_endpoint_id == endpoint {
-                        let entries = terminals
-                            .into_iter()
-                            .map(|member| {
-                                let id = member.terminal_id;
-                                let short = id.get(5..13).unwrap_or(&id);
-                                let name = format!(
-                                    "{}  {}",
-                                    short,
-                                    member.agent.as_deref().unwrap_or("Terminal")
-                                );
-                                let observed = member
-                                    .observed_at_ms
-                                    .map(|ms| {
-                                        let seconds = (ms / 1000) % 86400;
-                                        format!(
-                                            "{:02}:{:02}:{:02} UTC",
-                                            seconds / 3600,
-                                            seconds / 60 % 60,
-                                            seconds % 60
-                                        )
-                                    })
-                                    .unwrap_or_else(|| "unobserved".into());
-                                let status = format!(
-                                    "{:?} · {} · {observed}",
-                                    member.agent_status, member.status_source
-                                );
-                                (id, name, status)
-                            })
-                            .collect();
-                        self.overlay =
-                            Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-                                x,
-                                y,
-                                highlighted: 0,
-                                target: ClientContextMenuTarget::Pool {
-                                    endpoint,
-                                    boot: boot_id.to_owned(),
-                                    workspace_id,
-                                    entries,
-                                    selected: 0,
-                                    confirming: false,
-                                    can_attach: self.advertises_pool_method("agent.attach.v1"),
-                                    can_terminate: self
-                                        .advertises_pool_method("agent.terminate.v1"),
-                                },
-                            }));
+                if endpoint == self.active_endpoint_id
+                    && generation == self.active_snapshot_generation
+                {
+                    if let Ok(crate::api::schema::ResponseResult::Relocated {
+                        changed: true,
+                        pane_ids,
+                        ..
+                    }) = &result
+                    {
+                        return (self.relocate_hidden_agents(&endpoint, pane_ids), Vec::new());
                     }
                 }
-                return (true, Vec::new());
             }
             PendingEndpointKind::Generic => {}
             PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
@@ -1005,19 +1014,33 @@ impl ClientShellState {
 
         match action {
             KeybindAction::FocusAgent(index) => {
-                let agents = super::agent_sidebar::ordered_agent_pane_ids(
+                let mut agents = super::agent_sidebar::ordered_agent_pane_ids(
                     snapshot,
                     self.config.agent_panel_sort,
                 );
+                if !self.mobile_layout_active() {
+                    agents.retain(|id| {
+                        self.sections
+                            .prefs
+                            .visible_id(&self.active_endpoint_id, snapshot, id)
+                    });
+                }
                 Some(Method::PaneFocus(PaneTarget {
                     pane_id: agents.get(index)?.clone(),
                 }))
             }
             KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
-                let agents = super::agent_sidebar::ordered_agent_pane_ids(
+                let mut agents = super::agent_sidebar::ordered_agent_pane_ids(
                     snapshot,
                     self.config.agent_panel_sort,
                 );
+                if !self.mobile_layout_active() {
+                    agents.retain(|id| {
+                        self.sections
+                            .prefs
+                            .visible_id(&self.active_endpoint_id, snapshot, id)
+                    });
+                }
                 if agents.is_empty() {
                     return None;
                 }
