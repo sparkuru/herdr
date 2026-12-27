@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 30
+- **Total Sessions**: 31
 - **Last Active**: 2026-12-27
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~889 | Active |
+| `journal-1.md` | ~916 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 31 | 2026-12-27 | Desktop sidebar hierarchy and drag feedback | `8bee4e28` | `master` |
 | 30 | 2026-12-27 | Organize running workspaces and terminals | `dcd686ae` | `master` |
 | 29 | 2026-12-27 | Agent lifecycle and same-host takeover | `0a1ec886` | `master` |
 | 28 | 2026-12-27 | Workspace 与 SSH 五项仓库验收归档 | `7ea9a0b1` | `master` |

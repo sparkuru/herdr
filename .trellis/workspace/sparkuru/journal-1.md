@@ -887,3 +887,30 @@ Added collapsible and hidden entries, background selection and live moves. Nativ
 ### Status
 
 [OK] **Completed**
+
+
+## Session 31: Desktop sidebar hierarchy and drag feedback
+<!-- trellis-session: v=2 fp=51ce695cbc633ef1 -->
+
+**Date**: 2026-12-27
+**Task**: Desktop sidebar hierarchy and drag feedback
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Restored centered section titles, nested hidden entries and Transfers-style drop targets. Updated the local preview.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `8bee4e28` | feat: simplify sidebar sections and highlight drag destinations |
+
+### Testing
+
+- [OK] Remote just check passed. All 19 native desktop cases and the separate Btrfs profile passed.
+
+### Status
+
+[OK] **Completed**
