@@ -75,7 +75,8 @@ impl ClientShellState {
             return false;
         }
         if item.section == BACKGROUND {
-            return item.endpoint == self.active_endpoint_id
+            return !self.sections.pool_failed
+                && item.endpoint == self.active_endpoint_id
                 && e.status == ClientEndpointStatus::Online
                 && self.advertises_pool_method("agent.pool.v1")
                 && self.sections.pool.iter().any(|m| m.terminal_id == item.id);
@@ -266,28 +267,22 @@ impl ClientShellState {
             if contains(self.hits.agent_sort_toggle, point) {
                 return false;
             }
-            if index == BACKGROUND
-                && (!self.endpoint_is_online(&self.active_endpoint_id)
-                    || !self.advertises_pool_method("agent.pool.v1"))
+            if index != BACKGROUND && !contains(hits.background_toggle, point) {
+                return true;
+            }
+            if !self.endpoint_is_online(&self.active_endpoint_id)
+                || !self.advertises_pool_method("agent.pool.v1")
             {
                 self.set_endpoint_error("Background unavailable on this server");
                 outcome.repaint = true;
                 return true;
             }
-            let switching = hits.compact && self.sections.compact != index;
-            if switching {
-                self.sections.compact = index;
-            }
-            if index == BACKGROUND && self.sections.pool.is_empty() {
-                self.sections.empty_open = switching || !self.sections.empty_open;
-            } else if switching {
-                self.sections.prefs.folded[index] = false;
+            if self.sections.pool.is_empty() {
+                self.sections.empty_open ^= true;
             } else {
-                self.sections.prefs.folded[index] ^= true;
+                self.sections.prefs.folded[BACKGROUND] ^= true;
             }
-            if index == BACKGROUND {
-                self.sections.refresh = true;
-            }
+            self.sections.refresh = true;
         } else {
             return false;
         }

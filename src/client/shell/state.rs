@@ -106,7 +106,7 @@ pub(super) enum ClientMobileTarget {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HoverControl {
-    AgentSort,
+    AgentControl(Rect),
     Section(Rect),
     Divider(Rect),
     NewWorkspace,

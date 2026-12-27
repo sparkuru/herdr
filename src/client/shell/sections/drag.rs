@@ -7,16 +7,20 @@ impl ShellHitMap {
     pub(in crate::client::shell) fn hide_zone(&self, section: usize) -> Rect {
         let hits = &self.sections;
         let header = hits.hidden[section];
+        // With no room for a gap, the temporary pool cue occupies the last
+        // drawer row. Move the hide cue to the title so releases stay distinct.
+        if section == AGENTS
+            && !hits.background_anchor.is_empty()
+            && hits.drawers[section].bottom() > hits.background_anchor.y
+        {
+            return hits.headings[section];
+        }
         let list = hits.lists[section];
         if !list.is_empty() {
-            return Rect::new(header.x, header.y, header.width, 1 + list.height);
+            return hits.drawers[section];
         }
-        if hits.compact {
-            return if header.is_empty() {
-                hits.headings[section]
-            } else {
-                header
-            };
+        if !header.is_empty() && header.width != hits.headings[section].width {
+            return header;
         }
         if section == SPACES {
             let body = self.workspace_body;
@@ -43,9 +47,14 @@ impl ShellHitMap {
         let body = self.agent_body;
         let pool = self.background_zone();
         let start = self.last_agent_bottom();
+        let pool_start = if pool.is_empty() {
+            body.bottom()
+        } else {
+            pool.y
+        };
         let end = if header.is_empty() {
-            let gap = u16::from(pool.y.saturating_sub(start) >= 5);
-            body.bottom().min(pool.y.saturating_sub(gap))
+            let gap = u16::from(pool_start.saturating_sub(start) >= 5);
+            body.bottom().min(pool_start.saturating_sub(gap))
         } else {
             header.bottom()
         };
@@ -54,7 +63,9 @@ impl ShellHitMap {
             return Rect::new(body.x, end - height, body.width, height);
         }
         let mut title = hits.headings[AGENTS];
-        title.height = body.y.saturating_sub(title.y).clamp(1, 2);
+        if title.width == body.width {
+            title.height = body.y.saturating_sub(title.y).clamp(1, 2);
+        }
         title
     }
 
@@ -68,7 +79,10 @@ impl ShellHitMap {
 
     pub(in crate::client::shell) fn background_zone(&self) -> Rect {
         let mut zone = self.sections.headings[BACKGROUND];
-        if self.sections.compact || zone.is_empty() {
+        if zone.is_empty() {
+            zone = self.sections.background_anchor;
+        }
+        if zone.is_empty() {
             return zone;
         }
         let list = self.sections.lists[BACKGROUND];
@@ -79,8 +93,7 @@ impl ShellHitMap {
         };
         let occupied = self
             .last_agent_bottom()
-            .max(self.sections.hidden[AGENTS].bottom())
-            .max(self.sections.lists[AGENTS].bottom());
+            .max(self.sections.drawers[AGENTS].bottom());
         // Split unused rows between the two targets, leaving a neutral gap.
         let spare = end.saturating_sub(occupied);
         let height = (spare / 2).clamp(2, 7).min(spare);
@@ -92,6 +105,26 @@ impl ShellHitMap {
 
 impl ClientShellState {
     pub(in crate::client::shell) fn draw_sidebar_drag(&self, buffer: &mut Buffer) {
+        if let Some(pane) = &self.sections.pane_press {
+            if pane.dragged
+                && self.hits.sections.headings[BACKGROUND].is_empty()
+                && pane.bounds == self.hits.sidebar_divider
+                && self.overlay.is_none()
+                && self.outer_focused != Some(false)
+                && self.advertises_pool_method("agent.background.v1")
+            {
+                let zone = self.hits.background_zone();
+                draw_zone(
+                    buffer,
+                    zone,
+                    "Release to background",
+                    &pane.pane_id,
+                    self.movement_highlight() == Some(zone),
+                    &self.config.palette,
+                );
+            }
+            return;
+        }
         let Some(press) = &self.sections.press else {
             return;
         };

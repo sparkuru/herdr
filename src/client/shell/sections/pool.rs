@@ -37,14 +37,17 @@ impl Sections {
             if self.pool_was_empty && !members.is_empty() {
                 self.prefs.folded[BACKGROUND] = false;
             }
-            if !members.is_empty() {
+            if !members.is_empty() || !self.pool.is_empty() {
                 self.empty_open = false;
+            }
+            if members.is_empty() {
+                self.scroll[BACKGROUND] = 0;
             }
             self.pool_was_empty = members.is_empty();
             self.pool = members;
-        } else {
-            self.pool.clear();
         }
+        // On failure retain the last confirmed size and fold state. Only a
+        // successful reply can establish an empty pool or restore row actions.
         true
     }
 
@@ -60,7 +63,7 @@ impl Sections {
             return;
         }
         let muted = Style::default().fg(palette.overlay1);
-        if self.pool.is_empty() {
+        if self.pool_failed || self.pool.is_empty() {
             let hints = if self.pool_failed {
                 &["Refresh failed"][..]
             } else if !self.pool_was_empty {
@@ -139,7 +142,7 @@ impl ClientShellState {
     pub(crate) fn request_sidebar_pool(&mut self, outcome: &mut ClientShellInput) {
         if !self.sections.refresh
             || self.sidebar_collapsed
-            || self.hits.sections.headings[BACKGROUND].is_empty()
+            || self.hits.sections.headings[AGENTS].is_empty()
             || !self.endpoint_is_online(&self.active_endpoint_id)
             || self
                 .pending_requests

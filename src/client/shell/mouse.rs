@@ -1375,6 +1375,7 @@ impl ClientShellState {
         if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
             if let Some(drag) = self.chrome_drag.take() {
                 self.workspace_press = None;
+                outcome.repaint |= matches!(drag, ClientChromeDrag::SidebarSection(_));
                 let tab_press = self.tab_press.take();
                 match drag {
                     ClientChromeDrag::Tab {

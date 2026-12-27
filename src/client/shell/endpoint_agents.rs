@@ -95,11 +95,11 @@ pub(super) fn render_expanded(
             config.agent_panel_sort,
         )
         .len();
-        sections::agent_title(buffer, agent_view_label, count, sections, config, hits);
+        sections::agent_title(buffer, agent_view_label, count, config, hits);
         return;
     }
     let (rows, count) = agent_rows(endpoints, active_endpoint_id, config, &sections.prefs);
-    sections::agent_title(buffer, agent_view_label, count, sections, config, hits);
+    sections::agent_title(buffer, agent_view_label, count, config, hits);
     super::agent_sidebar::render_agent_list(
         buffer,
         area,

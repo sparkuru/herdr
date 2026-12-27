@@ -232,7 +232,7 @@ fn movement_never_routes_a_foreign_agent_to_a_same_named_local_pane() {
     let row = row_for(&remote);
     let local_row = row_for(&ClientEndpointId::Local);
     assert_ne!(row, local_row);
-    let background = state.hits.sections.headings[sections::BACKGROUND];
+    let background = state.hits.background_zone();
     begin(&mut state, row, background);
     let source = &state
         .sections
@@ -425,7 +425,7 @@ fn movement_alt_drag_respects_background_only_capability() {
     state.compose(110, 36).unwrap();
     let from = state.hits.panes[1].inner_rect;
     let ws = state.hits.workspaces[1].rect;
-    let background = state.hits.sections.headings[sections::BACKGROUND];
+    let background = state.hits.background_zone();
     let input = state.handle_raw_events(vec![
         alt_down(from),
         mouse(MouseEventKind::Drag(MouseButton::Left), ws),
@@ -540,4 +540,38 @@ fn movement_existing_folded_hidden_keeps_dragged_name() {
     let text = frame_rows(&frame.frame).join("\n");
     assert!(text.contains("Release to hide") && text.contains("↓ client-shell"));
     assert_eq!(state.hits.workspaces[0].rect, first);
+}
+
+#[test]
+fn movement_short_agent_drawer_keeps_background_drop_distinct_from_hide() {
+    let mut state = setup();
+    let mut s = state.snapshot.as_deref().unwrap().clone();
+    s.agents.push(ClientShellAgent {
+        pane_id: "pane_2".into(),
+        focused: false,
+        ..agent("hidden", AgentStatus::Idle, 2)
+    });
+    state.set_snapshot(Box::new(s));
+    state.sections.receive_pool(Some(Vec::new()));
+    state
+        .sections
+        .prefs
+        .set_hidden(&ClientEndpointId::Local, sections::AGENTS, "pane_2", true);
+    state.compose(110, 9).unwrap();
+    let source = state.hits.agents[0].0;
+    let hide = state.hits.hide_zone(sections::AGENTS);
+    let background = state.hits.background_zone();
+    assert!(!state.hits.sections.hidden[sections::AGENTS].is_empty());
+    assert!(!hide.is_empty() && hide.bottom() <= background.y);
+    begin(&mut state, source, background);
+    let frame = state.compose(110, 9).unwrap();
+    assert!(frame_rows(&frame.frame)[usize::from(background.y)].contains("Release to background"));
+    assert_eq!(state.movement_highlight(), Some(background));
+    assert!(matches!(release(&mut state, background).as_slice(),
+        [ClientShellAction::Endpoint { request, .. }]
+        if matches!(&request.method, Method::AgentBackground(p) if p.pane_id == "pane_1")));
+    assert!(!state
+        .sections
+        .prefs
+        .hidden(&ClientEndpointId::Local, sections::AGENTS, "pane_1"));
 }

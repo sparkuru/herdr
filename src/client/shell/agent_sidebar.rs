@@ -68,7 +68,7 @@ pub(super) fn render_agent_panel(
     } else {
         snapshot.agents.len()
     };
-    sections::agent_title(buffer, label, count, sections, config, hits);
+    sections::agent_title(buffer, label, count, config, hits);
     if area.is_empty() {
         return;
     }

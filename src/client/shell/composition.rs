@@ -23,7 +23,10 @@ impl ClientShellState {
     fn render_control_hover(&self, buffer: &mut Buffer) {
         self.draw_sidebar_drag(buffer);
         if let Some(row) = self.movement_highlight() {
-            if self.sections.press.is_some() && row == self.hits.background_zone() {
+            if (self.sections.press.is_some()
+                || self.hits.sections.headings[sections::BACKGROUND].is_empty())
+                && row == self.hits.background_zone()
+            {
                 return;
             }
             buffer.set_style(
@@ -49,6 +52,17 @@ impl ClientShellState {
             }
             return;
         }
+        if let Some(ClientChromeDrag::SidebarSection(index)) = self.chrome_drag {
+            let style = Style::default().fg(self.config.palette.accent);
+            if index == 0 {
+                buffer.set_style(self.hits.sidebar_section_divider, style);
+            } else {
+                for rect in self.hits.sections.background_dividers {
+                    buffer.set_style(rect, style);
+                }
+            }
+            return;
+        }
         if self.overlay.is_some() || self.chrome_drag.is_some() || self.outer_focused == Some(false)
         {
             return;
@@ -70,30 +84,9 @@ impl ClientShellState {
                 }
                 return;
             }
-            HoverControl::AgentSort => {
-                let row = self.hits.sections.headings[sections::AGENTS];
-                if super::contains(row, point) && !self.hits.agent_sort_toggle.is_empty() {
-                    self.draw_heading_hover(buffer, sections::AGENTS);
-                    let toggle = self.hits.agent_sort_toggle;
-                    let label = match self.config.agent_panel_sort {
-                        crate::config::AgentPanelSortConfig::Spaces if toggle.width >= 7 => {
-                            "grouped"
-                        }
-                        crate::config::AgentPanelSortConfig::Spaces => "grp",
-                        crate::config::AgentPanelSortConfig::Priority if toggle.width >= 8 => {
-                            "priority"
-                        }
-                        crate::config::AgentPanelSortConfig::Priority => "pri",
-                    };
-                    let width = render::display_width(label).min(toggle.width);
-                    render::put_text(
-                        buffer,
-                        row.right() - width,
-                        row.y,
-                        width,
-                        label,
-                        Style::default().fg(self.config.palette.accent),
-                    );
+            HoverControl::AgentControl(_) => {
+                if render::control_at(&self.hits, point) == Some(control) {
+                    self.draw_section_hover(buffer, self.hits.sections.headings[sections::AGENTS]);
                 }
                 return;
             }

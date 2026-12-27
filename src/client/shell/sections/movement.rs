@@ -5,9 +5,10 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 pub(in crate::client::shell) struct PanePress {
     workspace: Item,
     tab_id: String,
-    pane_id: String,
+    pub(super) pane_id: String,
+    pub(super) dragged: bool,
     rect: Rect,
-    bounds: Rect,
+    pub(super) bounds: Rect,
     movement: Option<DropTarget>,
 }
 
@@ -112,7 +113,12 @@ impl ClientShellState {
             && self.advertises_pool_method("agent.pool.v1")
             && !contains(hits.refresh, point)
         {
-            if let Some(rect) = [hits.headings[BACKGROUND], hits.lists[BACKGROUND]]
+            let header = if hits.headings[BACKGROUND].is_empty() {
+                self.hits.background_zone()
+            } else {
+                hits.headings[BACKGROUND]
+            };
+            if let Some(rect) = [header, hits.lists[BACKGROUND]]
                 .into_iter()
                 .find(|r| contains(*r, point))
             {
@@ -154,6 +160,7 @@ impl ClientShellState {
             workspace,
             tab_id: pane.tab_id.clone(),
             pane_id: pane.pane_id.clone(),
+            dragged: false,
             rect: hit.rect,
             bounds: self.hits.sidebar_divider,
             movement: None,
@@ -213,8 +220,9 @@ impl ClientShellState {
             return true;
         }
         let target = self.pane_destination((mouse.column, mouse.row), &press.workspace.id);
-        outcome.repaint |= release || target != press.movement;
+        outcome.repaint |= release || !press.dragged || target != press.movement;
         if !release {
+            press.dragged = true;
             press.movement = target;
             self.sections.pane_press = Some(press);
         } else if let Some(target) = target.filter(|t| Some(t) == press.movement.as_ref()) {
@@ -342,7 +350,7 @@ impl ClientShellState {
         let visible = match &target.destination {
             Destination::Background => {
                 let hits = &self.hits.sections;
-                if self.sections.press.is_some() {
+                if self.sections.press.is_some() || hits.headings[BACKGROUND].is_empty() {
                     target.rect == self.hits.background_zone()
                 } else {
                     target.rect == hits.headings[BACKGROUND]

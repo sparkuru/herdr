@@ -1027,10 +1027,10 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     let hovered = state.handle_raw_events(vec![moved(toggle.x, toggle.y)]);
     assert!(hovered.repaint);
     let header = title(&state.compose(106, 30).expect("sort hover").frame);
-    assert!(header.starts_with("▾"));
+    assert!(!header.contains('▾'));
     assert_eq!(title_column(&header), title_column(&baseline));
     assert!(header.contains("(1)"));
-    assert!(header.ends_with("grouped"));
+    assert!(header.starts_with("grouped") && header.ends_with('⇅'));
 
     let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -1045,7 +1045,7 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     );
     assert!(click.actions.is_empty());
     let priority = title(&state.compose(106, 30).expect("sort toggled").frame);
-    assert!(priority.ends_with("priority"));
+    assert!(priority.starts_with("priority") && priority.ends_with('⇅'));
     state.handle_raw_events(vec![moved(0, 0)]);
     assert_eq!(
         title(&state.compose(106, 30).expect("sort leave").frame),
