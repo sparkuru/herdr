@@ -503,6 +503,10 @@ impl HeadlessServer {
             let (cols, rows) = self.effective_size;
             let area = Rect::new(0, 0, cols, rows);
             let resize_panes = self.app.state.view.pane_infos.is_empty();
+            // A cold restore already sized each PTY from its snapshot. The
+            // virtual canvas must not overwrite those sizes, even on frame one.
+            #[cfg(herdr_pty_supervisor)]
+            let resize_panes = resize_panes && self.app.policy.reboot.is_none();
             if resize_panes {
                 crate::ui::compute_view_with_runtime_registry(
                     &mut self.app.state,

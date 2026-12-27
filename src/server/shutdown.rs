@@ -33,6 +33,8 @@ impl std::fmt::Display for ShutdownReason {
 pub(crate) struct ServerStop {
     flag: Arc<AtomicBool>,
     reason: Arc<Mutex<Option<ShutdownReason>>>,
+    #[cfg(herdr_pty_supervisor)]
+    reserved: Arc<AtomicBool>,
 }
 
 impl ServerStop {
@@ -44,11 +46,36 @@ impl ServerStop {
         self.flag.load(Ordering::Acquire)
     }
 
-    pub(crate) fn request(&self, reason: ShutdownReason) {
+    #[cfg(herdr_pty_supervisor)]
+    pub(crate) fn reserve(&self) -> std::io::Result<()> {
+        let _guard = self.reason.lock().map_err(|_| std::io::ErrorKind::Other)?;
+        if self.is_requested() || self.reserved.swap(true, Ordering::AcqRel) {
+            return Err(std::io::Error::other(
+                "session stopping or already reserved",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(herdr_pty_supervisor)]
+    pub(crate) fn cancel_reservation(&self) {
+        self.reserved.store(false, Ordering::Release);
+    }
+
+    pub(crate) fn request(&self, reason: ShutdownReason) -> bool {
         if let Ok(mut recorded) = self.reason.lock() {
+            #[cfg(herdr_pty_supervisor)]
+            if self.reserved.load(Ordering::Acquire)
+                && matches!(reason, ShutdownReason::ApiStop { .. })
+            {
+                return false;
+            }
             recorded.get_or_insert(reason);
+            self.flag.store(true, Ordering::Release);
+            return true;
         }
         self.flag.store(true, Ordering::Release);
+        true
     }
 
     pub(crate) fn take_reason(&self) -> Option<ShutdownReason> {
@@ -59,6 +86,24 @@ impl ServerStop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(herdr_pty_supervisor)]
+    #[test]
+    fn deferred_handoff_reservation_excludes_stop_and_other_coordinators() {
+        let stop = ServerStop::default();
+        stop.reserve().unwrap();
+        let other = stop.clone();
+        std::thread::spawn(move || {
+            assert!(other.reserve().is_err());
+            assert!(!other.request(ShutdownReason::ApiStop { caller: None }));
+        })
+        .join()
+        .unwrap();
+        assert!(!stop.is_requested());
+        stop.cancel_reservation();
+        assert!(stop.request(ShutdownReason::ApiStop { caller: None }));
+        assert!(stop.reserve().is_err());
+    }
 
     #[test]
     fn first_stop_reason_wins() {

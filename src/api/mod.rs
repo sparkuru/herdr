@@ -7,6 +7,8 @@ mod subscriptions;
 mod wait;
 
 pub use event_hub::EventHub;
+#[cfg(herdr_pty_supervisor)]
+pub(crate) use server::read_initial_request_line;
 pub use server::ServerHandle;
 pub(crate) use server::{api_method_name, start_server_with_stop_control};
 pub use status::{read_runtime_status_at, RuntimeStatus};

@@ -10,7 +10,7 @@ Herdr uses several state paths for different situations.
 | Case | Processes keep running | Layout returns | Recent screen returns | Agent conversation resumes |
 | --- | --- | --- | --- | --- |
 | Detach and reattach | Yes | Yes | Yes, from the live terminal | Yes, because the process never stopped |
-| Server restart | No | Yes | Only with pane screen history | Only with native agent session restore |
+| Restart after `server stop` | No | Yes | Only with pane screen history | Only with native agent session restore |
 | Manual executable replacement | Compatible servers keep running; restart-required servers may need stop/restart | Yes after restart | Only with pane screen history | Only with native agent session restore |
 | Remote setup with `--handoff` | Best effort for supported running servers | Yes | Yes, from the live terminal if handoff succeeds | Yes, because the process keeps running if handoff succeeds |
 
@@ -26,9 +26,39 @@ herdr
 
 This is the strongest persistence path because the original processes never stop.
 
+## Replace the server and keep jobs running
+
+From a separate terminal on the server host, outside Herdr, run `herdr server handoff`. The server exits and clients disconnect. Independent supervisors keep the terminals running until you launch the same session again. For a named session, use `herdr --session work server handoff` and later `herdr --session work`. Only the latest output fits in the waiting buffer. After a server crash, reopen the session to try reconnecting to surviving supervisors.
+
+New ordinary terminals use supervision by default on Linux and Windows x86_64. `HERDR_PTY_SUPERVISOR=0` disables it. Windows requires the complete bundled `conpty/` directory alongside `herdr.exe`. Selecting `HERDR_WINDOWS_CONPTY=system` disables supervision.
+
+- Before replacing the whole installation, run `herdr server handoff --all`. It checks all running sessions for this user and Herdr home before releasing any. An incompatible server, unmanaged or unavailable terminal, or open independent plugin terminal can block the batch. If a later step fails, Herdr tries to bring released sessions back. **Do not replace files after a failure.** Check each session’s result. After success, plain `herdr` reclaims the batch and opens `default`.
+- **`herdr server stop` ends the processes**, including pooled and waiting terminals. `--all` extends this to all sessions in the same scope. A failed handoff never falls back to stop.
+- `herdr server terminals --all --json` inspects local sessions without starting servers or taking control. Omit `--all` for one session. Look for `terminal_id` and the optional `pane_id`. JSON states distinguish a controller (`online`), a live host awaiting control (`waiting`), an unconfirmed host (`unreachable`) and saved data alone (`snapshot_only`).
+
+## Move a running agent
+
+Right-click the pane and choose **Move to background** before closing its workspace. Closing a workspace ends the processes still attached there. Moving its last pane to the pool can close the empty workspace. Right-click the destination workspace and choose **Background pool...**, then **Next terminal** if needed and **Attach here**. To end the selected process, choose **Terminate...** and confirm. Older endpoints only show actions they advertise.
+
+```bash
+herdr agent background <pane_id>
+herdr agent pool
+herdr agent attach <terminal_id> --workspace <workspace_id>
+```
+
+Use the current pane ID for `background`, then the terminal ID from `pool` to open a new tab in an existing workspace. To end a pooled terminal directly, use `herdr agent terminate <terminal_id>`. For a direct move within one session, use `herdr pane move <pane_id> --new-tab --workspace <workspace_id>`.
+
+For two running sessions on the same host, under the same user and Herdr home, select the **destination** with `--session`. Either session can be `default`.
+
+```bash
+herdr --session review agent takeover <terminal_id> --from default --workspace <workspace_id>
+```
+
+This transfers exclusive control of an attached or pooled terminal. Both servers need supervision, standard sockets and compatible takeover support. Disconnect direct readers and controllers first. A missing workspace, stale identity or nontransferable integration callbacks can block takeover. Check both sessions with `server terminals --all` before stopping the source, especially after a timeout. Use the new pane ID in the destination. `agent attach --takeover` only replaces a direct controller and cannot be combined with `--workspace`.
+
 ## Snapshot restore
 
-If the Herdr server stops and starts again, the original pane processes are gone. Herdr restores the saved session shape: workspaces, tabs, panes, cwd, layout, and focus.
+After `server stop` or a machine reboot, the original processes have ended. Herdr restores saved workspaces, tabs, panes, directories, layout and focus.
 
 Snapshot restore does not preserve running shells, servers, tests, or arbitrary processes. Panes that cannot use a stronger restore path come back as new shells in their saved directories.
 
@@ -85,6 +115,8 @@ Herdr resumes panes that reported a native session reference through a current o
 
 After a client attaches and provides terminal size and theme context, Herdr resumes eligible restored agent panes across workspaces and tabs without waiting for each pane to be focused.
 
+On Linux and Windows x86_64, the first plain `herdr` launch after a normal reboot also tries to restore previously active and waiting sessions in the background, excluding explicitly stopped named sessions. Eligible agents can reopen saved conversations in new processes before a client connects. Pool entries without a unique usable resume plan are skipped. Working and blocked notices describe the last observation, possibly from handoff time. Check the conversation before continuing. Herdr never resends unfinished prompts or tool actions.
+
 Native session restore requires these Herdr integration versions or newer:
 
 | Agent | Minimum Herdr integration version | Resume command |
@@ -117,6 +149,8 @@ If native agent session restore applies to a pane, Herdr resumes the agent sessi
 ## Live handoff
 
 Live handoff is for remote attach setup that needs to replace a running Herdr server. It asks the old server to transfer live panes to the new server, so pane processes can keep running across the server replacement.
+
+Older SSH clients can still request immediate replacement through the hidden `server live-handoff` command. This path does not wait for the next launch.
 
 Unlike snapshot restore, pane history replay, and native agent session restore, handoff tries to keep the current processes alive rather than reconstructing state after the old server stops.
 

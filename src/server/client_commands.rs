@@ -255,6 +255,50 @@ mod tests {
             Some("f5e4a3e01453ae7b188f127ce951c12c20e0bebcc17cc364eeb6d1a01fd5bf81")
         );
 
+        // Freeze these additive methods independently of the generation-one fixture.
+        let schema =
+            serde_json::to_value(schemars::schema_for!(crate::api::schema::Request)).unwrap();
+        for (method, params, fields) in [
+            ("agent.background.v1", "PaneTarget", &["pane_id"][..]),
+            ("agent.pool.v1", "EmptyParams", &[][..]),
+            (
+                "agent.attach.v1",
+                "AgentAttachParams",
+                &["terminal_id", "workspace_id"][..],
+            ),
+            (
+                "agent.terminate.v1",
+                "AgentTerminateParams",
+                &["terminal_id"][..],
+            ),
+        ] {
+            assert!(actual.remove(method).is_some());
+            let branch = schema["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["properties"]["method"]["const"] == method)
+                .unwrap();
+            assert_eq!(
+                branch["properties"]["params"]["$ref"],
+                format!("#/$defs/{params}")
+            );
+            let definition = &schema["$defs"][params];
+            assert_eq!(definition["type"], "object");
+            let required = definition["required"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            assert_eq!(required.len(), fields.len());
+            assert_eq!(
+                definition["properties"].as_object().map_or(0, |p| p.len()),
+                fields.len()
+            );
+            for &field in fields {
+                assert!(required.iter().any(|key| key == field));
+                assert_eq!(definition["properties"][field]["type"], "string");
+            }
+        }
         assert_eq!(
             actual, expected,
             "an existing endpoint method changed shape; add load-bearing behavior as a new advertised method or explicitly gate new fields"

@@ -1,6 +1,68 @@
 use super::*;
 
+#[cfg(herdr_pty_supervisor)]
+fn reboot_notice(
+    session: &str,
+    last: &crate::app::reboot::Observation,
+) -> protocol::SemanticNotification {
+    let status = if last.state == crate::detect::AgentState::Blocked {
+        "was waiting for input"
+    } else {
+        "was working"
+    };
+    let source = if last.waiting { "Handoff" } else { "Last seen" };
+    let at = last
+        .at
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| last.at.to_string());
+    protocol::SemanticNotification {
+        kind: protocol::SemanticNotificationKind::Custom,
+        title: sanitize_notification_text(
+            &format!("{session} / {} · {} {status}", last.pane, last.agent),
+            160,
+        )
+        .unwrap_or_else(|| "Last Agent observation".into()),
+        body: Some(format!("{source} {at} · State may have changed")),
+        sound: None,
+        agent: None,
+        // This is a historical location, not a live focus target. Supplying
+        // a current tab would also hide the notice in the active workspace.
+        workspace_id: None,
+        tab_id: None,
+        pane_id: None,
+        position: None,
+    }
+}
+
 impl HeadlessServer {
+    #[cfg(herdr_pty_supervisor)]
+    pub(super) fn forward_reboot_observations(&mut self) {
+        if self.app.reboot_state.observations.is_empty() {
+            return;
+        }
+        let Some(id) = self.foreground_client_id else {
+            return;
+        };
+        if !self
+            .clients
+            .get(&id)
+            .is_some_and(|c| c.is_active_shell_client() && c.writer.is_some())
+        {
+            return;
+        }
+        let name = crate::session::active_name();
+        let session = name
+            .as_deref()
+            .unwrap_or(crate::session::DEFAULT_SESSION_NAME);
+        while let Some(last) = self.app.reboot_state.observations.front() {
+            let notice = reboot_notice(session, last);
+            if !self.send_to_client(id, ServerMessage::SemanticNotification(notice)) {
+                break;
+            }
+            self.app.reboot_state.observations.pop_front();
+        }
+    }
+
     fn pane_effective_state(&self, pane_id: crate::layout::PaneId) -> crate::detect::AgentState {
         self.app
             .state
@@ -302,6 +364,22 @@ impl HeadlessServer {
         if self.host_shutdown_requested() {
             return false;
         }
+        if let AppEvent::TerminalBell { pane_id, .. }
+        | AppEvent::ClipboardWrite { pane_id, .. }
+        | AppEvent::AgentProcessDetected { pane_id, .. }
+        | AppEvent::CodexPromptObserved { pane_id, .. }
+        | AppEvent::PendingQuestionChanged { pane_id, .. }
+        | AppEvent::ReportedAgentShellReturned { pane_id, .. }
+        | AppEvent::ProgramStatusChanged { pane_id, .. }
+        | AppEvent::StateChanged { pane_id, .. }
+        | AppEvent::PaneDied { pane_id, .. }
+        | AppEvent::TerminalCwdReported { pane_id, .. } = &ev
+        {
+            if self.app.state.pool_routes.contains_key(pane_id) {
+                self.app.handle_internal_event(ev);
+                return false;
+            }
+        }
         let focus_response = match &mut ev {
             AppEvent::WorktreeAddFinished(result) => result
                 .api_request
@@ -331,7 +409,7 @@ impl HeadlessServer {
                 }
                 false
             }
-            AppEvent::ClipboardWrite { content } => {
+            AppEvent::ClipboardWrite { content, .. } => {
                 // Clipboard writes are client-local side effects. Forward them only to
                 // the foreground client instead of broadcasting to every attached client.
                 let data = base64::engine::general_purpose::STANDARD.encode(content.as_slice());
@@ -754,4 +832,28 @@ impl HeadlessServer {
         }
         (had_event, changed)
     }
+}
+
+#[cfg(all(test, herdr_pty_supervisor))]
+#[test]
+fn agent_reboot_notice_distinguishes_waiting_from_last_seen() {
+    let mut last = crate::app::reboot::Observation {
+        pane: "w1:p2".into(),
+        agent: "probe".into(),
+        state: crate::detect::AgentState::Working,
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        waiting: true,
+    };
+    let notice = reboot_notice("project-a", &last);
+    assert!(notice.title.contains("project-a / w1:p2"));
+    assert!(notice.title.contains("was working"));
+    let body = notice.body.unwrap();
+    assert!(body.contains("Handoff 1970-01-01T00:00:00Z"));
+    assert!(body.contains("may have changed"));
+    assert!(notice.pane_id.is_none());
+    last.waiting = false;
+    last.state = crate::detect::AgentState::Blocked;
+    let blocked = reboot_notice("default", &last);
+    assert!(blocked.title.contains("was waiting for input"));
+    assert!(blocked.body.unwrap().starts_with("Last seen "));
 }

@@ -11,12 +11,12 @@ use std::process::{Child, Command};
 #[cfg(unix)]
 use std::time::Duration;
 
-#[cfg(unix)]
+#[cfg(any(unix, herdr_pty_supervisor))]
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use tracing::{info, warn};
 
-#[cfg(unix)]
+#[cfg(any(unix, herdr_pty_supervisor))]
 const HANDOFF_VERSION: u32 = 1;
 #[cfg(unix)]
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -32,7 +32,7 @@ pub(crate) const MAX_REPLAY_BYTES_PER_PANE: usize = 8 * 1024;
 #[cfg(unix)]
 pub(crate) const COMMIT_TIMEOUT: Duration = READY_TIMEOUT;
 
-#[cfg(unix)]
+#[cfg(any(unix, herdr_pty_supervisor))]
 #[derive(Serialize, Deserialize)]
 pub(crate) struct HandoffManifest {
     pub version: u32,
@@ -45,6 +45,10 @@ pub(crate) struct HandoffManifest {
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub supervisors:
         std::collections::HashMap<u32, crate::platform::pty_supervisor::runtime::Ticket>,
+    // Private supervisor recovery identity. A terminal may outlive its binding.
+    #[cfg(herdr_pty_supervisor)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<crate::server::batch::Recovery>,
     pub panes: Vec<crate::handoff_runtime::HandoffRuntimeState>,
     /// An outer window title set over the API outlives the server that took the
     /// call, so a handoff carries it rather than falling back to the config.
@@ -320,7 +324,7 @@ pub(crate) fn report_owned(stream: &mut UnixStream) -> io::Result<()> {
     stream.flush()
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, herdr_pty_supervisor))]
 pub(crate) fn manifest_for(
     snapshot: crate::persist::SessionSnapshot,
     panes: Vec<crate::handoff_runtime::HandoffRuntimeState>,
@@ -333,6 +337,8 @@ pub(crate) fn manifest_for(
         version: HANDOFF_VERSION,
         #[cfg(herdr_pty_supervisor)]
         supervisors: Default::default(),
+        #[cfg(herdr_pty_supervisor)]
+        recovery: None,
         source_version: crate::build_info::version(),
         source_protocol: crate::protocol::PROTOCOL_VERSION,
         expected_version,
@@ -568,6 +574,7 @@ mod tests {
         crate::persist::SessionSnapshot {
             version: 0,
             workspaces: Vec::new(),
+            pool: Default::default(),
             active: None,
             selected: 0,
             sidebar_width: None,

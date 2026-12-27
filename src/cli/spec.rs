@@ -160,7 +160,22 @@ fn server_command() -> Command {
     let command = Command::new("server")
         .about("Run or control the headless server")
         .subcommand(super::server::live_handoff_command())
-        .subcommand(Command::new("stop").about("Stop the running server"))
+        .subcommand(
+            Command::new("terminals")
+                .about("Inspect terminal hosts without starting or claiming them")
+                .arg(flag("all").help("Inspect all sessions in this Herdr home"))
+                .arg(flag("json").help("Print JSON")),
+        )
+        .subcommand(
+            Command::new("handoff")
+                .about("Leave supervised panes running until the next launch")
+                .arg(flag("all").help("Hand off all running sessions in this Herdr home")),
+        )
+        .subcommand(
+            Command::new("stop")
+                .about("Stop the running server and terminate pane processes")
+                .arg(flag("all").help("Stop all sessions in this Herdr home")),
+        )
         .subcommand(Command::new("reload-config").about("Reload config in the running server"))
         .subcommand(
             Command::new("agent-manifests")

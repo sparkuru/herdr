@@ -283,6 +283,11 @@ impl AppState {
         scheduled_deadline: std::time::Instant,
         now: std::time::Instant,
     ) -> Vec<PaneStateUpdate> {
+        for route in self.pool_routes.values() {
+            if let Some(terminal) = self.terminals.get_mut(&route.terminal_id) {
+                let _ = terminal.expire_agent_metadata_at(scheduled_deadline, now);
+            }
+        }
         let pane_terminals: Vec<_> = self
             .workspaces
             .iter()
@@ -336,6 +341,13 @@ impl AppState {
         &mut self,
         now: std::time::Instant,
     ) -> (Vec<(usize, PaneId)>, Vec<usize>) {
+        for route in self.pool_routes.values() {
+            if let Some(terminal) = self.terminals.get_mut(&route.terminal_id) {
+                if terminal.metadata_tokens.expire_at(now) {
+                    terminal.revision = terminal.revision.saturating_add(1);
+                }
+            }
+        }
         let pane_terminals = self
             .workspaces
             .iter()
@@ -616,6 +628,14 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    fn terminal_for_event(&self, source: PaneId) -> Option<crate::terminal::TerminalId> {
+        self.pool_routes
+            .get(&source)
+            .map(|route| &route.terminal_id)
+            .or_else(|| self.workspaces.iter().find_map(|ws| ws.terminal_id(source)))
+            .cloned()
+    }
+
     pub(crate) fn terminal_id_for_pane(
         &self,
         ws_idx: usize,
@@ -659,6 +679,12 @@ impl AppState {
             .is_some_and(|focus| pane_ids.contains(&focus.pane_id))
         {
             self.previous_pane_focus = None;
+        }
+        if !self.pane_id_aliases.is_empty() || !self.public_pane_id_aliases.is_empty() {
+            self.pane_id_aliases
+                .retain(|_, source| !pane_ids.contains(source));
+            self.public_pane_id_aliases
+                .retain(|_, source| !pane_ids.contains(source));
         }
         for pane_id in pane_ids {
             self.plugin_panes.remove(&pane_id);
@@ -1478,11 +1504,7 @@ impl AppState {
                 observed_at,
                 ..
             } => {
-                if let Some(terminal_id) = self.workspaces.iter().find_map(|workspace| {
-                    workspace
-                        .pane_state(pane_id)
-                        .map(|pane| pane.attached_terminal_id.clone())
-                }) {
+                if let Some(terminal_id) = self.terminal_for_event(pane_id) {
                     if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
                         terminal.set_pending_question(pending, observed_at);
                     }
@@ -1669,10 +1691,7 @@ impl AppState {
                 if !cwd.is_absolute() || !cwd.is_dir() {
                     return Vec::new();
                 }
-                let Some(terminal_id) = self.workspaces.iter().find_map(|ws| {
-                    ws.pane_state(pane_id)
-                        .map(|pane| pane.attached_terminal_id.clone())
-                }) else {
+                let Some(terminal_id) = self.terminal_for_event(pane_id) else {
                     return Vec::new();
                 };
                 let Some(terminal) = self.terminals.get_mut(&terminal_id) else {
@@ -1732,6 +1751,23 @@ impl AppState {
     where
         F: FnOnce(&mut crate::terminal::TerminalState) -> Option<TerminalStateMutation>,
     {
+        if let Some(route) = self.pool_routes.get(&pane_id) {
+            let terminal = self.terminals.get_mut(&route.terminal_id)?;
+            let resume_revision = terminal.reported_resume_revision();
+            let mutation = update(terminal);
+            terminal.reconcile_reported_resume();
+            self.session_dirty |=
+                mutation.is_some() || terminal.reported_resume_revision() != resume_revision;
+            if let Some(mutation) = mutation {
+                if mutation.session_ref_changed {
+                    terminal.reset_pending_question_for_session(Instant::now());
+                }
+                terminal.reconcile_managed_agent_at(Instant::now(), false);
+                terminal.finish_agent_process_acquisition();
+            }
+            // There is no pane to mark seen or publish notifications for.
+            return None;
+        }
         let ws_idx = self
             .workspaces
             .iter()
@@ -1792,7 +1828,17 @@ impl AppState {
             self.pending_agent_notifications.remove(&pane_id);
             self.workspaces[ws_idx].pane_state_mut(pane_id)?.seen = true;
         }
-        if mutation.session_ref_changed || managed_changed || agent_name_changed {
+        if mutation.session_ref_changed
+            || managed_changed
+            || agent_name_changed
+            || mutation
+                .effective_state_change
+                .as_ref()
+                .is_some_and(|change| {
+                    change.state != change.previous_state
+                        || change.agent_label != change.previous_agent_label
+                })
+        {
             self.mark_session_dirty();
         }
         let agent_released = mutation.agent_released;

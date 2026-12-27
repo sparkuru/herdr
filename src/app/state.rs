@@ -895,7 +895,16 @@ pub enum TabBarStatusSegment {
     Text(Option<String>),
 }
 
+pub(crate) struct PoolRoute {
+    pub terminal_id: crate::terminal::TerminalId,
+    pub aliases: Vec<String>,
+    pub raw_aliases: Vec<u32>,
+    pub right_click_passthrough: bool,
+}
+
 pub struct AppState {
+    // Actor event sources are private, never input targets while unbound.
+    pub(crate) pool_routes: std::collections::HashMap<PaneId, PoolRoute>,
     pub terminals:
         std::collections::HashMap<crate::terminal::TerminalId, crate::terminal::TerminalState>,
     /// Terminal ids whose size is currently owned by a direct attach client.
@@ -1000,6 +1009,26 @@ pub struct AppState {
 }
 
 impl AppState {
+    #[cfg(herdr_pty_supervisor)]
+    pub(crate) fn terminal_bindings(
+        &self,
+    ) -> std::collections::HashMap<&crate::terminal::TerminalId, String> {
+        let mut bindings = std::collections::HashMap::new();
+        for ws in &self.workspaces {
+            for tab in &ws.tabs {
+                for (id, pane) in &tab.panes {
+                    if let Some(number) = ws.public_pane_number(*id) {
+                        bindings.insert(
+                            &pane.attached_terminal_id,
+                            crate::workspace::public_pane_id_for_number(&ws.id, number),
+                        );
+                    }
+                }
+            }
+        }
+        bindings
+    }
+
     pub(crate) fn mark_session_dirty(&mut self) {
         self.session_dirty = true;
     }
@@ -1146,6 +1175,7 @@ impl AppState {
         Self {
             terminals: std::collections::HashMap::new(),
             direct_attach_resize_locks: std::collections::HashSet::new(),
+            pool_routes: std::collections::HashMap::new(),
             pane_id_aliases: std::collections::HashMap::new(),
             public_pane_id_aliases: std::collections::HashMap::new(),
             workspaces: Vec::new(),
@@ -1394,6 +1424,20 @@ impl AppState {
                 &notification.workspace_id,
                 notification.pane_id,
                 "pending agent notification",
+            );
+        }
+        for (source, route) in &self.pool_routes {
+            assert!(
+                !pane_ids.contains(source),
+                "pool event source is still a pane"
+            );
+            assert!(
+                self.terminals.contains_key(&route.terminal_id),
+                "missing pool terminal"
+            );
+            assert!(
+                attached_terminal_ids.insert(route.terminal_id.clone()),
+                "duplicate pool terminal"
             );
         }
         if let Some(popup) = &self.popup_pane {

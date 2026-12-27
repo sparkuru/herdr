@@ -355,7 +355,7 @@ impl KeyboardProtocol {
     }
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, herdr_pty_supervisor, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MouseProtocolMode {
@@ -374,7 +374,7 @@ impl MouseProtocolMode {
     }
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, herdr_pty_supervisor, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MouseProtocolEncoding {

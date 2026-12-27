@@ -87,16 +87,24 @@ impl App {
         if changed {
             self.schedule_session_save();
         }
-        if !self.has_pending_agent_resumes() || self.pending_agent_resume_candidates().is_empty() {
-            self.pending_agent_resume_deadline = None;
-        }
         if !self.has_pending_agent_resumes() {
+            self.pending_agent_resume_deadline = None;
             self.next_agent_resume_at = None;
+            #[cfg(herdr_pty_supervisor)]
+            if !self.reboot_state.sizes.is_empty() {
+                self.reboot_state.sizes.clear();
+            }
+        } else if self.pending_agent_resume_candidates().is_empty() {
+            self.pending_agent_resume_deadline = None;
         }
         changed
     }
 
     fn pending_agent_resume_candidates(&self) -> Vec<PendingAgentResumeCandidate> {
+        #[cfg(herdr_pty_supervisor)]
+        if self.policy.reboot.is_some() && !self.reboot_state.has_client_geometry {
+            return self.background_resume_candidates();
+        }
         let terminal_area = self.state.view.terminal_area;
         if terminal_area.width == 0 || terminal_area.height == 0 {
             return Vec::new();
@@ -134,6 +142,44 @@ impl App {
                         cols: info.inner_rect.width,
                     });
                 }
+            }
+        }
+        pending
+    }
+
+    #[cfg(herdr_pty_supervisor)]
+    fn background_resume_candidates(&self) -> Vec<PendingAgentResumeCandidate> {
+        let mut pending = Vec::new();
+        for tab in self.state.workspaces.iter().flat_map(|ws| &ws.tabs) {
+            for pane_id in tab.layout.pane_ids() {
+                let Some(terminal) = tab
+                    .terminal_id(pane_id)
+                    .and_then(|id| self.state.terminals.get(id))
+                else {
+                    continue;
+                };
+                let Some(plan) = &terminal.pending_agent_resume_plan else {
+                    continue;
+                };
+                if self.terminal_runtimes.get(&terminal.id).is_some() {
+                    continue;
+                }
+                // Old snapshots have no geometry. Use the same initial PTY
+                // dimensions as normal restore without inventing client state.
+                let (rows, cols) = self
+                    .reboot_state
+                    .sizes
+                    .get(&terminal.id)
+                    .copied()
+                    .unwrap_or((24, 80));
+                pending.push(PendingAgentResumeCandidate {
+                    pane_id,
+                    terminal_id: terminal.id.clone(),
+                    cwd: terminal.cwd.clone(),
+                    plan: plan.clone(),
+                    rows,
+                    cols,
+                });
             }
         }
         pending
@@ -272,7 +318,7 @@ impl App {
             host_terminal_theme,
             self.pane_host_terminal_appearance(),
             crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode),
-            &launch_env,
+            &launch_env.for_terminal(&terminal_id),
             self.event_tx.clone(),
             self.render_notify.clone(),
             self.render_dirty.clone(),
@@ -306,7 +352,14 @@ impl App {
                 "failed to send deferred agent resume command to shell"
             );
             runtime.shutdown();
-            return false;
+            // Delivery may be ambiguous. Never retry a command that may
+            // already have reached the shell.
+            if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
+                terminal.pending_agent_resume_plan = None;
+                terminal.restore_error = Some("Could not confirm Agent resume. Check the original conversation before retrying.".into());
+                terminal.revision = terminal.revision.saturating_add(1);
+            }
+            return true;
         }
 
         self.terminal_runtimes.insert(terminal_id.clone(), runtime);
@@ -394,6 +447,47 @@ mod tests {
             api_rx,
             crate::api::EventHub::default(),
         )
+    }
+
+    #[cfg(herdr_pty_supervisor)]
+    #[tokio::test]
+    async fn agent_reboot_background_resume_requires_a_plan_and_preserves_spacing() {
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("background")];
+        app.state.ensure_test_terminals();
+        app.state.view.terminal_area = Rect::default();
+        let id = app.state.terminals.keys().next().unwrap().clone();
+        app.reboot_state.sizes.insert(id.clone(), (37, 103));
+        assert!(app.pending_agent_resume_candidates().is_empty());
+        let terminal = app.state.terminals.get_mut(&id).unwrap();
+        terminal.pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
+            agent: "codex".into(),
+            argv: vec!["codex".into(), "resume".into(), "saved".into()],
+            dedupe_key: "saved".into(),
+        });
+        assert!(app.pending_agent_resume_candidates().is_empty());
+        app.policy.reboot = Some(crate::app::Reboot::Running);
+        let now = Instant::now();
+        app.sync_pending_agent_resume_deadline(now);
+        assert!(!app.pending_agent_resume_due(now));
+        // A virtual frame can be computed during the theme wait.
+        app.state.view.terminal_area = Rect::new(0, 0, 120, 40);
+        let pending = app.pending_agent_resume_candidates();
+        assert_eq!(pending.len(), 1);
+        assert_eq!((pending[0].rows, pending[0].cols), (37, 103));
+        app.reboot_state.sizes.clear();
+        let legacy = app.pending_agent_resume_candidates();
+        assert_eq!((legacy[0].rows, legacy[0].cols), (24, 80));
+        app.next_agent_resume_at = Some(now + std::time::Duration::from_secs(1));
+        assert!(!app.start_pending_agent_resumes(now, true));
+        assert!(app.terminal_runtimes.get(&id).is_none());
     }
 
     #[tokio::test]

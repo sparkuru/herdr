@@ -8,6 +8,7 @@ pub(crate) mod private_draft;
 pub(crate) mod ssh_agent;
 
 #[cfg(herdr_pty_supervisor)]
+#[cfg_attr(windows, path = "windows_supervisor.rs")]
 pub(crate) mod pty_supervisor;
 
 pub(crate) fn dispatch_pty_supervisor() -> Option<std::io::Result<()>> {
@@ -108,24 +109,20 @@ impl Drop for HostShutdownMonitor {
 /// manifest; announcements or cancellations that arrive after that and before
 /// the replacement starts its monitor reach only the old server. Each handoff
 /// phase may take up to 30 seconds, so that window can last tens of seconds.
-/// Only macOS reports an intent; the timestamp is in its boot-wide monotonic
-/// clock, which is shared by the old and new server processes.
+/// macOS and Windows report intent using their boot-wide monotonic clocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HostShutdownIntent {
     announced_at_ns: u64,
 }
 
 /// The pending host shutdown intent shared by the server and its monitor.
-// Windows has no live handoff and no announcement to record, so nothing reads it there.
-#[cfg_attr(windows, allow(dead_code))]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HostShutdownIntentCell(
     std::sync::Arc<std::sync::Mutex<Option<HostShutdownIntent>>>,
 );
 
-// Windows has no live handoff and no announcement to record, so nothing reads it there.
-#[cfg_attr(windows, allow(dead_code))]
 impl HostShutdownIntentCell {
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub(crate) fn get(&self) -> Option<HostShutdownIntent> {
         *self.lock()
     }
@@ -141,7 +138,7 @@ impl HostShutdownIntentCell {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn monitor_host_shutdown(
     _requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
     _intent: HostShutdownIntentCell,

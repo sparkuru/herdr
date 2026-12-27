@@ -1,4 +1,4 @@
-#![cfg(herdr_pty_supervisor)]
+#![cfg(all(unix, herdr_pty_supervisor))]
 
 #[path = "../src/platform/pty_supervisor/control.rs"]
 // The launch decoder runs only in the real helper binary.
@@ -149,6 +149,11 @@ fn pty_supervisor_controller_process() {
     let mut cursor = 0;
     let text = until(&mut c, initial.generation, &mut cursor, "READY");
     assert!(text.contains(&format!("pid={}", initial.pid)));
+    // Mirror the real pump's consumption barrier before forwarding input.
+    assert!(matches!(
+        act(&mut c, 1, Action::Acknowledge { ack: cursor }),
+        Reply::Ok
+    ));
     assert!(matches!(
         act(&mut c, 1, input(0, b"once\n")),
         Reply::Written(5)
@@ -204,9 +209,19 @@ fn pty_supervisor_crash_preserves_shell_tty_child_and_offsets() {
     ));
     owner.kill().unwrap();
     owner.wait().unwrap();
-    eventually(|| status(&mut c).owner.is_none().then_some(()));
-    let mut cursor = ready.1;
+    let detached = eventually(|| {
+        let s = status(&mut c);
+        s.owner.is_none().then_some(s)
+    });
+    assert_eq!(detached.retained, ready.1);
+    let mut cursor = detached.retained;
     let after = claim(&mut c, 1, cursor);
+    let Reply::Output { offset, bytes } = act(&mut c, 2, Action::History) else {
+        panic!("missing acknowledged history after controller crash");
+    };
+    assert_eq!(offset, 0);
+    assert_eq!(bytes.len() as u64, cursor);
+    assert!(std::str::from_utf8(&bytes).unwrap().contains("READY"));
     assert_eq!(
         (after.generation, after.pid, after.written),
         (2, before.pid, 5)
@@ -424,4 +439,107 @@ fn pty_supervisor_rejects_shared_directory_and_preserves_replacement() {
     assert!(eventually(|| f.child.try_wait().unwrap()).success());
     assert_eq!(fs::read(&f.socket).unwrap(), b"replacement");
     fs::remove_file(&f.socket).unwrap();
+}
+
+#[test]
+fn pty_supervisor_wait_drains_and_resumes_at_a_safe_tail() {
+    let mut f = Fixture::start(&format!(
+        r#"
+        stty -echo -opost
+        value=preserved
+        echo READY
+        read -r line
+        printf '\033]0;'
+        head -c {} /dev/zero | tr '\000' x
+        printf '\nold-title\007LATEST\n'
+        read -r next
+        echo "$line $next $$ $value $(tty) $(stty size) END"
+        exec cat
+        "#,
+        2 * WINDOW
+    ));
+    let mut source = f.connect();
+    let initial = claim(&mut source, 0, 0);
+    let tty = fs::read_link(format!("/proc/{}/fd/0", initial.pid)).unwrap();
+    let mut cursor = 0;
+    until(&mut source, 1, &mut cursor, "READY\n");
+    let mut next = f.connect();
+    let probe = state(next.call(Request::WaitStatus).unwrap());
+    assert_eq!(probe.owner, Some(initial.connection));
+    assert!(matches!(act(&mut next, 1, Action::EnterWait), Reply::Stale));
+    assert!(matches!(act(&mut source, 1, Action::EnterWait), Reply::Ok));
+    assert!(matches!(
+        act(&mut source, 1, input(0, b"go\n")),
+        Reply::Written(3)
+    ));
+    drop(source);
+
+    // The writer must finish before a new owner starts to drain the window.
+    let end = cursor + (4 + 2 * WINDOW + b"\nold-title\x07LATEST\n".len()) as u64;
+    let detached = eventually(|| {
+        let s = status(&mut next);
+        (s.owner.is_none() && s.end == end).then_some(s)
+    });
+    assert_eq!(detached.retained, end - WINDOW as u64);
+    assert!(matches!(
+        next.call(Request::Claim {
+            expected: 1,
+            cursor,
+        }),
+        Ok(Reply::Invalid)
+    ));
+    let resumed = state(next.call(Request::ClaimRetained { expected: 1 }).unwrap());
+    assert_eq!(resumed.pid, initial.pid);
+    assert_eq!(resumed.generation, 2);
+    assert_eq!(resumed.written, 3);
+    assert!(matches!(
+        act(&mut next, 2, Action::History),
+        Reply::HistoryTruncated
+    ));
+    cursor = resumed.retained;
+    let tail = until(&mut next, 2, &mut cursor, "LATEST\n");
+    assert_eq!(cursor, end);
+    assert_eq!(tail.trim_start_matches('\0'), "LATEST\n");
+    assert!(matches!(act(&mut next, 2, input(0, b"go\n")), Reply::Stale));
+    assert!(matches!(
+        act(&mut next, 2, Action::Resize { rows: 37, cols: 92 }),
+        Reply::Ok
+    ));
+    assert!(matches!(
+        act(&mut next, 2, input(3, b"once\n")),
+        Reply::Written(8)
+    ));
+    assert_eq!(
+        until(&mut next, 2, &mut cursor, "END").trim(),
+        format!(
+            "go once {} preserved {} 37 92 END",
+            initial.pid,
+            tty.display()
+        )
+    );
+    assert!(matches!(act(&mut next, 2, Action::Stop), Reply::Ok));
+    f.wait();
+}
+
+#[test]
+fn pty_supervisor_cancel_wait_preserves_online_and_crash_backpressure() {
+    let mut f = Fixture::start(&format!(
+        "head -c {} /dev/zero; printf DONE; exec cat",
+        WINDOW + 100_000
+    ));
+    let mut source = f.connect();
+    claim(&mut source, 0, 0);
+    assert!(matches!(act(&mut source, 1, Action::EnterWait), Reply::Ok));
+    eventually(|| (status(&mut source).end == WINDOW as u64).then_some(()));
+    assert!(matches!(act(&mut source, 1, Action::CancelWait), Reply::Ok));
+    drop(source);
+    let mut next = f.connect();
+    eventually(|| status(&mut next).owner.is_none().then_some(()));
+    let resumed = claim(&mut next, 1, 0);
+    assert_eq!(resumed.end, WINDOW as u64);
+    let mut cursor = 0;
+    let tail = until(&mut next, 2, &mut cursor, "DONE");
+    assert_eq!(tail.len(), WINDOW + 100_004);
+    assert!(matches!(act(&mut next, 2, Action::Stop), Reply::Ok));
+    f.wait();
 }

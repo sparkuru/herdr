@@ -103,7 +103,7 @@ impl App {
 
         if let Some(name) = normalized_name.as_deref() {
             let conflicts = self.agent_name_conflicts(name, &resolved.terminal_id);
-            if !conflicts.is_empty() {
+            if !conflicts.is_empty() || self.pool_has_agent_name(name) {
                 return Err(AgentRenameError::DuplicateName {
                     name: name.to_string(),
                     candidates: conflicts,
@@ -163,7 +163,7 @@ impl App {
         let persisted_agent_session =
             crate::agent_resume::persisted_session_from_launch_args(kind, &params.args);
         let conflicts = self.agent_name_conflicts(&name, "");
-        if !conflicts.is_empty() {
+        if !conflicts.is_empty() || self.pool_has_agent_name(&name) {
             return Err(AgentStartError::DuplicateName {
                 name,
                 candidates: conflicts,
@@ -272,6 +272,10 @@ impl App {
                 code: "agent_start_input_failed".into(),
                 message,
             },
+            AgentStartError::DuplicateName { name, candidates } if candidates.is_empty() => crate::api::schema::ErrorBody {
+                code: "agent_name_taken".into(),
+                message: format!("agent name {name} is in use in the background pool"),
+            },
             AgentStartError::DuplicateName { name, candidates } => crate::api::schema::ErrorBody {
                 code: "agent_name_taken".into(),
                 message: format!(
@@ -345,6 +349,10 @@ impl App {
                 code: "agent_launch_pending".into(),
                 message: "agent name cannot change while startup is pending".into(),
             },
+            AgentRenameError::DuplicateName { name, candidates } if candidates.is_empty() => crate::api::schema::ErrorBody {
+                code: "agent_name_taken".into(),
+                message: format!("agent name {name} is in use in the background pool"),
+            },
             AgentRenameError::DuplicateName { name, candidates } => crate::api::schema::ErrorBody {
                 code: "agent_name_taken".into(),
                 message: format!(
@@ -404,6 +412,15 @@ impl App {
             cwd: pane.cwd,
             foreground_cwd: pane.foreground_cwd,
             revision: pane.revision,
+        })
+    }
+
+    fn pool_has_agent_name(&self, name: &str) -> bool {
+        self.state.pool_routes.values().any(|route| {
+            self.state
+                .terminals
+                .get(&route.terminal_id)
+                .is_some_and(|terminal| terminal.agent_name.as_deref() == Some(name))
         })
     }
 

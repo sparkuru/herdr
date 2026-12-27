@@ -741,6 +741,7 @@ async fn terminal_host_isolates_owner_effects_and_rejects_stale_boot() {
         7,
         first_id.clone(),
         AppEvent::ClipboardWrite {
+            pane_id,
             content: b"first".to_vec(),
         },
     );
@@ -808,6 +809,7 @@ async fn terminal_host_isolates_owner_effects_and_rejects_stale_boot() {
         7,
         first_id,
         AppEvent::ClipboardWrite {
+            pane_id,
             content: b"late".to_vec(),
         },
     );

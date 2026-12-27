@@ -45,6 +45,12 @@ impl HeadlessServer {
             }
         };
 
+        if !self.app.state.pool_routes.is_empty() {
+            self.rollback_handoff_before_commit(&socket_path, &[]);
+            return Err(io::Error::other(
+                "use server handoff for background terminals",
+            ));
+        }
         let mut pane_by_terminal = HashMap::new();
         for ws in &self.app.state.workspaces {
             for tab in &ws.tabs {
@@ -54,6 +60,15 @@ impl HeadlessServer {
             }
         }
 
+        #[cfg(herdr_pty_supervisor)]
+        if self.app.terminal_runtimes.iter().any(|(id, runtime)| {
+            runtime.supervisor().is_some() && !pane_by_terminal.contains_key(id)
+        }) {
+            self.rollback_handoff_before_commit(&socket_path, &[]);
+            return Err(io::Error::other(
+                "use deferred handoff for unbound terminals",
+            ));
+        }
         self.handoff_in_progress = true;
         self.disconnect_all_clients_for_handoff();
         let _ = reject_pending_client_connections(&self.client_listener);
@@ -138,6 +153,10 @@ impl HeadlessServer {
                     return Err(io::Error::other("mixed PTY handoff is unavailable"));
                 }
                 manifest.version = reattach::VERSION;
+                if let Err(err) = self.map_live_dormant(&mut manifest) {
+                    self.rollback_handoff_before_commit(&socket_path, &paused_terminal_ids);
+                    return Err(err);
+                }
             }
             manifest
         };
@@ -375,7 +394,7 @@ impl HeadlessServer {
         let _ = std::fs::remove_file(socket_path);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub(super) fn nudge_handoff_panes_on_first_client_attach(&mut self) {
         if !self.pending_handoff_repaint_nudge {
             return;
@@ -386,20 +405,30 @@ impl HeadlessServer {
             .nudge_child_redraw_after_handoff();
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, herdr_pty_supervisor)))]
     pub(super) fn nudge_handoff_panes_on_first_client_attach(&mut self) {}
     /// Initiates graceful shutdown.
     pub(super) fn initiate_shutdown(&mut self) {
         if self.shutting_down {
             return;
         }
-        let reason = if self.host_shutdown_requested.load(Ordering::Acquire) {
-            ShutdownReason::HostShutdown
-        } else {
-            self.server_stop
-                .take_reason()
-                .unwrap_or(ShutdownReason::Unknown)
+        let reason = match self.server_stop.take_reason() {
+            Some(reason @ ShutdownReason::ApiStop { .. }) => reason,
+            _ if self.host_shutdown_requested.load(Ordering::Acquire) => {
+                ShutdownReason::HostShutdown
+            }
+            reason => reason.unwrap_or(ShutdownReason::Unknown),
         };
+        #[cfg(herdr_pty_supervisor)]
+        if self.app.policy.persist_session {
+            if reason == ShutdownReason::HostShutdown {
+                self.app.save_for_host_shutdown();
+                // Do not race a timed-out writer with another save at loop exit.
+                self.app.policy.persist_session = false;
+            } else if let Err(err) = crate::server::batch::active::stopped() {
+                warn!(%err, "could not revoke reboot recovery");
+            }
+        }
         info!(%reason, "server shutdown initiated");
         self.shutting_down = true;
 
@@ -449,6 +478,12 @@ impl HeadlessServer {
 
         #[cfg(herdr_pty_supervisor)]
         if !self.handoff_in_progress && crate::platform::pty_supervisor::runtime::enabled() {
+            #[cfg(windows)]
+            for terminal in self.app.terminal_runtimes.values() {
+                if let Some(link) = terminal.supervisor() {
+                    link.stop_owned()?;
+                }
+            }
             crate::platform::pty_supervisor::runtime::save(None)?;
         }
 

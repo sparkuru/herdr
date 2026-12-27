@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::{layout::Rect, Frame};
-#[cfg(any(unix, test))]
+#[cfg(any(unix, herdr_pty_supervisor, test))]
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Notify};
 use tracing::{debug, error, warn};
@@ -138,7 +138,7 @@ fn decscusr_cursor_shape(style: crate::ghostty::CursorVisualStyle, blinking: boo
     }
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, herdr_pty_supervisor, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputState {
     pub alternate_screen: bool,
@@ -337,7 +337,7 @@ impl PaneTerminal {
         std::mem::take(&mut inbox.reports)
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub(super) fn latest_program_status_report(&self) -> Option<ProgramStatusReport> {
         self.program_status.lock().ok()?.latest
     }
@@ -558,7 +558,7 @@ impl PaneTerminal {
         Some((RetainedTextBuffer::new_search(cols, rows, 0), active_screen))
     }
 
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, herdr_pty_supervisor, test))]
     pub fn input_state(&self) -> Option<InputState> {
         self.ghostty.input_state()
     }
@@ -762,7 +762,7 @@ impl PaneTerminal {
         self.ghostty.keyboard_protocol().unwrap_or(fallback)
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn kitty_keyboard_state_ansi(&self) -> Option<String> {
         self.ghostty
             .kitty_keyboard_state_ansi()
@@ -1450,7 +1450,7 @@ impl GhosttyPaneTerminal {
             .and_then(|core| core.agent_osc_state.terminal_title().map(str::to_string))
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn seed_terminal_title(&self, title: Option<String>) {
         if let Ok(mut core) = self.core.lock() {
             core.agent_osc_state.seed_terminal_title(title);
@@ -1731,6 +1731,22 @@ impl GhosttyPaneTerminal {
             .unwrap_or_default()
     }
 
+    fn replay_ansi(&self, core: &mut GhosttyPaneCore, ansi: &str) {
+        // ConPTY history can include startup queries already answered by the
+        // previous controller. The core lock serializes writes and Ghostty's
+        // callbacks run synchronously. Keep any pre-existing live replies.
+        let pending = self
+            .pending_pty_responses
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .len();
+        core.terminal.write(ansi.as_bytes());
+        self.pending_pty_responses
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .truncate(pending);
+    }
+
     pub fn seed_history_ansi(&self, ansi: &str) {
         if ansi.is_empty() {
             return;
@@ -1739,7 +1755,7 @@ impl GhosttyPaneTerminal {
             return;
         };
         core.kitty_keyboard.observe(ansi.as_bytes());
-        core.terminal.write(ansi.as_bytes());
+        self.replay_ansi(&mut core, ansi);
         #[cfg(windows)]
         windows_recent_fallback::update(&mut core);
         if let Ok(mut key_encoder) = self.key_encoder.lock() {
@@ -1747,7 +1763,7 @@ impl GhosttyPaneTerminal {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn seed_handoff_input_state(&self, input_state: InputState) {
         let Ok(mut core) = self.core.lock() else {
             return;
@@ -1811,7 +1827,7 @@ impl GhosttyPaneTerminal {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn seed_keyboard_protocol_flags(&self, flags: u16) {
         if flags == 0 {
             return;
@@ -1819,7 +1835,7 @@ impl GhosttyPaneTerminal {
         self.seed_keyboard_protocol_ansi(&format!("\x1b[>{flags}u"));
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn seed_keyboard_protocol_ansi(&self, ansi: &str) {
         if ansi.is_empty() {
             return;
@@ -1828,7 +1844,7 @@ impl GhosttyPaneTerminal {
             return;
         };
         core.kitty_keyboard.observe(ansi.as_bytes());
-        core.terminal.write(ansi.as_bytes());
+        self.replay_ansi(&mut core, ansi);
         if let Ok(mut key_encoder) = self.key_encoder.lock() {
             configure_key_encoder(&mut key_encoder, &core.terminal);
         }
@@ -1899,7 +1915,7 @@ impl GhosttyPaneTerminal {
             if bottom_is_blank {
                 if let Some(ansi) = replay_ansi.as_deref() {
                     core.terminal.scroll_viewport_bottom();
-                    core.terminal.write(ansi.as_bytes());
+                    self.replay_ansi(&mut core, ansi);
                 }
             }
             #[cfg(windows)]
@@ -1995,7 +2011,7 @@ impl GhosttyPaneTerminal {
         ))
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn kitty_keyboard_state_ansi(&self) -> Option<String> {
         let core = self.core.lock().ok()?;
         core.kitty_keyboard.replay_ansi()
@@ -2061,7 +2077,7 @@ impl GhosttyPaneTerminal {
 
     // This aggregate snapshot performs multiple terminal queries. Pane-scaled
     // callers should add a narrow accessor instead.
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, herdr_pty_supervisor, test))]
     pub fn input_state(&self) -> Option<InputState> {
         let Ok(core) = self.core.lock() else {
             return None;
@@ -6416,6 +6432,42 @@ mod tests {
 
         assert!(result.request_render);
         assert_eq!(result.render_delay, Some(KITTY_GRAPHICS_REDRAW_SETTLE));
+    }
+
+    #[test]
+    fn conpty_history_does_not_answer_startup_queries_again_after_recovery() {
+        for resize_first in [false, true] {
+            let (tx, mut rx) = mpsc::channel(4);
+            let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+            let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+            let id = PaneId::from_raw(1);
+
+            pane.seed_history_ansi("\x1b[c\x1b[6nHISTORY first\r\n");
+            if resize_first {
+                assert!(pane.resize(25, 81, 9, 18).is_empty());
+            }
+            let output = pane.process_pty_bytes(id, 0, b"TAIL\r\n", &tx);
+            assert!(output.terminal_responses.is_empty());
+
+            let live = pane.process_pty_bytes(id, 0, b"\x1b[c", &tx);
+            assert_eq!(
+                live.terminal_responses,
+                vec![Bytes::from_static(b"\x1b[?62;22c")]
+            );
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn history_replay_preserves_pending_live_terminal_replies() {
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        pane.core.lock().unwrap().terminal.write(b"\x1b[6n");
+        pane.seed_history_ansi("\x1b[c");
+        let live = pane.process_pty_bytes(PaneId::from_raw(1), 0, b"next", &tx);
+        assert_eq!(live.terminal_responses.len(), 1);
+        assert!(live.terminal_responses[0].ends_with(b"R"));
     }
 
     #[test]

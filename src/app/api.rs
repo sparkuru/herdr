@@ -7,6 +7,7 @@ mod integrations;
 mod layouts;
 mod panes;
 pub(crate) mod plugins;
+mod pool;
 pub(super) mod responses;
 mod session;
 mod tabs;
@@ -90,6 +91,22 @@ impl App {
         &mut self,
         ev: AppEvent,
     ) -> Vec<crate::app::actions::PaneStateUpdate> {
+        if let AppEvent::PaneDied {
+            pane_id,
+            exit_reason,
+        } = &ev
+        {
+            if let Some(route) = self.state.pool_routes.get(pane_id) {
+                if self
+                    .terminal_runtimes
+                    .get(&route.terminal_id)
+                    .is_some_and(|runtime| runtime.pool_exit_confirmed(*exit_reason))
+                {
+                    self.retire_pool_runtime(*pane_id);
+                }
+                return Vec::new();
+            }
+        }
         let mut worktree_restore_failed = false;
         let ev = match ev {
             AppEvent::WorktreeRuntimeRestoreFailed {
@@ -114,8 +131,8 @@ impl App {
         } = &ev
         {
             let current_epoch = self
-                .find_pane(*pane_id)
-                .and_then(|(_, pane)| self.terminal_runtimes.get(&pane.attached_terminal_id))
+                .event_terminal_id(*pane_id)
+                .and_then(|id| self.terminal_runtimes.get(id))
                 .map(crate::terminal::TerminalRuntime::question_detection_epoch);
             if current_epoch != Some(*scan_epoch) {
                 return Vec::new();
@@ -226,8 +243,8 @@ impl App {
         } = &ev
         {
             if self
-                .find_pane(*pane_id)
-                .and_then(|(_, pane)| self.terminal_runtimes.get(&pane.attached_terminal_id))
+                .event_terminal_id(*pane_id)
+                .and_then(|id| self.terminal_runtimes.get(id))
                 .is_some_and(|runtime| !runtime.accept_reported_shell_return(*observed_at))
             {
                 return Vec::new();
@@ -391,7 +408,8 @@ impl App {
             | AppEvent::HookAgentReleased { pane_id, .. } => Some(*pane_id),
             _ => None,
         };
-        let terminal_cwd_reported = matches!(ev, AppEvent::TerminalCwdReported { .. });
+        let terminal_cwd_reported = matches!(&ev, AppEvent::TerminalCwdReported { pane_id, .. }
+            if !self.state.pool_routes.contains_key(pane_id));
         let previous_toast = self.state.toast.clone();
         let mut pane_updates = self.state.handle_app_event(ev);
         if update_ready.is_some() {
@@ -520,10 +538,9 @@ impl App {
     }
 
     fn sync_pane_detection_authority(&self, pane_id: crate::layout::PaneId) {
-        let Some((_, pane)) = self.find_pane(pane_id) else {
+        let Some(terminal_id) = self.event_terminal_id(pane_id) else {
             return;
         };
-        let terminal_id = &pane.attached_terminal_id;
         if let (Some(terminal), Some(runtime)) = (
             self.state.terminals.get(terminal_id),
             self.terminal_runtimes.get(terminal_id),
@@ -649,7 +666,7 @@ impl App {
             self.state.host_terminal_theme,
             self.pane_host_terminal_appearance(),
             crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode),
-            &launch_env,
+            &launch_env.for_terminal(&terminal_id),
             self.event_tx.clone(),
             self.render_notify.clone(),
             self.render_dirty.clone(),
@@ -969,13 +986,26 @@ impl App {
         &mut self,
         request: crate::api::schema::Request,
     ) -> String {
+        #[cfg(herdr_pty_supervisor)]
+        let request = {
+            let mut request = request;
+            if !crate::integration::callback::resolve(self, &mut request.method) {
+                return responses::encode_error(
+                    request.id,
+                    "stale_callback",
+                    "terminal callback owner changed",
+                );
+            }
+            request
+        };
         self.sync_pending_terminal_titles();
         use crate::api::schema::{
             ErrorBody, ErrorResponse, Method, ResponseResult, SuccessResponse,
         };
 
         let response = match request.method {
-            Method::TerminalInstanceList(_)
+            Method::TerminalHostList(_)
+            | Method::TerminalInstanceList(_)
             | Method::TerminalInstanceOpen(_)
             | Method::TerminalInstanceClose(_) => {
                 return responses::encode_error(
@@ -998,7 +1028,14 @@ impl App {
                     "SSH agent registration requires a persistent local JSON API connection",
                 );
             }
-            Method::ServerLiveHandoff(_) => {
+            Method::AgentTakeoverProbe(_) | Method::AgentTakeover(_) | Method::AgentExport(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "unsupported_takeover",
+                    "session takeover requires compatible supervised headless servers",
+                );
+            }
+            Method::ServerLiveHandoff(_) | Method::ServerHandoff(_) => {
                 let response = ErrorResponse {
                     id: request.id,
                     error: ErrorBody {
@@ -1157,6 +1194,10 @@ impl App {
             Method::TabRename(params) => return self.handle_tab_rename(request.id, params),
             Method::TabMove(params) => return self.handle_tab_move(request.id, params),
             Method::TabClose(target) => return self.handle_tab_close(request.id, target),
+            Method::AgentBackground(target) => return self.background_agent(request.id, target),
+            Method::AgentPool(_) => return self.agent_pool(request.id),
+            Method::AgentAttach(params) => return self.attach_agent(request.id, params),
+            Method::AgentTerminate(params) => return self.terminate_agent(request.id, params),
             Method::AgentList(_) => return self.handle_agent_list(request.id),
             Method::AgentGet(target) => return self.handle_agent_get(request.id, target),
             Method::AgentFocus(target) => return self.handle_agent_focus(request.id, target),

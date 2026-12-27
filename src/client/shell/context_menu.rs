@@ -1,11 +1,46 @@
 use super::*;
 
 impl ClientContextMenuOverlay {
-    pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
+    pub(super) fn items(&self) -> Vec<ClientContextMenuItem<'_>> {
         use ClientContextMenuAction as Action;
 
-        let item = |label, action| ClientContextMenuItem { label, action };
-        match &self.target {
+        fn item(label: &str, action: ClientContextMenuAction) -> ClientContextMenuItem<'_> {
+            ClientContextMenuItem { label, action }
+        }
+        let mut items = match &self.target {
+            ClientContextMenuTarget::Pool {
+                entries,
+                selected,
+                confirming,
+                can_attach,
+                can_terminate,
+                ..
+            } => {
+                let Some((_, name, status)) = entries.get(*selected) else {
+                    return vec![item("Background pool is empty", Action::Dismiss)];
+                };
+                if *confirming {
+                    return vec![
+                        item("Cancel", Action::Dismiss),
+                        item(name.as_str(), Action::Dismiss),
+                        item("Confirm termination", Action::PoolConfirm),
+                    ];
+                }
+                let mut choices = vec![
+                    item(name.as_str(), Action::Dismiss),
+                    item(status.as_str(), Action::Dismiss),
+                ];
+                if *can_attach {
+                    choices.push(item("Attach here", Action::PoolAttach));
+                }
+                if entries.len() > 1 {
+                    choices.push(item("Next terminal", Action::PoolNext));
+                }
+                if *can_terminate {
+                    choices.push(item("Terminate...", Action::PoolTerminate));
+                }
+                choices
+            }
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -92,11 +127,32 @@ impl ClientContextMenuOverlay {
                 ]);
                 items
             }
+        };
+        match self.target {
+            ClientContextMenuTarget::Workspace { pool: Some(_), .. } => {
+                items.push(item("Background pool...", Action::ShowPool));
+            }
+            ClientContextMenuTarget::Pane {
+                background: Some(_),
+                ..
+            } => {
+                items.push(item("Move to background", Action::Background));
+            }
+            _ => {}
         }
+        items
     }
 }
 
 impl ClientShellState {
+    pub(super) fn advertises_pool_method(&self, method: &str) -> bool {
+        self.endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            .and_then(|endpoint| endpoint.methods.as_ref())
+            .is_some_and(|methods| methods.contains(method))
+    }
+
     pub(super) fn open_workspace_context_menu(&mut self, workspace_id: String, x: u16, y: u16) {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return;
@@ -124,6 +180,9 @@ impl ClientShellState {
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
                 workspace_id,
+                pool: self
+                    .advertises_pool_method("agent.pool.v1")
+                    .then(|| (self.active_endpoint_id.clone(), snapshot.boot_id.clone())),
                 is_git: worktree.is_some() || workspace.branch.is_some(),
                 is_linked_worktree: worktree.is_some_and(|worktree| worktree.is_linked_worktree),
                 has_worktree_children,
@@ -180,6 +239,9 @@ impl ClientShellState {
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
                 staged_image,
+                background: self
+                    .advertises_pool_method("agent.background.v1")
+                    .then(|| (self.active_endpoint_id.clone(), snapshot.boot_id.clone())),
                 pane_id,
                 workspace_id: pane.workspace_id.clone(),
                 source_pane_id,
@@ -216,7 +278,98 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         };
+        let origin = match (&menu.target, action) {
+            (
+                ClientContextMenuTarget::Pane { background, .. },
+                ClientContextMenuAction::Background,
+            ) => background.as_ref(),
+            (
+                ClientContextMenuTarget::Workspace { pool, .. },
+                ClientContextMenuAction::ShowPool,
+            ) => pool.as_ref(),
+            _ => None,
+        };
+        if origin.is_some_and(|(endpoint, boot)| {
+            endpoint != &self.active_endpoint_id
+                || self.snapshot.as_ref().is_none_or(|s| &s.boot_id != boot)
+        }) {
+            outcome.repaint = true;
+            return;
+        }
         match menu.target {
+            ClientContextMenuTarget::Workspace { workspace_id, .. }
+                if action == ClientContextMenuAction::ShowPool =>
+            {
+                self.push_endpoint_method_with_kind(
+                    crate::api::schema::Method::AgentPool(Default::default()),
+                    PendingEndpointKind::Pool {
+                        endpoint: self.active_endpoint_id.clone(),
+                        workspace_id,
+                        x: menu.x,
+                        y: menu.y,
+                    },
+                    outcome,
+                );
+            }
+            ClientContextMenuTarget::Pool {
+                endpoint,
+                boot,
+                workspace_id,
+                entries,
+                selected,
+                confirming,
+                can_attach,
+                can_terminate,
+            } => {
+                use crate::api::schema::{AgentAttachParams, AgentTerminateParams, Method};
+                use ClientContextMenuAction as Action;
+                let Some((terminal_id, _, _)) = entries.get(selected) else {
+                    outcome.repaint = true;
+                    return;
+                };
+                if self.active_endpoint_id != endpoint
+                    || self.snapshot.as_ref().is_none_or(|s| s.boot_id != boot)
+                {
+                    outcome.repaint = true;
+                    return;
+                }
+                match action {
+                    Action::PoolAttach => self.push_endpoint_method(
+                        Method::AgentAttach(AgentAttachParams {
+                            terminal_id: terminal_id.clone(),
+                            workspace_id,
+                        }),
+                        outcome,
+                    ),
+                    Action::PoolConfirm if confirming => self.push_endpoint_method(
+                        Method::AgentTerminate(AgentTerminateParams {
+                            terminal_id: terminal_id.clone(),
+                        }),
+                        outcome,
+                    ),
+                    Action::PoolNext | Action::PoolTerminate => {
+                        let selected =
+                            (selected + usize::from(action == Action::PoolNext)) % entries.len();
+                        self.overlay =
+                            Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+                                x: menu.x,
+                                y: menu.y,
+                                highlighted: 0,
+                                target: ClientContextMenuTarget::Pool {
+                                    endpoint,
+                                    boot,
+                                    workspace_id,
+                                    entries,
+                                    selected,
+                                    can_attach,
+                                    can_terminate,
+                                    confirming: action == Action::PoolTerminate,
+                                },
+                            }));
+                    }
+                    _ => {}
+                }
+            }
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,
@@ -481,6 +634,9 @@ impl ClientShellState {
                 {
                     staged.request = Some(request);
                 }
+            }
+            ClientContextMenuAction::Background => {
+                self.push_endpoint_method(Method::AgentBackground(PaneTarget { pane_id }), outcome)
             }
             ClientContextMenuAction::ClosePane => self.request_pane_close(pane_id, outcome),
             _ => {}

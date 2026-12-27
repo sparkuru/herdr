@@ -1561,7 +1561,7 @@ impl App {
         id: String,
         params: PaneReportAgentParams,
     ) -> String {
-        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+        let Some(pane_id) = self.integration_event_source(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
         let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {
@@ -1571,7 +1571,7 @@ impl App {
             return encode_error(id, "invalid_resume_argv", message);
         }
         let report_is_newer = self
-            .pane_terminal(ws_idx, pane_id)
+            .pane_terminal(pane_id)
             .is_some_and(|terminal| terminal.hook_report_is_newer(&params.source, params.seq));
         let session_ref = crate::agent_resume::session_ref_from_report(
             &params.source,
@@ -1588,11 +1588,9 @@ impl App {
             message: params.message,
             seq: params.seq,
         });
-        let applied =
-            report_is_newer && self.session_report_applied(ws_idx, pane_id, session_ref.as_ref());
+        let applied = report_is_newer && self.session_report_applied(pane_id, session_ref.as_ref());
         self.report_agent_resume(
             id,
-            ws_idx,
             pane_id,
             params.source,
             agent_label,
@@ -1606,7 +1604,7 @@ impl App {
         id: String,
         params: PaneReportAgentSessionParams,
     ) -> String {
-        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+        let Some(pane_id) = self.integration_event_source(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
         let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {
@@ -1616,7 +1614,7 @@ impl App {
             return encode_error(id, "invalid_resume_argv", message);
         }
         let report_is_newer = self
-            .pane_terminal(ws_idx, pane_id)
+            .pane_terminal(pane_id)
             .is_some_and(|terminal| terminal.hook_report_is_newer(&params.source, params.seq));
         let session_ref = crate::agent_resume::session_ref_from_report(
             &params.source,
@@ -1634,11 +1632,9 @@ impl App {
                 params.session_start_source,
             ),
         });
-        let applied =
-            report_is_newer && self.session_report_applied(ws_idx, pane_id, session_ref.as_ref());
+        let applied = report_is_newer && self.session_report_applied(pane_id, session_ref.as_ref());
         self.report_agent_resume(
             id,
-            ws_idx,
             pane_id,
             params.source,
             agent_label,
@@ -1651,29 +1647,25 @@ impl App {
     /// kept only when Herdr accepted that session.
     fn session_report_applied(
         &self,
-        ws_idx: usize,
         pane_id: crate::layout::PaneId,
         session_ref: Option<&crate::agent_resume::AgentSessionRef>,
     ) -> bool {
         session_ref.is_none_or(|session_ref| {
-            self.pane_terminal(ws_idx, pane_id)
+            self.pane_terminal(pane_id)
                 .is_some_and(|terminal| terminal.session_ref_is_current(session_ref))
         })
     }
 
     fn pane_terminal(
         &self,
-        ws_idx: usize,
         pane_id: crate::layout::PaneId,
     ) -> Option<&crate::terminal::TerminalState> {
-        let pane = self.state.workspaces.get(ws_idx)?.pane_state(pane_id)?;
-        self.state.terminals.get(&pane.attached_terminal_id)
+        self.state.terminals.get(self.event_terminal_id(pane_id)?)
     }
 
     fn report_agent_resume(
         &mut self,
         id: String,
-        ws_idx: usize,
         pane_id: crate::layout::PaneId,
         source: String,
         agent_label: String,
@@ -1684,7 +1676,7 @@ impl App {
             return encode_success(id, ResponseResult::Ok {});
         };
         let can_record = self
-            .pane_terminal(ws_idx, pane_id)
+            .pane_terminal(pane_id)
             .is_some_and(|terminal| terminal.can_record_reported_resume(&source, &agent_label));
         if !can_record {
             return encode_error(
@@ -1708,7 +1700,7 @@ impl App {
         id: String,
         params: PaneReportMetadataParams,
     ) -> String {
-        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+        let Some(pane_id) = self.integration_event_source(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
         let agent_label = match params.agent.as_deref() {
@@ -1786,13 +1778,7 @@ impl App {
             || params.clear_title
             || params.clear_display_agent
             || params.clear_state_labels;
-        let Some(terminal_id) = self
-            .state
-            .workspaces
-            .get(ws_idx)
-            .and_then(|workspace| workspace.pane_state(pane_id))
-            .map(|pane| pane.attached_terminal_id.clone())
-        else {
+        let Some(terminal_id) = self.event_terminal_id(pane_id).cloned() else {
             return pane_not_found(id, &params.pane_id);
         };
         let Some(terminal) = self.state.terminals.get_mut(&terminal_id) else {
@@ -1869,7 +1855,9 @@ impl App {
         }
         if token_changed {
             self.sync_agent_metadata_deadline();
-            self.emit_pane_updated(ws_idx, pane_id);
+            if let Some((ws_idx, _)) = self.find_pane(pane_id) {
+                self.emit_pane_updated(ws_idx, pane_id);
+            }
         }
 
         encode_success(id, ResponseResult::Ok {})
@@ -1880,7 +1868,7 @@ impl App {
         id: String,
         params: PaneClearAgentAuthorityParams,
     ) -> String {
-        let Some((_ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+        let Some(pane_id) = self.integration_event_source(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
         self.handle_internal_event(crate::events::AppEvent::HookAuthorityCleared {
@@ -1897,7 +1885,7 @@ impl App {
         id: String,
         params: PaneReleaseAgentParams,
     ) -> String {
-        let Some((_ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+        let Some(pane_id) = self.integration_event_source(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
         let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {

@@ -290,3 +290,98 @@ fn ordinary_pane_close_stays_immediate_with_another_pane() {
         assert!(state.overlay.is_none());
     }
 }
+
+#[test]
+fn agent_pool_menu_negotiates_methods_and_confirms_a_specific_terminal() {
+    use crate::api::schema::{AgentStatus, PoolMember, ResponseResult};
+    use ClientContextMenuAction as Action;
+    let mut state = close_state(false, 1);
+    let choose = |state: &mut ClientShellState, action| {
+        let Some(ClientShellOverlay::ContextMenu(menu)) = &state.overlay else {
+            panic!("expected context menu");
+        };
+        let index = menu
+            .items()
+            .iter()
+            .position(|item| item.action == action)
+            .unwrap();
+        let mut outcome = ClientShellInput::default();
+        state.activate_context_menu_item(index, &mut outcome);
+        outcome.actions
+    };
+    state.set_endpoint_methods(Some(vec![]));
+    state.open_pane_context_menu("pane_1".into(), 1, 1);
+    let Some(ClientShellOverlay::ContextMenu(menu)) = &state.overlay else {
+        panic!()
+    };
+    assert!(menu
+        .items()
+        .iter()
+        .all(|item| item.action != Action::Background));
+    state.set_endpoint_methods(Some(vec![
+        "agent.background.v1".into(),
+        "agent.pool.v1".into(),
+        "agent.attach.v1".into(),
+        "agent.terminate.v1".into(),
+    ]));
+    state.open_pane_context_menu("pane_1".into(), 1, 1);
+    assert!(matches!(choose(&mut state, Action::Background).as_slice(),
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(&request.method, Method::AgentBackground(p) if p.pane_id == "pane_1")));
+    for terminate in [None, Some(false), Some(true)] {
+        let methods = if terminate.is_none() {
+            vec!["agent.pool.v1".into()]
+        } else {
+            vec![
+                "agent.pool.v1".into(),
+                "agent.attach.v1".into(),
+                "agent.terminate.v1".into(),
+            ]
+        };
+        state.set_endpoint_methods(Some(methods));
+        state.open_workspace_context_menu("ws_1".into(), 1, 1);
+        let actions = choose(&mut state, Action::ShowPool);
+        let [ClientShellAction::Endpoint { request, .. }] = actions.as_slice() else {
+            panic!()
+        };
+        let terminals = ["term_1", "term_2"]
+            .into_iter()
+            .map(|terminal_id| PoolMember {
+                terminal_id: terminal_id.into(),
+                agent: None,
+                agent_status: AgentStatus::Working,
+                status_source: "hook".into(),
+                observed_at_ms: Some(1_000),
+            })
+            .collect();
+        state.handle_endpoint_result(
+            "boot-1",
+            &request.id,
+            Ok(ResponseResult::AgentPool { terminals }),
+        );
+        state.compose(80, 20).unwrap();
+        assert!(choose(&mut state, Action::PoolNext).is_empty());
+        let Some(terminate) = terminate else {
+            let Some(ClientShellOverlay::ContextMenu(menu)) = &state.overlay else {
+                panic!()
+            };
+            assert!(menu
+                .items()
+                .iter()
+                .all(|item| !matches!(item.action, Action::PoolAttach | Action::PoolTerminate)));
+            state.overlay = None;
+            continue;
+        };
+        if terminate {
+            assert!(choose(&mut state, Action::PoolTerminate).is_empty());
+            assert!(matches!(choose(&mut state, Action::PoolConfirm).as_slice(),
+                [ClientShellAction::Endpoint { request, .. }]
+                    if matches!(&request.method, Method::AgentTerminate(p) if p.terminal_id == "term_2")));
+        } else {
+            assert!(matches!(choose(&mut state, Action::PoolAttach).as_slice(),
+                [ClientShellAction::Endpoint { request, .. }]
+                    if matches!(&request.method, Method::AgentAttach(p)
+                        if p.terminal_id == "term_2" && p.workspace_id == "ws_1")));
+        }
+    }
+}

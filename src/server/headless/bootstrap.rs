@@ -40,6 +40,12 @@ pub fn run_server() -> io::Result<()> {
     let event_hub = api::EventHub::default();
     let server_stop = crate::server::shutdown::ServerStop::default();
 
+    #[cfg(herdr_pty_supervisor)]
+    let startup = crate::server::batch::Startup::begin(match args.get(2).map(String::as_str) {
+        Some("--recover-batch") => args.get(3).map(String::as_str),
+        _ => None,
+    })?;
+
     // Start the JSON API socket server.
     let _api_server = match api::start_server_with_stop_control(
         api_tx.clone(),
@@ -63,7 +69,8 @@ pub fn run_server() -> io::Result<()> {
     let result = rt.block_on(async {
         // Create the App (with AppState, event channels, etc.).
         #[cfg(herdr_pty_supervisor)]
-        let mut recovery = reattach::recover()
+        let mut recovery = startup
+            .recovery()
             .inspect_err(|err| warn!(%err, "failed to load supervised session"))?;
         #[cfg(herdr_pty_supervisor)]
         let mut app = if let Some(manifest) = recovery.as_mut() {
@@ -79,8 +86,17 @@ pub fn run_server() -> io::Result<()> {
                         crate::handoff_runtime::ImportedHandoffRuntime { master_fd, state },
                     )
                 })
-                .collect();
-            app::App::new_from_handoff(
+                .collect::<HashMap<_, _>>();
+            let mut detached = HashMap::new();
+            if let Some(identity) = &manifest.recovery {
+                for slot in identity.detached.keys() {
+                    detached.insert(
+                        *slot,
+                        imports.remove(slot).ok_or(io::ErrorKind::InvalidData)?,
+                    );
+                }
+            }
+            let mut restored = app::App::new_from_handoff(
                 &loaded_config.config,
                 config::config_diagnostic_summary(&loaded_config.diagnostics),
                 api_rx,
@@ -88,11 +104,26 @@ pub fn run_server() -> io::Result<()> {
                 &manifest.snapshot,
                 &mut imports,
             )
-            .inspect_err(|err| warn!(%err, "failed to restore supervised pane runtimes"))?
+            .inspect_err(|err| warn!(%err, "failed to restore supervised pane runtimes"))?;
+            if let Some(identity) = &manifest.recovery {
+                reattach::restore_bindings(&mut restored, identity, &manifest.snapshot, detached)?;
+                for (id, _) in identity.detached.values() {
+                    restored.register_pool_runtime(id)?;
+                }
+                for route in restored.state.pool_routes.values_mut() {
+                    if let Some(saved) = manifest.snapshot.pool.get(&route.terminal_id) {
+                        route.aliases.clone_from(&saved.aliases);
+                    }
+                }
+            }
+            restored
         } else {
             app::App::try_new(
                 &loaded_config.config,
-                app::AppPolicy::PRODUCTION,
+                app::AppPolicy {
+                    reboot: startup.reboot()?,
+                    ..app::AppPolicy::PRODUCTION
+                },
                 config::config_diagnostic_summary(&loaded_config.diagnostics),
                 api_rx,
                 event_hub,
@@ -129,6 +160,10 @@ pub fn run_server() -> io::Result<()> {
         };
 
         #[cfg(herdr_pty_supervisor)]
+        {
+            server.recovered_batch = startup.complete()?;
+        }
+        #[cfg(herdr_pty_supervisor)]
         if let Some(manifest) = recovery {
             server.api_window_title = manifest.api_window_title;
             server.app.assume_handoff_ownership();
@@ -156,10 +191,10 @@ fn seed_startup_workspace_if_empty(app: &mut app::App) {
         return;
     };
 
-    if !app.state.workspaces.is_empty() {
+    if !app.state.workspaces.is_empty() || app.terminal_runtimes.len() != 0 {
         info!(
             cwd = %cwd.display(),
-            "restored session already has workspaces; ignoring startup cwd"
+            "restored session already has terminals; ignoring startup cwd"
         );
         return;
     }
@@ -276,6 +311,10 @@ fn run_handoff_import_server(socket_path: &Path, token: &str) -> io::Result<()> 
             let _ = received.stream.shutdown(std::net::Shutdown::Both);
         } else if let Err(err) = crate::server::handoff::report_owned(&mut received.stream) {
             warn!(err = %err, "failed to report handoff ownership; continuing as owner");
+        }
+        #[cfg(herdr_pty_supervisor)]
+        if let Err(err) = crate::server::batch::active::register() {
+            warn!(%err, "could not register live handoff for reboot");
         }
         info!("handoff import server started");
         print_ready_message(&api::socket_path(), &client_socket_path());

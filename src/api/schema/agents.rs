@@ -6,6 +6,38 @@ use super::common::{AgentStatus, ReadFormat, ReadSource};
 use crate::cli::agent::bindings;
 use crate::cli::projection::{cli_params, Field};
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentTakeoverParams {
+    pub terminal_id: String,
+    pub from: String,
+    pub workspace_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentExportParams {
+    pub transaction: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentAttachParams {
+    pub terminal_id: String,
+    pub workspace_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentTerminateParams {
+    pub terminal_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PoolMember {
+    pub terminal_id: String,
+    pub agent: Option<String>,
+    pub agent_status: AgentStatus,
+    pub status_source: String,
+    pub observed_at_ms: Option<u64>,
+}
+
 cli_params! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     pub struct AgentReadParams => AgentReadProjection {

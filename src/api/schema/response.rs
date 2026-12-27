@@ -105,6 +105,12 @@ pub enum ResponseResult {
     AgentPrompted {
         agent: AgentInfo,
     },
+    AgentBackground {
+        terminal_id: String,
+    },
+    AgentPool {
+        terminals: Vec<super::agents::PoolMember>,
+    },
     AgentList {
         agents: Vec<AgentInfo>,
     },
@@ -290,6 +296,14 @@ pub enum ResponseResult {
     TerminalInstanceClose {
         instance_id: String,
         closed: bool,
+    },
+    ServerHandoff {
+        pid: u32,
+        boot: String,
+        recovered_batch: Option<String>,
+    },
+    TerminalHostList {
+        terminals: Vec<super::server::TerminalHostInfo>,
     },
 }
 

@@ -6,7 +6,8 @@ use crate::api::schema::agents::{
 };
 use crate::api::schema::{
     AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentStatus, AgentTarget, AgentWaitParams, ReadFormat, ReadSource, READ_FORMATS, READ_SOURCES,
+    AgentStatus, AgentTakeoverParams, AgentTarget, AgentWaitParams, ReadFormat, ReadSource,
+    READ_FORMATS, READ_SOURCES,
 };
 pub(crate) use crate::cli::projection::optional_text;
 use crate::cli::projection::{
@@ -192,11 +193,15 @@ cli_projection! {
 pub(crate) struct Attach {
     pub(crate) target: String,
     pub(crate) takeover: bool,
+    pub(crate) workspace: Option<String>,
 }
 
 cli_projection! {
     AttachProjection for Attach {
         target => Field::new(String::new()).input(target()),
+        workspace => Field::new(None).input(optional_text("workspace", "WORKSPACE")
+            .help("Mount a background terminal by terminal ID in this workspace")
+            .configure(|arg| arg.conflicts_with("takeover"))),
         takeover => Field::new(false).input(Input::flag("takeover", |slot, _| { *slot = true; Ok(()) })),
     }
 }
@@ -224,8 +229,26 @@ cli_projection! {
     }
 }
 
+cli_projection! {
+    TakeoverProjection for AgentTakeoverParams {
+        terminal_id => Field::new(String::new()).input(text_position("terminal", "TERMINAL", 0)),
+        from => Field::new(String::new()).input(Input::value("from", "SESSION", |slot, value| {
+            *slot = value.to_owned();
+            Ok(())
+        }).required().once()),
+        workspace_id => Field::new(String::new()).input(Input::value("workspace", "WORKSPACE", |slot, value| {
+            *slot = value.to_owned();
+            Ok(())
+        }).required().once()),
+    }
+}
+
 pub(crate) enum Operation {
+    Takeover(AgentTakeoverParams),
     List,
+    Background(String),
+    Pool,
+    Terminate(String),
     Get(AgentTarget),
     Focus(AgentTarget),
     Read(AgentReadParams),
@@ -246,6 +269,11 @@ pub(crate) fn command() -> Command {
     Command::new("agent")
         .about("Control and inspect agent panes")
         .subcommand_required(true)
+        .subcommand(leaf("background", TargetProjection::arguments(), "Move a pane into the background pool"))
+        .subcommand(leaf("takeover", TakeoverProjection::arguments(),
+            "Move a supervised terminal from another local session into this session"))
+        .subcommand(leaf("pool", Vec::new(), "List background terminals"))
+        .subcommand(leaf("terminate", TargetProjection::arguments(), "Stop a background terminal by terminal ID"))
         .subcommand(leaf("list", Vec::new(), "List agents"))
         .subcommand(leaf("get", TargetProjection::arguments(), "Show an agent"))
         .subcommand(leaf("focus", TargetProjection::arguments(), "Focus an agent"))
@@ -278,6 +306,10 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
     };
     Ok(match name {
         "list" => Operation::List,
+        "background" => Operation::Background(TargetProjection::from_matches(matches)?.target),
+        "pool" => Operation::Pool,
+        "takeover" => Operation::Takeover(TakeoverProjection::from_matches(matches)?),
+        "terminate" => Operation::Terminate(TargetProjection::from_matches(matches)?.target),
         "get" => Operation::Get(TargetProjection::from_matches(matches)?),
         "focus" => Operation::Focus(TargetProjection::from_matches(matches)?),
         "read" => {

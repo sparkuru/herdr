@@ -1,4 +1,6 @@
 mod actions;
+#[cfg(herdr_pty_supervisor)]
+pub(crate) mod callback;
 mod claude_settings;
 mod command;
 mod config_edit;

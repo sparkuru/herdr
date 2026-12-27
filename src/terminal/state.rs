@@ -25,7 +25,7 @@ pub struct HookAuthority {
     pub session_ref: Option<crate::agent_resume::AgentSessionRef>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, herdr_pty_supervisor))]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HandoffAgentState {
     authority: HookAuthority,
@@ -273,7 +273,7 @@ impl TerminalState {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub(crate) fn handoff_agent_state(&self) -> Option<HandoffAgentState> {
         if !self.live_full_lifecycle_hook_authority() {
             return None;
@@ -286,7 +286,7 @@ impl TerminalState {
         })
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub(crate) fn restore_handoff_agent_state(&mut self, snapshot: HandoffAgentState) {
         if let Some(sequence) = snapshot.sequence {
             self.hook_report_sequences
@@ -298,7 +298,7 @@ impl TerminalState {
         self.agent_process_acquisition_pending = snapshot.acquisition_pending;
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub(crate) fn handoff_program_status(
         &self,
         latest_report: Option<crate::pane::ProgramStatusReport>,
@@ -328,7 +328,7 @@ impl TerminalState {
         })
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub(crate) fn restore_handoff_program_status(
         &mut self,
         status: crate::handoff_runtime::HandoffProgramStatus,
@@ -2237,6 +2237,20 @@ impl TerminalState {
             || crate::detect::parse_agent_label(&authority.agent_label).is_none_or(|agent| {
                 self.detected_agent == Some(agent) && self.recent_agent_process_exit.is_none()
             })
+    }
+
+    pub(crate) fn pool_observation(&self) -> (&'static str, Option<Instant>) {
+        if self.program_status_active() {
+            ("program", self.program_status_observed_at)
+        } else if let Some(hook) = self
+            .hook_authority
+            .as_ref()
+            .filter(|hook| self.hook_authority_is_effective(hook))
+        {
+            ("hook", Some(hook.reported_at))
+        } else {
+            ("detection", self.fallback_observed_at)
+        }
     }
 
     pub fn effective_agent_label(&self) -> Option<&str> {

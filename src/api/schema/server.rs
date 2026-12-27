@@ -39,7 +39,27 @@ pub struct ServerSshAgentRegisterParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ServerHandoffParams {
+    pub batch: String,
+    pub phase: HandoffPhase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffPhase {
+    Prepare,
+    Check,
+    Commit,
+    Cancel,
+    Inspect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ServerCapabilities {
+    #[serde(default, skip_serializing_if = "crate::api::schema::is_false")]
+    pub terminal_discovery_v1: bool,
+    #[serde(default, skip_serializing_if = "crate::api::schema::is_false")]
+    pub deferred_handoff_v1: bool,
     pub live_handoff: bool,
     #[serde(default)]
     pub detached_server_daemon: bool,
@@ -72,4 +92,27 @@ pub struct WorkspaceFileCapabilities {
     /// Supports bounded image reads over the Workspace endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<bool>,
+}
+
+/// A read-only observation. None of these fields grants control.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TerminalHostInfo {
+    pub session: String,
+    pub terminal_id: Option<String>,
+    pub pane_id: Option<String>,
+    pub host_id: Option<String>,
+    pub generation: Option<u64>,
+    pub child_pid: Option<u32>,
+    pub state: TerminalHostState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalHostState {
+    Online,
+    Waiting,
+    Unreachable,
+    SnapshotOnly,
+    #[serde(other)]
+    Unknown,
 }

@@ -729,7 +729,8 @@ fn main() -> io::Result<()> {
         println!("       herdr session attach <name>");
         println!("       herdr completion zsh");
         println!("       herdr machine <subcommand> ...");
-        println!("       herdr server stop");
+        println!("       herdr server handoff [--all]");
+        println!("       herdr server stop [--all]");
         println!("       herdr server reload-config");
         println!("       herdr api <subcommand> ...");
         println!("       herdr completion <shell>");

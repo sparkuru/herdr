@@ -1228,6 +1228,32 @@
     },
     "request": {
       "$defs": {
+        "AgentAttachParams": {
+          "properties": {
+            "terminal_id": {
+              "type": "string"
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "terminal_id",
+            "workspace_id"
+          ],
+          "type": "object"
+        },
+        "AgentExportParams": {
+          "properties": {
+            "transaction": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "transaction"
+          ],
+          "type": "object"
+        },
         "AgentPromptParams": {
           "properties": {
             "target": {
@@ -1382,6 +1408,25 @@
           ],
           "type": "string"
         },
+        "AgentTakeoverParams": {
+          "properties": {
+            "from": {
+              "type": "string"
+            },
+            "terminal_id": {
+              "type": "string"
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "terminal_id",
+            "from",
+            "workspace_id"
+          ],
+          "type": "object"
+        },
         "AgentTarget": {
           "properties": {
             "target": {
@@ -1390,6 +1435,17 @@
           },
           "required": [
             "target"
+          ],
+          "type": "object"
+        },
+        "AgentTerminateParams": {
+          "properties": {
+            "terminal_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "terminal_id"
           ],
           "type": "object"
         },
@@ -2150,6 +2206,16 @@
             "match_event"
           ],
           "type": "object"
+        },
+        "HandoffPhase": {
+          "enum": [
+            "prepare",
+            "check",
+            "commit",
+            "cancel",
+            "inspect"
+          ],
+          "type": "string"
         },
         "IntegrationInstallParams": {
           "properties": {
@@ -3853,6 +3919,21 @@
           },
           "required": [
             "version"
+          ],
+          "type": "object"
+        },
+        "ServerHandoffParams": {
+          "properties": {
+            "batch": {
+              "type": "string"
+            },
+            "phase": {
+              "$ref": "#/schemas/request/$defs/HandoffPhase"
+            }
+          },
+          "required": [
+            "batch",
+            "phase"
           ],
           "type": "object"
         },
@@ -6407,6 +6488,150 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/TerminalInstanceCloseParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "server.handoff.v1",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/ServerHandoffParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "terminal.host.list.v1",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.background.v1",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.pool.v1",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.attach.v1",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentAttachParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.takeover.probe.v1",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.takeover.v1",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentTakeoverParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.export.v1",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentExportParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.terminate.v1",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentTerminateParams"
             }
           },
           "required": [
@@ -9339,6 +9564,39 @@
             }
           ]
         },
+        "PoolMember": {
+          "properties": {
+            "agent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "agent_status": {
+              "$ref": "#/schemas/success_response/$defs/AgentStatus"
+            },
+            "observed_at_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "status_source": {
+              "type": "string"
+            },
+            "terminal_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "terminal_id",
+            "agent_status",
+            "status_source"
+          ],
+          "type": "object"
+        },
         "PopupSize": {
           "oneOf": [
             {
@@ -9694,6 +9952,41 @@
               "required": [
                 "type",
                 "agent"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "terminal_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "agent_background",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "terminal_id"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "terminals": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PoolMember"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "agent_pool",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "terminals"
               ],
               "type": "object"
             },
@@ -10686,11 +10979,61 @@
                 "closed"
               ],
               "type": "object"
+            },
+            {
+              "properties": {
+                "boot": {
+                  "type": "string"
+                },
+                "pid": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "recovered_batch": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "type": {
+                  "const": "server_handoff",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "pid",
+                "boot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "terminals": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/TerminalHostInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "terminal_host_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "terminals"
+              ],
+              "type": "object"
             }
           ]
         },
         "ServerCapabilities": {
           "properties": {
+            "deferred_handoff_v1": {
+              "type": "boolean"
+            },
             "detached_server_daemon": {
               "default": false,
               "type": "boolean"
@@ -10720,6 +11063,9 @@
             "surface_interest": {
               "default": false,
               "description": "Whether this server supports explicit client-shell surface interest.",
+              "type": "boolean"
+            },
+            "terminal_discovery_v1": {
               "type": "boolean"
             },
             "workspace_files": {
@@ -10854,6 +11200,66 @@
             "agent_status"
           ],
           "type": "object"
+        },
+        "TerminalHostInfo": {
+          "description": "A read-only observation. None of these fields grants control.",
+          "properties": {
+            "child_pid": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "generation": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "host_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session": {
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/schemas/success_response/$defs/TerminalHostState"
+            },
+            "terminal_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "session",
+            "state"
+          ],
+          "type": "object"
+        },
+        "TerminalHostState": {
+          "enum": [
+            "online",
+            "waiting",
+            "unreachable",
+            "snapshot_only",
+            "unknown"
+          ],
+          "type": "string"
         },
         "TerminalInstanceClient": {
           "description": "A connected client eligible to own an independent terminal instance.",

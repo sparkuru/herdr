@@ -76,6 +76,12 @@ use crate::server::terminal_attach::paste_payload_for_runtime;
 
 mod bootstrap;
 mod client_views;
+#[cfg(herdr_pty_supervisor)]
+mod deferred;
+#[cfg(herdr_pty_supervisor)]
+mod takeover;
+#[cfg(herdr_pty_supervisor)]
+pub(super) use takeover::reconcile_takeover;
 mod endpoint_requests;
 pub(crate) mod files;
 pub(crate) mod image_receipt;
@@ -98,6 +104,10 @@ pub use bootstrap::run_server;
 use lifecycle::wait_for_live_handoff_response_write;
 #[cfg(unix)]
 use lifecycle::wait_for_old_public_sockets_to_close;
+#[cfg(herdr_pty_supervisor)]
+pub(super) use reattach::{
+    validate as validate_supervisors, validate_mapping, VERSION as SUPERVISED_VERSION,
+};
 
 use crate::protocol::MAX_GRAPHICS_FRAME_SIZE;
 
@@ -251,8 +261,10 @@ pub struct HeadlessServer {
     shutting_down: bool,
     /// Flag set while exporting live PTYs to a replacement server.
     handoff_in_progress: bool,
+    #[cfg(herdr_pty_supervisor)]
+    recovered_batch: Option<String>,
     /// Imported panes get one app-safe resize nudge after the first client attaches.
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pending_handoff_repaint_nudge: bool,
     /// Flag set by a stop signal or `server stop`; shares `server_stop`'s flag.
     should_quit: Arc<AtomicBool>,
@@ -398,7 +410,9 @@ impl HeadlessServer {
             #[cfg(test)]
             host_shutdown_probe: crate::platform::host_shutdown_in_progress,
             handoff_in_progress: false,
-            #[cfg(unix)]
+            #[cfg(herdr_pty_supervisor)]
+            recovered_batch: None,
+            #[cfg(any(unix, herdr_pty_supervisor))]
             pending_handoff_repaint_nudge: false,
             should_quit,
             server_stop,
@@ -519,6 +533,9 @@ impl HeadlessServer {
             if self.should_quit.load(Ordering::Acquire) {
                 continue;
             }
+
+            #[cfg(herdr_pty_supervisor)]
+            self.forward_reboot_observations();
 
             // 6. Handle scheduled tasks.
             let now = Instant::now();
@@ -816,22 +833,15 @@ impl HeadlessServer {
     }
 
     fn sync_foreground_client_state(&mut self) {
-        self.app.pixel_mouse_available = self.foreground_client_id.is_some_and(|id| {
-            self.clients
-                .get(&id)
-                .is_some_and(|client| client.pixel_mouse)
-        });
-        let Some(client_id) = self.foreground_client_id else {
-            self.effective_size = self.headless_size;
-            self.app.state.outer_terminal_focus = None;
-            self.app.state.host_cell_size = crate::kitty_graphics::HostCellSize::default();
-            self.sync_runtime_view_geometry();
-            let server_keybindings = self.server_keybindings.clone();
-            apply_keybindings(&mut self.app, &server_keybindings);
-            self.sync_visible_server_config_diagnostic(false);
-            return;
-        };
-        let Some(client) = self.clients.get(&client_id) else {
+        let foreground = self
+            .foreground_client_id
+            .and_then(|id| self.clients.get(&id));
+        #[cfg(herdr_pty_supervisor)]
+        {
+            self.app.reboot_state.has_client_geometry = foreground.is_some();
+        }
+        self.app.pixel_mouse_available = foreground.is_some_and(|client| client.pixel_mouse);
+        let Some(client) = foreground else {
             self.foreground_client_id = None;
             self.effective_size = self.headless_size;
             self.app.state.outer_terminal_focus = None;
@@ -1156,9 +1166,9 @@ impl HeadlessServer {
         self.app
             .state
             .terminals
-            .keys()
-            .find(|id| id.to_string() == terminal_id)
-            .cloned()
+            .get_key_value(terminal_id)
+            .filter(|(id, _)| !self.app.is_pool_terminal(id))
+            .map(|(id, _)| id.clone())
     }
 
     fn runtime_for_terminal_id_string(
@@ -1170,8 +1180,8 @@ impl HeadlessServer {
     }
 
     fn resolve_terminal_target_id_string(&self, target: &str) -> Option<String> {
-        if self.terminal_id_by_string(target).is_some() {
-            return Some(target.to_owned());
+        if self.app.state.terminals.contains_key(target) {
+            return self.terminal_id_by_string(target).map(|id| id.to_string());
         }
         self.app
             .resolve_terminal_target(target)
@@ -3063,6 +3073,30 @@ impl HeadlessServer {
             return changed;
         }
 
+        #[cfg(herdr_pty_supervisor)]
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::TerminalHostList(_)
+        ) {
+            crate::server::discovery::reply(&self.app, msg);
+            return false;
+        }
+
+        #[cfg(herdr_pty_supervisor)]
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::AgentTakeoverProbe(_)
+                | api::schema::Method::AgentTakeover(_)
+                | api::schema::Method::AgentExport(_)
+        ) {
+            return self.handle_takeover(msg);
+        }
+
+        #[cfg(herdr_pty_supervisor)]
+        if let api::schema::Method::ServerHandoff(params) = &msg.request.method {
+            return self.deferred_handoff(params.clone(), msg);
+        }
+
         let frozen_alt_screen_read = match self.alt_screen_read_conflict(&msg.request) {
             AltScreenReadConflict::None => None,
             AltScreenReadConflict::Frozen(snapshot) => Some(snapshot),
@@ -3213,6 +3247,7 @@ impl HeadlessServer {
             self.app.state.view.terminal_area =
                 Rect::new(0, 0, self.effective_size.0, self.effective_size.1);
         }
+        let background = matches!(&msg.request.method, api::schema::Method::AgentBackground(_));
         let mut response = if matches!(
             &msg.request.method,
             api::schema::Method::ServerReloadConfig(_)
@@ -3239,6 +3274,18 @@ impl HeadlessServer {
             self.app
                 .handle_api_request_after_internal_events_drained(msg.request)
         };
+        if background {
+            if let Ok(api::schema::SuccessResponse {
+                result: api::schema::ResponseResult::AgentBackground { terminal_id },
+                ..
+            }) = serde_json::from_str(&response)
+            {
+                self.shutdown_terminal_stream_clients(
+                    &terminal_id,
+                    "terminal moved to background".into(),
+                );
+            }
+        }
         if let Some(snapshot) = frozen_alt_screen_read {
             if let Ok(mut success) = serde_json::from_str::<api::schema::SuccessResponse>(&response)
             {
@@ -3525,6 +3572,9 @@ impl HeadlessServer {
         changed |= self.app.release_host_appearance_if_ready(now);
         changed |= self.app.handle_tab_bar_status_tasks(now);
 
+        #[cfg(herdr_pty_supervisor)]
+        let geometry_dirty = geometry_dirty
+            && (self.app.policy.reboot.is_none() || self.app.reboot_state.has_client_geometry);
         if geometry_dirty {
             self.app.pending_agent_resume_deadline = None;
         } else {

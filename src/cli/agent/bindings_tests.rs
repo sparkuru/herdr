@@ -212,3 +212,15 @@ fn agent_projection_clap_relations_and_help_before_transport() {
         );
     }
 }
+
+#[test]
+fn agent_pool_attach_keeps_direct_takeover_separate() {
+    let Operation::Attach(mount) = parse(&["attach", "term_1", "--workspace", "w1"]).unwrap()
+    else {
+        panic!("expected attach");
+    };
+    assert_eq!(mount.workspace.as_deref(), Some("w1"));
+    assert!(!mount.takeover);
+    assert!(parse(&["attach", "term_1", "--takeover", "--workspace", "w1"]).is_err());
+    assert!(parse(&["attach", "term_1", "--workspace"]).is_err());
+}

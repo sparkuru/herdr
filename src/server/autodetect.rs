@@ -2,7 +2,7 @@
 //!
 //! When the user runs `herdr` with no subcommand:
 //! 1. Check if a server is already listening on the client socket
-//! 2. If no server → spawn one as a background daemon → wait for socket readiness (up to 15s)
+//! 2. If no server → spawn one as a background daemon → wait for socket readiness
 //! 3. Attach as a client to the server
 
 use std::io;
@@ -103,12 +103,14 @@ fn read_server_status() -> io::Result<Option<crate::api::RuntimeStatus>> {
 }
 
 #[cfg(windows)]
-fn client_protocol_accepts_hello(socket_path: &Path) -> io::Result<bool> {
+fn client_protocol_accepts_hello(socket_path: &Path, remaining: Duration) -> io::Result<bool> {
     if !socket_path.exists() {
         return Ok(false);
     }
 
-    let mut stream = match crate::ipc::connect_local_stream(socket_path) {
+    // A busy pipe must not extend the outer readiness deadline indefinitely.
+    let probe = remaining.clamp(Duration::from_millis(1), Duration::from_millis(500));
+    let mut stream = match crate::platform::connect_local_stream_with_timeout(socket_path, probe) {
         Ok(stream) => stream,
         Err(err)
             if matches!(
@@ -222,7 +224,7 @@ pub fn spawn_server_daemon() -> io::Result<u32> {
     Ok(pid)
 }
 
-fn build_server_daemon_command(exe: PathBuf) -> Command {
+pub(super) fn build_server_daemon_command(exe: PathBuf) -> Command {
     let mut command = Command::new(&exe);
     command
         .arg("server")
@@ -264,7 +266,10 @@ pub fn wait_for_server_socket(socket_path: &Path, timeout: Duration) -> io::Resu
 
     while std::time::Instant::now() < deadline {
         #[cfg(windows)]
-        if client_protocol_accepts_hello(socket_path)? {
+        if client_protocol_accepts_hello(
+            socket_path,
+            deadline.saturating_duration_since(std::time::Instant::now()),
+        )? {
             info!(path = %socket_path.display(), "server client protocol ready");
             return Ok(());
         }
@@ -313,6 +318,8 @@ pub fn auto_detect_launch(saved_federation: bool) -> io::Result<()> {
             format!("cannot attach without a usable terminal: {err}; run inside a terminal"),
         )
     })?;
+    #[cfg(herdr_pty_supervisor)]
+    super::batch::resume_on_launch()?;
     let socket_path = client_socket_path();
     info!(path = %socket_path.display(), "auto-detect launch starting");
 
@@ -326,8 +333,10 @@ pub fn auto_detect_launch(saved_federation: bool) -> io::Result<()> {
             }
         } else {
             info!("no server running, spawning server daemon");
-            spawn_server_daemon()
-                .and_then(|_| wait_for_server_socket(&socket_path, SERVER_READY_TIMEOUT))
+            let timeout = SERVER_READY_TIMEOUT;
+            #[cfg(all(windows, herdr_pty_supervisor))]
+            let timeout = super::batch::foreground_start_timeout(timeout)?;
+            spawn_server_daemon().and_then(|_| wait_for_server_socket(&socket_path, timeout))
         }
     });
     if let Err(error) = startup {

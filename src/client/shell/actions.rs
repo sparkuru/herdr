@@ -391,7 +391,8 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) -> bool {
         let changes_focus = match &method {
-            crate::api::schema::Method::WorkspaceFocus(_)
+            crate::api::schema::Method::AgentAttach(_)
+            | crate::api::schema::Method::WorkspaceFocus(_)
             | crate::api::schema::Method::TabFocus(_)
             | crate::api::schema::Method::PaneFocus(_)
             | crate::api::schema::Method::PaneFocusDirection(_) => true,
@@ -609,6 +610,64 @@ impl ClientShellState {
             }
         }
         match pending.kind {
+            PendingEndpointKind::Pool {
+                endpoint,
+                workspace_id,
+                x,
+                y,
+            } => {
+                if let Ok(crate::api::schema::ResponseResult::AgentPool { terminals }) = result {
+                    if self.overlay.is_none() && self.active_endpoint_id == endpoint {
+                        let entries = terminals
+                            .into_iter()
+                            .map(|member| {
+                                let id = member.terminal_id;
+                                let short = id.get(5..13).unwrap_or(&id);
+                                let name = format!(
+                                    "{}  {}",
+                                    short,
+                                    member.agent.as_deref().unwrap_or("Terminal")
+                                );
+                                let observed = member
+                                    .observed_at_ms
+                                    .map(|ms| {
+                                        let seconds = (ms / 1000) % 86400;
+                                        format!(
+                                            "{:02}:{:02}:{:02} UTC",
+                                            seconds / 3600,
+                                            seconds / 60 % 60,
+                                            seconds % 60
+                                        )
+                                    })
+                                    .unwrap_or_else(|| "unobserved".into());
+                                let status = format!(
+                                    "{:?} · {} · {observed}",
+                                    member.agent_status, member.status_source
+                                );
+                                (id, name, status)
+                            })
+                            .collect();
+                        self.overlay =
+                            Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+                                x,
+                                y,
+                                highlighted: 0,
+                                target: ClientContextMenuTarget::Pool {
+                                    endpoint,
+                                    boot: boot_id.to_owned(),
+                                    workspace_id,
+                                    entries,
+                                    selected: 0,
+                                    confirming: false,
+                                    can_attach: self.advertises_pool_method("agent.attach.v1"),
+                                    can_terminate: self
+                                        .advertises_pool_method("agent.terminate.v1"),
+                                },
+                            }));
+                    }
+                }
+                return (true, Vec::new());
+            }
             PendingEndpointKind::Generic => {}
             PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
             PendingEndpointKind::ProductAnnouncementDismiss { version, id } => {

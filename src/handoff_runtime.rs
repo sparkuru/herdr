@@ -1,4 +1,4 @@
-#[cfg(unix)]
+#[cfg(any(unix, herdr_pty_supervisor))]
 use serde::{Deserialize, Serialize};
 
 /// Long-lived pane runtime transferred during server replacement.
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// preserve transient coordination such as in-flight requests, waits,
 /// subscriptions, client sockets, or pane-to-pane messages; clients reconnect
 /// and retry those operations after replacement.
-#[cfg(unix)]
+#[cfg(any(unix, herdr_pty_supervisor))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct HandoffRuntimeState {
     pub pane_id: u32,
@@ -33,7 +33,7 @@ pub(crate) struct HandoffRuntimeState {
     pub program_status: Option<HandoffProgramStatus>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, herdr_pty_supervisor))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct HandoffProgramStatus {
     pub state: crate::detect::AgentState,
@@ -42,7 +42,7 @@ pub(crate) struct HandoffProgramStatus {
     pub fallback_agent_label: Option<String>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, herdr_pty_supervisor))]
 impl HandoffRuntimeState {
     pub fn with_pane_id(mut self, pane_id: crate::layout::PaneId) -> Self {
         self.pane_id = pane_id.raw();
@@ -54,6 +54,9 @@ impl HandoffRuntimeState {
 pub(crate) struct ImportedHandoffRuntime {
     #[cfg(unix)]
     pub master_fd: std::os::fd::RawFd,
-    #[cfg(unix)]
+    // Windows uses a one-shot import table key, never a descriptor.
+    #[cfg(all(windows, herdr_pty_supervisor))]
+    pub master_fd: i32,
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub state: HandoffRuntimeState,
 }

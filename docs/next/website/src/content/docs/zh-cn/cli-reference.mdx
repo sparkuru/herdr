@@ -24,7 +24,7 @@ herdr --version               # 打印版本
 - 需要命名会话而非默认会话时，添加 `--session <name>`。
 - 用 `herdr -i <identity> --remote <target>` 或 `herdr --remote <target> -i <identity>` 指定 SSH 密钥，查询 `status` 时也适用。路径作为单个参数传递，支持相对路径、空格和非 ASCII 字符。Herdr 只检查文件是否为可打开的普通文件，不读取密钥。口令、代理和别名中的 `IdentityFile` 仍由 OpenSSH 处理。
 - 远程连接要使用服务器按键绑定而非本地绑定时，添加 `--remote-keybindings server`。
-- 实验性实时交接需要在 `herdr --remote` 中明确添加 `--handoff`，不是正常设置或连接流程；参见[会话状态与恢复](/zh-cn/docs/session-state/)。
+- SSH 设置期间需要立即交接时用 `herdr --remote workbox --handoff`。要等到下次启动再接手，在服务器主机上用 `server handoff`。参见[会话状态与恢复](/zh-cn/docs/session-state/)。
 
 状态命令:
 
@@ -126,7 +126,9 @@ compinit
 
 ```bash
 herdr server
-herdr server stop
+herdr server terminals [--all] [--json]
+herdr server handoff [--all]
+herdr server stop [--all]
 herdr server reload-config
 herdr server agent-manifests [--json]
 herdr server update-agent-manifests [--json]
@@ -332,6 +334,11 @@ herdr agent rename <target> <name>|--clear
 herdr agent focus <target>
 herdr agent wait <target> [--until STATUS]... [--timeout MS]
 herdr agent attach <target> [--takeover]
+herdr agent background <pane_id>
+herdr agent pool
+herdr agent attach <terminal_id> --workspace <workspace_id>
+herdr agent terminate <terminal_id>
+herdr --session <destination> agent takeover <terminal_id> --from <source> --workspace <workspace_id>
 herdr agent start <name> --kind KIND --pane ID [--timeout MS] [-- <agent-args...>]
 herdr agent explain <target> [--json|--verbose]
 herdr agent explain --file PATH --agent LABEL [--json|--verbose]

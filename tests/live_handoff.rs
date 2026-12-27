@@ -57,6 +57,16 @@ fn spawn_server(config_home: &Path, runtime_dir: &Path, api_socket: &Path) -> Sp
     spawn_server_with_env(config_home, runtime_dir, api_socket, &[])
 }
 
+// These tests require the server itself to own and transfer PTY masters.
+fn spawn_direct_server(config_home: &Path, runtime_dir: &Path, api_socket: &Path) -> SpawnedHerdr {
+    spawn_server_with_env(
+        config_home,
+        runtime_dir,
+        api_socket,
+        &[("HERDR_PTY_SUPERVISOR", "0")],
+    )
+}
+
 fn spawn_server_with_env(
     config_home: &Path,
     runtime_dir: &Path,
@@ -90,6 +100,7 @@ fn spawn_server_with_env(
         runtime_dir.join("herdr-client.sock"),
     );
     cmd.env("SHELL", "/bin/sh");
+    cmd.env_remove("HERDR_PTY_SUPERVISOR");
     for (key, value) in extra_env {
         cmd.env(key, value);
     }
@@ -589,7 +600,7 @@ fn live_server_holds_one_pty_master_fd_per_pane() {
     let runtime_dir = base.join("runtime");
     let api_socket = runtime_dir.join("herdr.sock");
 
-    let spawned = spawn_server(&config_home, &runtime_dir, &api_socket);
+    let spawned = spawn_direct_server(&config_home, &runtime_dir, &api_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
     register_runtime_dir(&runtime_dir);
     let server_pid = spawned
@@ -671,7 +682,7 @@ fn live_handoff_unknown_pane_exit_preserves_session_on_shutdown() {
     let runtime_dir = base.join("runtime");
     let api_socket = runtime_dir.join("herdr.sock");
 
-    let spawned = spawn_server(&config_home, &runtime_dir, &api_socket);
+    let spawned = spawn_direct_server(&config_home, &runtime_dir, &api_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
     register_runtime_dir(&runtime_dir);
 
@@ -763,7 +774,7 @@ fn live_handoff_carries_more_panes_than_one_scm_rights_message() {
     let runtime_dir = base.join("runtime");
     let api_socket = runtime_dir.join("herdr.sock");
 
-    let spawned = spawn_server(&config_home, &runtime_dir, &api_socket);
+    let spawned = spawn_direct_server(&config_home, &runtime_dir, &api_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
     register_runtime_dir(&runtime_dir);
     let server_pid = spawned
@@ -2189,10 +2200,7 @@ mod supervised {
                 &base.join("config"),
                 &runtime,
                 &api,
-                &[
-                    ("HERDR_PTY_SUPERVISOR", "1"),
-                    ("HERDR_TEST_HANDOFF_IMPORT_FAIL", fault),
-                ],
+                &[("HERDR_TEST_HANDOFF_IMPORT_FAIL", fault)],
             )
         };
         let mut server = start();
@@ -2313,6 +2321,91 @@ mod supervised {
     }
 
     #[test]
+    fn supervised_handoff_reports_truncation_after_replay_to_late_client() {
+        let _lock = test_lock();
+        let base = unique_test_dir();
+        let runtime = base.join("runtime");
+        let api = runtime.join("herdr.sock");
+        let client = runtime.join("herdr-client.sock");
+        let start = || {
+            spawn_server_with_env(
+                &base.join("config"),
+                &runtime,
+                &api,
+                &[("HERDR_HOME", base.to_str().unwrap())],
+            )
+        };
+        let mut source = start();
+        register_runtime_dir(&runtime);
+        wait_for_api(&api, TIMEOUT);
+        let created = request(
+            &api,
+            json!({"id":"create","method":"workspace.create","params":{"cwd":base,"focus":true}}),
+        );
+        let pane = created["result"]["root_pane"]["pane_id"].as_str().unwrap();
+        let send = |text: &str| {
+            assert_ok(request(
+                &api,
+                json!({"id":"write","method":"pane.send_input",
+                    "params":{"pane_id":pane,"text":text,"keys":["Enter"]}}),
+            ));
+        };
+        // Keep the shell waiting for exactly one line after overflowing the
+        // window. A warning injected as input would consume that read.
+        send(
+            "echo $$ > pid; while [ ! -f go ]; do sleep .05; done; \
+             head -c 2097152 /dev/zero; seq 100; echo LATEST-$$; echo done > done; \
+             read -r line; echo $$:$line >> received",
+        );
+        let pid = wait_for_pid_marker(&base.join("pid"), TIMEOUT);
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_herdr"))
+            .args(["server", "handoff"])
+            .env("HERDR_HOME", &base)
+            .env("HERDR_SOCKET_PATH", &api)
+            .env("HERDR_CLIENT_SOCKET_PATH", &client)
+            .env_remove("HERDR_SESSION")
+            .env_remove("HERDR_PANE_ID")
+            .env_remove("HERDR_PTY_SUPERVISOR")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        source.child.wait().unwrap();
+        fs::write(base.join("go"), "").unwrap();
+        wait_for_file_contains(&base.join("done"), "done", TIMEOUT);
+
+        let mut restored = start();
+        wait_for_api(&api, TIMEOUT);
+        wait_for_output(&api, pane, &format!("LATEST-{pid}"));
+        let mut stream = connect_client(&base, &client, Some(&mut restored));
+        assert_eq!(
+            client_shell_handshake(&mut stream, 1, 80, 24).unwrap(),
+            (1, None)
+        );
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            assert!(Instant::now() < deadline, "missing truncation notification");
+            let (kind, payload) = support::read_server_message(&mut stream).unwrap();
+            if kind == support::SERVER_MESSAGE_SEMANTIC_NOTIFICATION
+                && String::from_utf8_lossy(&payload).contains("history truncated during handoff")
+            {
+                break;
+            }
+        }
+        send("once");
+        assert_eq!(
+            wait_for_file_contains(&base.join("received"), "once", TIMEOUT),
+            format!("{pid}:once\n")
+        );
+        drop(stream);
+        assert_ok(request(
+            &api,
+            json!({"id":"stop","method":"server.stop","params":{}}),
+        ));
+        restored.child.wait().unwrap();
+        cleanup_test_base(&base);
+    }
+
+    #[test]
     fn supervised_crash_preserves_shell_and_detached_output() {
         exercise("crash");
     }
@@ -2327,3 +2420,7 @@ mod supervised {
         exercise("lost_owned");
     }
 }
+
+#[cfg(herdr_pty_supervisor)]
+#[path = "live_handoff/deferred.rs"]
+mod deferred;

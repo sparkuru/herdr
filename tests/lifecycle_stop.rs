@@ -106,3 +106,35 @@ fn stop_all_reports_partial_failure_for_invalid_socket_path() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("bad"));
     assert_eq!(fs::read(data.join("session.json")).unwrap(), b"keep");
 }
+
+#[test]
+fn server_handoff_help_and_arguments_distinguish_wait_from_live_handoff() {
+    let fixture = Fixture::new("handoff-help");
+    let server = fixture
+        .command()
+        .args(["server", "--help"])
+        .output()
+        .unwrap();
+    assert!(server.status.success());
+    let help = String::from_utf8(server.stdout).unwrap();
+    assert!(help.contains("handoff"));
+    assert!(!help.contains("live-handoff"));
+    let handoff = fixture
+        .command()
+        .args(["server", "handoff", "--help"])
+        .output()
+        .unwrap();
+    assert!(handoff.status.success());
+    let help = String::from_utf8(handoff.stdout).unwrap();
+    assert!(help.contains("--all"));
+    assert!(!help.contains("--now"));
+    for flag in ["--now", "--expected-version", "--import-exe"] {
+        let output = fixture
+            .command()
+            .args(["server", "handoff", flag])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+    }
+    assert!(!fixture.root.join("run").exists());
+}

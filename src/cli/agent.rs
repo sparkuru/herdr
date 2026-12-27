@@ -51,6 +51,25 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
     };
     match operation {
         Operation::List => agent_list(),
+        Operation::Takeover(params) => {
+            let probe = super::send_request(&Request {
+                id: "cli:agent:takeover:probe".into(),
+                method: Method::AgentTakeoverProbe(EmptyParams::default()),
+            })?;
+            if probe["result"]["type"] != "ok" {
+                return Err(std::io::Error::other(
+                    "target does not support supervised session takeover v1",
+                ));
+            }
+            pool_request(Method::AgentTakeover(params))
+        }
+        Operation::Pool => pool_request(Method::AgentPool(EmptyParams::default())),
+        Operation::Background(pane_id) => pool_request(Method::AgentBackground(PaneTarget {
+            pane_id: super::normalize_pane_id(&pane_id),
+        })),
+        Operation::Terminate(terminal_id) => pool_request(Method::AgentTerminate(
+            crate::api::schema::AgentTerminateParams { terminal_id },
+        )),
         Operation::Get(params) => agent_get(params),
         Operation::Focus(params) => agent_focus(params),
         Operation::Read(params) => agent_read(params),
@@ -367,8 +386,25 @@ fn agent_focus(params: AgentTarget) -> std::io::Result<i32> {
     })?)
 }
 
+fn pool_request(method: Method) -> std::io::Result<i32> {
+    super::print_response(&super::send_request(&Request {
+        id: format!("cli:{}", method.operation().name),
+        method,
+    })?)
+}
+
 fn agent_attach(params: bindings::Attach) -> std::io::Result<i32> {
-    let bindings::Attach { target, takeover } = params;
+    let bindings::Attach {
+        target,
+        takeover,
+        workspace,
+    } = params;
+    if let Some(workspace_id) = workspace {
+        return pool_request(Method::AgentAttach(crate::api::schema::AgentAttachParams {
+            terminal_id: target,
+            workspace_id,
+        }));
+    }
 
     let response = resolve_agent_target(&target, "cli:agent:attach:resolve")?;
     if response.get("error").is_some() {

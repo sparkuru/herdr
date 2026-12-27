@@ -20,6 +20,10 @@ mod custom_commands;
 mod git_refresh;
 mod ids;
 mod popup;
+#[cfg(herdr_pty_supervisor)]
+pub(crate) mod reboot;
+#[cfg(herdr_pty_supervisor)]
+pub(crate) use reboot::Reboot;
 mod runtime;
 mod session;
 pub mod state;
@@ -31,7 +35,7 @@ mod window_title;
 mod worktrees;
 
 use std::collections::HashMap;
-#[cfg(unix)]
+#[cfg(any(unix, herdr_pty_supervisor))]
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -71,6 +75,8 @@ pub(crate) struct OverlayPaneState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AppPolicy {
+    #[cfg(herdr_pty_supervisor)]
+    pub(crate) reboot: Option<Reboot>,
     pub(crate) restore_session: bool,
     pub(crate) persist_session: bool,
     pub(crate) persist_plugin_registry: bool,
@@ -79,6 +85,8 @@ pub(crate) struct AppPolicy {
 
 impl AppPolicy {
     pub(crate) const PRODUCTION: Self = Self {
+        #[cfg(herdr_pty_supervisor)]
+        reboot: None,
         restore_session: true,
         persist_session: true,
         persist_plugin_registry: true,
@@ -87,14 +95,18 @@ impl AppPolicy {
 
     #[cfg(test)]
     pub(crate) const TEST: Self = Self {
+        #[cfg(herdr_pty_supervisor)]
+        reboot: None,
         restore_session: false,
         persist_session: false,
         persist_plugin_registry: false,
         background_updates: false,
     };
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub(crate) const HANDOFF_REPLACEMENT: Self = Self {
+        #[cfg(herdr_pty_supervisor)]
+        reboot: None,
         restore_session: false,
         persist_session: true,
         persist_plugin_registry: true,
@@ -139,6 +151,8 @@ pub struct App {
     pub(crate) update_manifest_check_enabled: bool,
     pub(crate) loaded_host_cursor: crate::config::HostCursorModeConfig,
     pub(crate) agent_metadata_deadline: Option<Instant>,
+    #[cfg(herdr_pty_supervisor)]
+    pub(crate) reboot_state: reboot::State,
     pub(crate) pending_agent_resume_deadline: Option<Instant>,
     pub(crate) pending_host_appearance_deadline: Option<Instant>,
     pane_host_appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -415,6 +429,19 @@ impl App {
         let mut restored_terminals = std::collections::HashMap::new();
         let mut restored_terminal_runtimes = crate::terminal::TerminalRuntimeRegistry::new();
         let snapshot = policy.restore_session.then(crate::persist::load).flatten();
+        // Explicit stop revokes automatic background recovery, including
+        // sessions stopped while waiting for handoff.
+        #[cfg(herdr_pty_supervisor)]
+        let snapshot = snapshot.map(|mut saved| {
+            if policy.reboot.is_none() {
+                saved.pool.clear();
+            }
+            saved
+        });
+        let pool_ids: Vec<_> = snapshot
+            .iter()
+            .flat_map(|saved| saved.pool.keys().cloned())
+            .collect();
         let mut plugin_installation_leases = crate::plugin_installations::Leases::new();
         let mut plugin_installation_cleanup_allowed = true;
         if policy.persist_plugin_registry {
@@ -435,6 +462,8 @@ impl App {
         let session_writer = Arc::new(std::sync::Mutex::new(crate::persist::SessionWriter::new(
             policy.restore_session && snapshot.is_none(),
         )));
+        #[cfg(herdr_pty_supervisor)]
+        let mut reboot_state = reboot::State::default();
         let (workspaces, active, selected) = if let Some(snap) = snapshot {
             let history = config
                 .experimental
@@ -454,6 +483,10 @@ impl App {
                 render_notify.clone(),
                 render_dirty.clone(),
             );
+            #[cfg(herdr_pty_supervisor)]
+            if let Some(reboot) = policy.reboot {
+                reboot_state = reboot::State::restore(&snap, &ws, &terminals, reboot);
+            }
             restored_terminals = terminals;
             restored_terminal_runtimes = terminal_runtimes.into();
             if ws.is_empty() {
@@ -511,6 +544,7 @@ impl App {
         let mut state = AppState {
             terminals: std::collections::HashMap::new(),
             direct_attach_resize_locks: std::collections::HashSet::new(),
+            pool_routes: std::collections::HashMap::new(),
             pane_id_aliases: std::collections::HashMap::new(),
             public_pane_id_aliases: std::collections::HashMap::new(),
             workspaces,
@@ -671,6 +705,8 @@ impl App {
             update_manifest_check_enabled: config.update.manifest_check,
             loaded_host_cursor: config.ui.host_cursor,
             agent_metadata_deadline: None,
+            #[cfg(herdr_pty_supervisor)]
+            reboot_state,
             pending_agent_resume_deadline: None,
             pending_host_appearance_deadline: None,
             pane_host_appearance: None,
@@ -708,13 +744,18 @@ impl App {
             client_shell_keybindings_profile,
             endpoint_commands,
         };
+        for id in pool_ids {
+            if app.terminal_runtimes.get(&id).is_some() {
+                app.register_pool_runtime(&id)?;
+            }
+        }
         app.configure_tab_bar_status(&config.ui.tab_bar_right, &config.ui.tab_bar_right_separator);
         app.configure_window_title(&config.ui.window_title);
         app.refresh_restored_workspace_git_metadata();
         Ok(app)
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn new_from_handoff(
         config: &Config,
         config_diagnostic: Option<String>,
@@ -745,6 +786,7 @@ impl App {
             config.advanced.scrollback_limit_bytes,
             &config.terminal.default_shell,
             config.terminal.shell_mode,
+            config.session.resume_agents_on_restore,
             imports,
             app.event_tx.clone(),
             app.render_notify.clone(),
@@ -756,6 +798,24 @@ impl App {
         app.state.workspaces = workspaces;
         app.state.terminals = terminals;
         app.terminal_runtimes = runtimes.into();
+        #[cfg(herdr_pty_supervisor)]
+        if snapshot
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .flat_map(|tab| tab.panes.values())
+            .any(|pane| pane.dormant == Some(true))
+        {
+            app.policy.reboot = Some(Reboot::Running);
+            app.reboot_state = reboot::State::restore(
+                snapshot,
+                &app.state.workspaces,
+                &app.state.terminals,
+                Reboot::Running,
+            );
+            // This is a same-boot import. Only restore the pending sizes.
+            app.reboot_state.observations.clear();
+        }
         app.state.active = snapshot
             .active
             .filter(|&idx| idx < app.state.workspaces.len());
@@ -777,18 +837,38 @@ impl App {
         Ok(app)
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn unpause_handoff_readers(&self) {
         self.terminal_runtimes.set_handoff_readers_paused(false);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn assume_handoff_ownership(&mut self) {
         self.terminal_runtimes.assume_handoff_ownership();
     }
 
+    #[cfg(herdr_pty_supervisor)]
+    pub(crate) fn preserve_pending_sizes(&self, snapshot: &mut crate::persist::SessionSnapshot) {
+        if self.reboot_state.sizes.is_empty() {
+            return;
+        }
+        for pane in snapshot
+            .workspaces
+            .iter_mut()
+            .flat_map(|w| &mut w.tabs)
+            .flat_map(|tab| tab.panes.values_mut())
+        {
+            if pane.terminal_size.is_none() {
+                pane.terminal_size = pane
+                    .terminal_id
+                    .as_ref()
+                    .and_then(|id| self.reboot_state.sizes.get(id).copied());
+            }
+        }
+    }
+
     pub(crate) fn ensure_default_workspace(&mut self) -> bool {
-        if !self.state.workspaces.is_empty() {
+        if !self.state.workspaces.is_empty() || !self.state.pool_routes.is_empty() {
             return false;
         }
 

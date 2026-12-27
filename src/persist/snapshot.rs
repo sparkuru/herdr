@@ -18,6 +18,9 @@ pub struct SessionSnapshot {
     #[serde(default)]
     pub version: u32,
     pub workspaces: Vec<WorkspaceSnapshot>,
+    /// Detached terminal metadata only. No layout or public pane identity.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub pool: HashMap<crate::terminal::TerminalId, PoolSnapshot>,
     pub active: Option<usize>,
     pub selected: usize,
     #[serde(default)]
@@ -26,6 +29,15 @@ pub struct SessionSnapshot {
     pub sidebar_section_split: Option<f32>,
     #[serde(default)]
     pub collapsed_space_keys: std::collections::HashSet<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PoolSnapshot {
+    #[serde(flatten)]
+    pub terminal: PaneSnapshot,
+    // Only same-boot imports can still have the original callback environment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,6 +112,11 @@ pub struct TabSnapshot {
 
 #[derive(Serialize, Deserialize)]
 pub struct PaneSnapshot {
+    // Only the validated private manifest may mark a pane dormant.
+    #[serde(skip)]
+    pub dormant: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_id: Option<crate::terminal::TerminalId>,
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -113,6 +130,20 @@ pub struct PaneSnapshot {
     pub agent_resume: Option<PaneAgentResumeSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_argv: Option<Vec<String>>,
+    /// Actual PTY rows and columns, independent of the last client's layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_size: Option<(u16, u16)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_agent: Option<AgentObservation>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct AgentObservation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub agent: String,
+    pub state: crate::detect::AgentState,
+    pub unix_seconds: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +220,8 @@ struct RawSessionSnapshot {
     #[serde(default)]
     workspaces: Vec<serde_json::Value>,
     #[serde(default)]
+    pool: HashMap<crate::terminal::TerminalId, PoolSnapshot>,
+    #[serde(default)]
     active: Option<usize>,
     #[serde(default)]
     selected: usize,
@@ -201,8 +234,9 @@ struct RawSessionSnapshot {
 }
 
 fn migrate_snapshot(raw: RawSessionSnapshot) -> Result<SessionSnapshot, String> {
-    Ok(SessionSnapshot {
+    let mut snapshot = SessionSnapshot {
         version: raw.version,
+        pool: raw.pool,
         workspaces: raw
             .workspaces
             .into_iter()
@@ -213,7 +247,20 @@ fn migrate_snapshot(raw: RawSessionSnapshot) -> Result<SessionSnapshot, String> 
         sidebar_width: raw.sidebar_width,
         sidebar_section_split: raw.sidebar_section_split,
         collapsed_space_keys: raw.collapsed_space_keys,
-    })
+    };
+    // A damaged or stale pool record must not claim a visible terminal.
+    if !snapshot.pool.is_empty() {
+        for id in snapshot
+            .workspaces
+            .iter()
+            .flat_map(|ws| &ws.tabs)
+            .flat_map(|tab| tab.panes.values())
+            .filter_map(|pane| pane.terminal_id.as_ref())
+        {
+            snapshot.pool.remove(id);
+        }
+    }
+    Ok(snapshot)
 }
 
 fn migrate_workspace(raw: serde_json::Value) -> Result<WorkspaceSnapshot, String> {
@@ -273,8 +320,39 @@ pub fn capture(
     active: Option<usize>,
     selected: usize,
 ) -> SessionSnapshot {
+    let attached: std::collections::HashSet<_> = workspaces
+        .iter()
+        .flat_map(|ws| &ws.tabs)
+        .flat_map(|tab| tab.panes.values().map(|pane| &pane.attached_terminal_id))
+        .collect();
+    let mut pool = HashMap::new();
+    for (id, terminal) in terminals {
+        if attached.contains(id) || terminal_runtimes.get(id).is_none() {
+            continue;
+        }
+        let mut saved = capture_terminal(Some(id), Some(terminal), terminal_runtimes);
+        // A launch command may contain a task. Only a resume plan may run again.
+        saved.launch_argv = None;
+        if let Some(last) = &mut saved.last_agent {
+            let (source, observed) = terminal.pool_observation();
+            last.source = Some(source.to_owned());
+            if let Some(at) = observed {
+                last.unix_seconds = last
+                    .unix_seconds
+                    .saturating_sub(at.elapsed().as_secs() as i64);
+            }
+        }
+        pool.insert(
+            id.clone(),
+            PoolSnapshot {
+                terminal: saved,
+                aliases: Vec::new(),
+            },
+        );
+    }
     SessionSnapshot {
         version: SNAPSHOT_VERSION,
+        pool,
         workspaces: workspaces
             .iter()
             .map(|workspace| capture_workspace(workspace, terminals, terminal_runtimes))
@@ -336,63 +414,9 @@ fn capture_tab(
     for id in tab.panes.keys() {
         let terminal_id = tab.terminal_id(*id);
         let terminal = terminal_id.and_then(|id| terminals.get(id));
-        let cwd = terminal_id
-            .and_then(|id| terminal_runtimes.get(id))
-            .and_then(|runtime| runtime.cwd_for_persistence())
-            .or_else(|| terminal.map(|terminal| terminal.cwd.clone()))
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
-        let label = terminal.and_then(|terminal| terminal.manual_label.clone());
-        let (agent_name, managed_agent_kind) = terminal
-            .filter(|terminal| !terminal.managed_agent_launch_pending())
-            .map(|terminal| {
-                (
-                    terminal.agent_name.clone(),
-                    terminal
-                        .managed_agent_kind()
-                        .map(|agent| crate::detect::agent_label(agent).to_string()),
-                )
-            })
-            .unwrap_or_default();
-        let launch_argv = terminal.and_then(|terminal| terminal.launch_argv.clone());
-        let agent_session = terminal.and_then(|terminal| {
-            if let Some(authority) = terminal.hook_authority.as_ref() {
-                if let Some(session_ref) = authority.session_ref.as_ref() {
-                    return Some(PaneAgentSessionSnapshot {
-                        source: authority.source.clone(),
-                        agent: authority.agent_label.clone(),
-                        kind: session_ref.kind,
-                        value: session_ref.value.clone(),
-                    });
-                }
-            }
-            terminal
-                .persisted_agent_session
-                .as_ref()
-                .map(|session| PaneAgentSessionSnapshot {
-                    source: session.source.clone(),
-                    agent: session.agent.clone(),
-                    kind: session.session_ref.kind,
-                    value: session.session_ref.value.clone(),
-                })
-        });
-        let agent_resume = terminal
-            .and_then(|terminal| terminal.reported_resume())
-            .map(|resume| PaneAgentResumeSnapshot {
-                source: resume.source.clone(),
-                agent: resume.agent.clone(),
-                argv: resume.argv.clone(),
-            });
         panes.insert(
             id.raw(),
-            PaneSnapshot {
-                cwd,
-                label,
-                agent_name,
-                managed_agent_kind,
-                agent_session,
-                agent_resume,
-                launch_argv,
-            },
+            capture_terminal(terminal_id, terminal, terminal_runtimes),
         );
     }
     TabSnapshot {
@@ -405,10 +429,103 @@ fn capture_tab(
     }
 }
 
+fn capture_terminal(
+    terminal_id: Option<&crate::terminal::TerminalId>,
+    terminal: Option<&crate::terminal::TerminalState>,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+) -> PaneSnapshot {
+    let cwd = terminal_id
+        .and_then(|id| terminal_runtimes.get(id))
+        .and_then(|runtime| runtime.cwd_for_persistence())
+        .or_else(|| terminal.map(|terminal| terminal.cwd.clone()))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
+    let label = terminal.and_then(|terminal| terminal.manual_label.clone());
+    let (agent_name, managed_agent_kind) = terminal
+        .filter(|terminal| !terminal.managed_agent_launch_pending())
+        .map(|terminal| {
+            (
+                terminal.agent_name.clone(),
+                terminal
+                    .managed_agent_kind()
+                    .map(|agent| crate::detect::agent_label(agent).to_string()),
+            )
+        })
+        .unwrap_or_default();
+    let launch_argv = terminal.and_then(|terminal| terminal.launch_argv.clone());
+    let agent_session = terminal.and_then(|terminal| {
+        if let Some(authority) = terminal.hook_authority.as_ref() {
+            if let Some(session_ref) = authority.session_ref.as_ref() {
+                return Some(PaneAgentSessionSnapshot {
+                    source: authority.source.clone(),
+                    agent: authority.agent_label.clone(),
+                    kind: session_ref.kind,
+                    value: session_ref.value.clone(),
+                });
+            }
+        }
+        terminal
+            .persisted_agent_session
+            .as_ref()
+            .map(|session| PaneAgentSessionSnapshot {
+                source: session.source.clone(),
+                agent: session.agent.clone(),
+                kind: session.session_ref.kind,
+                value: session.session_ref.value.clone(),
+            })
+    });
+    let agent_resume = terminal
+        .and_then(|terminal| terminal.reported_resume())
+        .map(|resume| PaneAgentResumeSnapshot {
+            source: resume.source.clone(),
+            agent: resume.agent.clone(),
+            argv: resume.argv.clone(),
+        });
+    PaneSnapshot {
+        cwd,
+        label,
+        agent_name,
+        managed_agent_kind,
+        agent_session,
+        agent_resume,
+        launch_argv,
+        dormant: None,
+        terminal_id: terminal_id.cloned(),
+        terminal_size: terminal_id
+            .and_then(|id| terminal_runtimes.get(id))
+            .map(crate::terminal::TerminalRuntime::current_size),
+        last_agent: terminal.and_then(|terminal| {
+            Some(AgentObservation {
+                source: None,
+                agent: terminal.effective_agent_label()?.to_owned(),
+                state: terminal.state,
+                unix_seconds: time::OffsetDateTime::now_utc().unix_timestamp(),
+            })
+        }),
+    }
+}
+
 pub(super) fn layout_fingerprint(snapshot: &SessionSnapshot) -> Option<String> {
     use sha2::{Digest, Sha256};
 
     let mut value = serde_json::to_value(snapshot).ok()?;
+    // Sampling the same layout again must not rotate its backup or invalidate
+    // separately saved presentation history.
+    for workspace in value["workspaces"].as_array_mut()? {
+        for tab in workspace["tabs"].as_array_mut()? {
+            for pane in tab["panes"].as_object_mut()?.values_mut() {
+                let fields = pane.as_object_mut()?;
+                fields.remove("last_agent");
+                fields.remove("terminal_size");
+            }
+        }
+    }
+    if let Some(pool) = value.get_mut("pool") {
+        for terminal in pool.as_object_mut()?.values_mut() {
+            let fields = terminal.as_object_mut()?;
+            fields.remove("last_agent");
+            fields.remove("terminal_size");
+        }
+    }
     // Sets serialize as arrays; normalize their order as well as JSON object keys.
     let mut collapsed: Vec<_> = snapshot.collapsed_space_keys.iter().collect();
     collapsed.sort_unstable();
@@ -485,7 +602,7 @@ pub(super) fn capture_node(node: &Node) -> LayoutSnapshot {
     }
 }
 
-pub(super) fn parse_snapshot(content: &str) -> Result<SessionSnapshot, String> {
+pub(crate) fn parse_snapshot(content: &str) -> Result<SessionSnapshot, String> {
     let raw = serde_json::from_str::<RawSessionSnapshot>(content).map_err(|e| e.to_string())?;
     if raw.version > SNAPSHOT_VERSION {
         return Err(format!(
@@ -666,6 +783,7 @@ mod tests {
             selected: 0,
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
+            pool: Default::default(),
             collapsed_space_keys: std::collections::HashSet::new(),
         };
         let json = serde_json::to_string(&snap).unwrap();
@@ -710,6 +828,10 @@ mod tests {
                 managed_agent_kind: None,
                 agent_session: None,
                 agent_resume: None,
+                dormant: None,
+                terminal_id: None,
+                terminal_size: None,
+                last_agent: None,
                 launch_argv: None,
             },
         );
@@ -722,6 +844,10 @@ mod tests {
                 managed_agent_kind: None,
                 agent_session: None,
                 agent_resume: None,
+                dormant: None,
+                terminal_id: None,
+                terminal_size: None,
+                last_agent: None,
                 launch_argv: None,
             },
         );
@@ -756,6 +882,7 @@ mod tests {
             selected: 0,
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
+            pool: Default::default(),
             collapsed_space_keys: std::collections::HashSet::new(),
             version: SNAPSHOT_VERSION,
         };
@@ -859,6 +986,9 @@ mod tests {
         let restored = parse_snapshot(&json).unwrap();
 
         let encoded = serde_json::to_string(&restored).unwrap();
+        let old = &restored.workspaces[0].tabs[0].panes[&0];
+        assert!(old.last_agent.is_none());
+        assert!(old.terminal_size.is_none());
         assert!(!encoded.contains("legacy-secret"));
         assert!(!encoded.contains("\"history\""));
     }
@@ -1409,6 +1539,10 @@ mod tests {
                 managed_agent_kind: None,
                 agent_session: None,
                 agent_resume: None,
+                dormant: None,
+                terminal_id: None,
+                terminal_size: None,
+                last_agent: None,
                 launch_argv: None,
             },
         );
@@ -1423,6 +1557,10 @@ mod tests {
                 managed_agent_kind: None,
                 agent_session: None,
                 agent_resume: None,
+                dormant: None,
+                terminal_id: None,
+                terminal_size: None,
+                last_agent: None,
                 launch_argv: None,
             },
         );
@@ -1458,6 +1596,7 @@ mod tests {
             selected: 0,
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
+            pool: Default::default(),
             collapsed_space_keys: std::collections::HashSet::new(),
         };
 

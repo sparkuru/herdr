@@ -7,13 +7,15 @@
 mod io;
 pub mod plugin_registry;
 mod restore;
-mod snapshot;
+pub(crate) mod snapshot;
 mod writer;
 
 pub use self::io::{clear_history, load, load_history};
 pub use self::restore::restore;
 pub(crate) use self::restore::restored_worktree_space_membership;
-#[cfg(unix)]
+#[cfg(herdr_pty_supervisor)]
+pub(crate) use self::restore::valid_saved_size;
+#[cfg(any(unix, herdr_pty_supervisor))]
 pub use self::restore::{handoff_pane_aliases, restore_handoff};
 pub use self::snapshot::{
     capture, capture_history, DirectionSnapshot, LayoutSnapshot, SessionHistorySnapshot,

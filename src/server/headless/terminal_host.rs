@@ -925,7 +925,7 @@ impl HeadlessServer {
             AppEvent::TerminalBell { count, .. } => {
                 self.send_to_client(client_id, ServerMessage::TerminalBell { count });
             }
-            AppEvent::ClipboardWrite { content } => {
+            AppEvent::ClipboardWrite { content, .. } => {
                 let data = base64::engine::general_purpose::STANDARD.encode(content);
                 self.send_to_client(client_id, ServerMessage::Clipboard { data });
             }

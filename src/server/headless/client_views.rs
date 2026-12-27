@@ -228,6 +228,10 @@ impl HeadlessServer {
         matches!(
             method,
             Method::CommandInvoke(_)
+                | Method::AgentExport(_)
+                | Method::AgentTakeover(_)
+                | Method::AgentAttach(_)
+                | Method::AgentBackground(_)
                 | Method::PaneClose(_)
                 | Method::PaneEditScrollback(_)
                 | Method::PaneMove(_)
@@ -268,6 +272,10 @@ impl HeadlessServer {
             Method::AgentFocus(_)
                 | Method::CommandInvoke(_)
                 | Method::LayoutSetSplitRatio(_)
+                | Method::AgentExport(_)
+                | Method::AgentTakeover(_)
+                | Method::AgentAttach(_)
+                | Method::AgentBackground(_)
                 | Method::PaneClose(_)
                 | Method::PaneCopyMotion(_)
                 | Method::PaneCopySearch(_)
@@ -309,6 +317,10 @@ impl HeadlessServer {
             Method::AgentFocus(_)
                 | Method::CommandInvoke(_)
                 | Method::LayoutSetSplitRatio(_)
+                | Method::AgentExport(_)
+                | Method::AgentTakeover(_)
+                | Method::AgentAttach(_)
+                | Method::AgentBackground(_)
                 | Method::PaneClose(_)
                 | Method::PaneEditScrollback(_)
                 | Method::PaneFocus(_)
@@ -884,6 +896,7 @@ impl HeadlessServer {
         let create_focus_requested = match &msg.request.method {
             api::schema::Method::WorkspaceCreate(params) => params.focus,
             api::schema::Method::TabCreate(params) => params.focus,
+            api::schema::Method::AgentAttach(_) | api::schema::Method::AgentTakeover(_) => true,
             _ => false,
         };
         let inspect_plugin_pane_open =

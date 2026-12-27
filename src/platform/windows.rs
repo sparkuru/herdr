@@ -15,13 +15,18 @@ use std::{
 
 mod clipboard_image;
 mod config_backup;
+#[cfg(herdr_pty_supervisor)]
+pub(crate) mod handoff;
+mod independent;
 mod notifications;
 mod power;
+mod shutdown;
 pub(crate) use notifications::{
     foreground_desktop_notification_host, maybe_activate_desktop_notification,
     show_actionable_desktop_notification, show_desktop_notification,
 };
 pub(crate) use power::monitor_host_power;
+pub(crate) use shutdown::monitor_host_shutdown;
 
 static ALLOW_UNELEVATED_CLIENTS: OnceLock<bool> = OnceLock::new();
 
@@ -375,12 +380,8 @@ pub(crate) fn local_server_security_descriptor(
     user_security_descriptor("GRGW", &format!("S:(ML;;NRNW;;;{integrity})"))
 }
 
-fn user_security_descriptor(
-    access: &str,
-    integrity_label: &str,
-) -> std::io::Result<interprocess::os::windows::security_descriptor::SecurityDescriptor> {
-    use interprocess::os::windows::security_descriptor::SecurityDescriptor;
-    use widestring::{U16CStr, U16CString};
+fn current_user_sid() -> std::io::Result<String> {
+    use widestring::U16CStr;
     use windows_sys::Win32::Security::{
         Authorization::ConvertSidToStringSidW, GetTokenInformation, TokenUser, TOKEN_QUERY,
         TOKEN_USER,
@@ -419,11 +420,33 @@ fn user_security_descriptor(
     }
     let sid_text = unsafe { U16CStr::from_ptr_str(sid) }.to_string_lossy();
     unsafe { LocalFree(sid.cast()) };
+    Ok(sid_text)
+}
+
+fn user_security_descriptor(
+    access: &str,
+    integrity_label: &str,
+) -> std::io::Result<interprocess::os::windows::security_descriptor::SecurityDescriptor> {
+    use interprocess::os::windows::security_descriptor::SecurityDescriptor;
+    use widestring::U16CString;
+    let sid_text = current_user_sid()?;
     // Use the account SID rather than the elevated token's Administrators owner.
     let sddl = U16CString::from_str(format!(
         "D:P(A;;GA;;;SY)(A;;{access};;;{sid_text}){integrity_label}"
     ))
     .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+    SecurityDescriptor::deserialize(&sddl)
+}
+
+#[cfg(herdr_pty_supervisor)]
+pub(super) fn supervisor_descriptor(
+    directory: bool,
+) -> std::io::Result<interprocess::os::windows::security_descriptor::SecurityDescriptor> {
+    use interprocess::os::windows::security_descriptor::SecurityDescriptor;
+    let flags = if directory { "OICI" } else { "" };
+    let sid = current_user_sid()?;
+    let sddl = widestring::U16CString::from_str(format!("D:P(A;{flags};GA;;;{sid})"))
+        .map_err(std::io::Error::other)?;
     SecurityDescriptor::deserialize(&sddl)
 }
 
@@ -465,11 +488,9 @@ pub(crate) fn classify_child_exit(status: &portable_pty::ExitStatus) -> super::C
 }
 
 pub(crate) fn host_shutdown_in_progress() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
-
-    // This describes the current Windows session, including logoff. Child exit
-    // codes alone cannot distinguish host shutdown from ordinary process failure.
-    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+    // SM_SHUTTINGDOWN is already set during a cancellable query. Only
+    // WM_ENDSESSION(TRUE) sets the server's shutdown request flag.
+    false
 }
 
 pub(crate) struct RemoteBridgeWake;
@@ -1040,14 +1061,25 @@ pub(crate) fn create_remote_ssh_config_file(
 }
 
 pub(crate) fn create_remote_private_dir(path: &std::path::Path) -> std::io::Result<()> {
-    use interprocess::os::windows::security_descriptor::{
-        AsSecurityDescriptorExt as _, SecurityDescriptor,
-    };
+    use interprocess::os::windows::security_descriptor::SecurityDescriptor;
     use widestring::U16CString;
 
     let sddl = U16CString::from_str("D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;OW)")
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
     let security_descriptor = SecurityDescriptor::deserialize(&sddl)?;
+    create_directory_with_descriptor(path, security_descriptor)
+}
+
+#[cfg(herdr_pty_supervisor)]
+pub(super) fn create_supervisor_dir(path: &std::path::Path) -> std::io::Result<()> {
+    create_directory_with_descriptor(path, supervisor_descriptor(true)?)
+}
+
+fn create_directory_with_descriptor(
+    path: &std::path::Path,
+    security_descriptor: interprocess::os::windows::security_descriptor::SecurityDescriptor,
+) -> std::io::Result<()> {
+    use interprocess::os::windows::security_descriptor::AsSecurityDescriptorExt as _;
     let mut security_attributes = SECURITY_ATTRIBUTES {
         nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(u32::MAX),
         lpSecurityDescriptor: null_mut(),
@@ -1659,14 +1691,12 @@ pub(crate) fn configure_background_command_platform(command: &mut std::process::
 }
 
 pub fn launch_server_daemon_command(command: &mut std::process::Command) -> std::io::Result<u32> {
-    if current_job_kills_processes_on_close()? {
-        launch_server_daemon_with_wmi(command)
-    } else {
-        command.spawn().map(|child| child.id())
-    }
+    independent::launch(command)
 }
 
-fn launch_server_daemon_with_wmi(command: &std::process::Command) -> std::io::Result<u32> {
+pub(super) fn launch_server_daemon_with_wmi(
+    command: &std::process::Command,
+) -> std::io::Result<u32> {
     // WMI resolves the class from this Rust type name, including CIM casing.
     #[allow(non_camel_case_types)]
     #[derive(serde::Deserialize)]
@@ -1712,7 +1742,7 @@ fn launch_server_daemon_with_wmi(command: &std::process::Command) -> std::io::Re
             "working directory",
         )?,
         process_startup_information: Win32_ProcessStartup {
-            create_flags: DETACHED_PROCESS,
+            create_flags: DETACHED_PROCESS | CREATE_SUSPENDED,
             environment_variables: effective_command_environment(command)?,
         },
     };
@@ -1728,12 +1758,13 @@ fn launch_server_daemon_with_wmi(command: &std::process::Command) -> std::io::Re
             output.return_value
         )));
     }
-    output.process_id.ok_or_else(|| {
+    let pid = output.process_id.ok_or_else(|| {
         std::io::Error::other("WMI Win32_Process.Create succeeded without a process id")
-    })
+    })?;
+    independent::resume_wmi(pid)
 }
 
-fn windows_command_line(command: &std::process::Command) -> std::io::Result<String> {
+pub(super) fn windows_command_line(command: &std::process::Command) -> std::io::Result<String> {
     std::iter::once(command.get_program())
         .chain(command.get_args())
         .map(|value| {
@@ -1799,7 +1830,7 @@ fn unicode_windows_value(value: &OsStr, label: &str) -> std::io::Result<String> 
     })
 }
 
-fn current_process_is_in_job() -> std::io::Result<bool> {
+pub(super) fn current_process_is_in_job() -> std::io::Result<bool> {
     let mut in_job = 0;
     // SAFETY: `in_job` is a valid writable BOOL for the duration of the call.
     if unsafe { IsProcessInJob(GetCurrentProcess(), null_mut(), &mut in_job) } == 0 {
@@ -2937,6 +2968,46 @@ fn session_processes_from_snapshot(child_pid: u32, snapshot: &ProcessSnapshot) -
     pids
 }
 
+// Direct (non-supervised) ConPTY sessions have no host to acknowledge Stop.
+// Pin the entire snapshot before terminating anything, then wait on those
+// handles rather than inferring death from a failed process query.
+pub(crate) fn stop_pool_processes(child_pid: u32) -> std::io::Result<()> {
+    use windows_sys::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::Threading::{WaitForSingleObject, PROCESS_TERMINATE},
+    };
+    const SYNCHRONIZE: u32 = 0x00100000;
+    let pids = session_processes(child_pid);
+    if !pids.contains(&child_pid) {
+        return Err(std::io::ErrorKind::NotConnected.into());
+    }
+    let processes = pids
+        .into_iter()
+        .rev()
+        .map(|pid| {
+            ProcessHandle::open(pid, PROCESS_TERMINATE | SYNCHRONIZE)
+                .ok_or_else(std::io::Error::last_os_error)
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    for process in processes {
+        if unsafe { TerminateProcess(process.0, 1) } == 0 {
+            let error = std::io::Error::last_os_error();
+            if unsafe { WaitForSingleObject(process.0, 0) } != WAIT_OBJECT_0 {
+                return Err(error);
+            }
+            continue;
+        }
+        let timeout = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u32;
+        if unsafe { WaitForSingleObject(process.0, timeout) } != WAIT_OBJECT_0 {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+    }
+    Ok(())
+}
+
 pub fn signal_processes(pids: &[u32], signal: Signal) {
     if signal == Signal::Hangup {
         return;
@@ -3624,6 +3695,54 @@ impl Drop for InputSourceRestore {
             }
         }
     }
+}
+
+#[cfg(herdr_pty_supervisor)]
+pub(super) fn check_pane_install_paths(pid: u32) -> std::io::Result<()> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let install = exe.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let pids = session_processes(pid);
+    if pids.is_empty() {
+        return Err(std::io::Error::other("ConPTY process tree unavailable"));
+    }
+    for child in pids {
+        let handle =
+            ProcessHandle::open(child, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ)
+                .ok_or_else(|| std::io::Error::other("cannot inspect ConPTY descendant"))?;
+        let program = process_executable_path(handle.0)
+            .ok_or_else(|| std::io::Error::other("cannot verify ConPTY descendant image"))?;
+        let cwd = process_cwd_from_handle(handle.0)
+            .ok_or_else(|| std::io::Error::other("cannot verify ConPTY descendant directory"))?;
+        if std::fs::canonicalize(program)?.starts_with(install)
+            || cwd.canonicalize()?.starts_with(install)
+        {
+            return Err(std::io::Error::other(
+                "pane process still uses the installation directory",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(herdr_pty_supervisor)]
+pub(super) fn verify_console_host(expected: &std::path::Path) -> std::io::Result<()> {
+    let expected = expected.canonicalize()?;
+    for entry in snapshot_processes() {
+        if entry.parent_pid != std::process::id()
+            || !entry.name.eq_ignore_ascii_case("OpenConsole.exe")
+        {
+            continue;
+        }
+        if let Some(handle) = ProcessHandle::open(entry.pid, PROCESS_QUERY_LIMITED_INFORMATION) {
+            if process_executable_path(handle.0)
+                .and_then(|name| std::fs::canonicalize(name).ok())
+                .is_some_and(|path| path == expected)
+            {
+                return Ok(());
+            }
+        }
+    }
+    Err(std::io::Error::other("cannot verify isolated OpenConsole"))
 }
 
 #[cfg(test)]
@@ -5590,6 +5709,26 @@ mod tests {
 
         assert_eq!(job.process_group_id, 10);
         assert_eq!(job.processes[0].name, "powershell.exe");
+    }
+
+    #[test]
+    fn agent_pool_direct_windows_stop_waits_for_the_process_handle() {
+        let mut child = Command::new("cmd.exe")
+            .args(["/d", "/q", "/k"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        let result = super::stop_pool_processes(child.id());
+        let exited = child.try_wait().unwrap().is_some();
+        if !exited {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        result.unwrap();
+        assert!(exited);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use super::control::{self, Action, Connection, Instance, Reply, Request, Status,
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, IntoRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -12,12 +12,35 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "callback.rs"]
+pub(crate) mod callback;
+#[path = "ownership.rs"]
+mod ownership;
+pub(super) use ownership::OwnerRecord;
+
 pub(crate) fn enabled() -> bool {
-    std::env::var_os("HERDR_PTY_SUPERVISOR").as_deref() == Some(std::ffi::OsStr::new("1"))
+    // The unit-test harness cannot dispatch the helper via current_exe().
+    !cfg!(test)
+        && std::env::var_os("HERDR_PTY_SUPERVISOR").as_deref() != Some(std::ffi::OsStr::new("0"))
 }
 
 fn directory() -> io::Result<PathBuf> {
-    let mut path = std::path::absolute(crate::api::socket_path())?.into_os_string();
+    directory_for(&crate::api::socket_path())
+}
+
+pub(crate) fn records_dir(socket: &std::path::Path) -> io::Result<Option<PathBuf>> {
+    let mut path = std::path::absolute(socket)?.into_os_string();
+    path.push(".pty-v1");
+    let dir = PathBuf::from(path);
+    if !dir.try_exists()? {
+        return Ok(None);
+    }
+    control::private_socket(&dir.join("session"))?;
+    Ok(Some(dir))
+}
+
+fn directory_for(socket: &std::path::Path) -> io::Result<PathBuf> {
+    let mut path = std::path::absolute(socket)?.into_os_string();
     path.push(".pty-v1");
     let path = PathBuf::from(path);
     match fs::DirBuilder::new().mode(0o700).create(&path) {
@@ -35,13 +58,11 @@ fn nonce() -> io::Result<u128> {
     Ok(u128::from_ne_bytes(bytes))
 }
 
-pub(crate) fn load() -> io::Result<Option<Vec<u8>>> {
-    let path = directory()?.join("session");
-    let file = match File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-    {
+pub(crate) fn read_checkpoint(socket: &std::path::Path) -> io::Result<Option<Vec<u8>>> {
+    let Some(dir) = records_dir(socket)? else {
+        return Ok(None);
+    };
+    let file = match crate::platform::private_draft::read(&dir, "session") {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
@@ -57,8 +78,62 @@ pub(crate) fn load() -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+pub(crate) fn verify_hosts(
+    socket: &std::path::Path,
+    manifest: Option<&mut crate::server::handoff::HandoffManifest>,
+    expired: bool,
+) -> io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    let dir = directory_for(socket)?;
+    let mut known = std::collections::HashSet::new();
+    if let Some(saved) = manifest {
+        for ticket in saved.supervisors.values_mut() {
+            ticket.use_directory(&dir);
+            if ticket.local_host(socket)? {
+                known.insert(ticket.name.clone());
+            }
+        }
+    }
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let bytes = name.as_encoded_bytes();
+        if bytes.len() != 32
+            || !bytes.iter().all(u8::is_ascii_hexdigit)
+            || name.to_str().is_some_and(|name| known.contains(name))
+        {
+            continue;
+        }
+        // A stale Unix socket survives reboot. Never unlink an accessible
+        // peer or treat an unexplained connection error as evidence of exit.
+        if expired && entry.file_type()?.is_socket() {
+            let (_anchor, path) = control::private_socket(&entry.path())?;
+            let identity = crate::ipc::socket_file_identity(&path)?;
+            if UnixStream::connect(&path)
+                .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
+            {
+                crate::ipc::remove_socket_file_if_owned(&path, &identity)?;
+                if !path.try_exists()? {
+                    continue;
+                }
+            }
+        }
+        if entry.file_type()?.is_socket()
+            && ownership::exported(&dir, socket, &name.to_string_lossy())?
+        {
+            continue;
+        }
+        return Err(io::Error::other("supervisor without recovery ticket"));
+    }
+    Ok(())
+}
+
 pub(crate) fn save(bytes: Option<&[u8]>) -> io::Result<()> {
-    let dir = directory()?;
+    save_for(&crate::api::socket_path(), bytes)
+}
+
+pub(crate) fn save_for(socket: &std::path::Path, bytes: Option<&[u8]>) -> io::Result<()> {
+    let dir = directory_for(socket)?;
     let path = dir.join("session");
     let Some(bytes) = bytes else {
         return match fs::remove_file(path) {
@@ -76,7 +151,9 @@ pub(crate) fn save(bytes: Option<&[u8]>) -> io::Result<()> {
         .mode(0o600)
         .open(&temp)?;
     file.write_all(bytes)
+        .and_then(|()| file.sync_all())
         .and_then(|()| fs::rename(&temp, path))
+        .and_then(|()| File::open(dir)?.sync_all())
         .inspect_err(|_| {
             let _ = fs::remove_file(temp);
         })
@@ -84,6 +161,14 @@ pub(crate) fn save(bytes: Option<&[u8]>) -> io::Result<()> {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Ticket {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    route: Option<ownership::Route>,
+    // Missing on legacy hosts, which must never receive new control tags.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    callback_home: Option<String>,
+    // Set only by the coordinator for another session in this home.
+    #[serde(skip)]
+    directory: Option<PathBuf>,
     name: String,
     instance: Instance,
     pub(crate) pid: u32,
@@ -92,13 +177,54 @@ pub(crate) struct Ticket {
 }
 
 impl Ticket {
+    pub(crate) fn use_directory(&mut self, dir: &std::path::Path) {
+        self.directory = Some(dir.to_owned());
+    }
+
+    pub(crate) fn host_key(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn same_host(&self, other: &Self) -> bool {
+        self.name == other.name && self.instance == other.instance
+    }
+
+    pub(crate) fn resolve_launch(&mut self, dir: &std::path::Path) -> io::Result<Status> {
+        if self.route.is_some() || self.pid != 0 || self.generation != 0 || self.cursor != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.directory = Some(dir.to_owned());
+        let mut conn = Connection::connect(&self.path()?, self.instance)?;
+        match conn.call(Request::Status)? {
+            Reply::State(s) if s.pid != 0 && s.generation <= 1 && s.exit.is_none() => {
+                self.pid = s.pid;
+                self.generation = s.generation;
+                self.cursor = s.retained;
+                Ok(s)
+            }
+            _ => Err(io::Error::other("unexpected supervisor launch identity")),
+        }
+    }
+
     fn path(&self) -> io::Result<PathBuf> {
         if self.name.len() != 32 || !self.name.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(directory()?.join(&self.name))
+        if let Some(dir) = self.origin_dir()? {
+            return Ok(dir.join(&self.name));
+        }
+        Ok(match &self.directory {
+            Some(dir) => dir.join(&self.name),
+            None => directory()?.join(&self.name),
+        })
     }
 
+    fn connect(&self) -> io::Result<Connection> {
+        Connection::connect(&self.path()?, self.instance)
+    }
+
+    // Live transfer uses this read-only probe to reconcile a lost ACK at
+    // generation + 1. Recovery and stop must match the saved generation.
     pub(crate) fn inspect(&self) -> io::Result<Status> {
         let mut conn = Connection::connect(&self.path()?, self.instance)?;
         self.status(&mut conn)
@@ -115,15 +241,56 @@ impl Ticket {
 pub(crate) struct Controller {
     pub(crate) ticket: Ticket,
     conn: Connection,
+    connection: u64,
     written: u64,
     ack: u64,
+    provisional: bool,
+}
+
+impl Drop for Controller {
+    fn drop(&mut self) {
+        if self.provisional && !matches!(self.call(Action::EnterWait), Ok(Reply::Ok)) {
+            tracing::warn!(
+                pid = self.ticket.pid,
+                "failed to restore supervisor waiting state"
+            );
+        }
+    }
 }
 
 impl Controller {
+    fn prepare_wait(&self) -> io::Result<()> {
+        // Even a timed-out probe must leave the active connection usable.
+        let mut probe = Connection::connect(&self.ticket.path()?, self.ticket.instance)?;
+        match probe.call(Request::WaitStatus) {
+            Ok(Reply::State(s))
+                if s.owner == Some(self.connection)
+                    && s.pid == self.ticket.pid
+                    && s.generation == self.ticket.generation
+                    && s.exit.is_none() =>
+            {
+                Ok(())
+            }
+            Ok(Reply::State(_) | Reply::Closed) => Err(io::Error::other(
+                "supervisor ownership changed or PTY exited",
+            )),
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                Err(e)
+            }
+            _ => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
     pub(crate) fn launch(
         argv: &[String],
         rows: u16,
         cols: u16,
+        registration: &crate::server::registration::Launch,
         start_helper: impl FnOnce(&[String]) -> io::Result<crate::pane::PaneRuntime>,
     ) -> io::Result<Self> {
         let name = nonce()?;
@@ -157,6 +324,18 @@ impl Controller {
         let _cleanup = Bootstrap(bootstrap);
         file.write_all(&packet)?;
         drop(file);
+        let mut ticket = Ticket {
+            route: None,
+            callback_home: Some(crate::integration::callback::home()),
+            directory: None,
+            name: format!("{name:032x}"),
+            instance,
+            pid: 0,
+            cursor: 0,
+            generation: 0,
+        };
+        registration.publish(&directory()?, &ticket, "pending")?;
+        let _pending = Bootstrap(path.with_extension("pending"));
         let launcher = start_helper(&args)?;
         let start = Instant::now();
         let mut conn = loop {
@@ -180,13 +359,7 @@ impl Controller {
         let Reply::State(state) = conn.call(Request::Status)? else {
             return Err(io::Error::other("supervisor not ready"));
         };
-        let ticket = Ticket {
-            name: format!("{name:032x}"),
-            instance,
-            pid: state.pid,
-            cursor: 0,
-            generation: 0,
-        };
+        ticket.pid = state.pid;
         Self::acquire(ticket, conn, state)
     }
 
@@ -213,17 +386,34 @@ impl Controller {
 
     fn acquire(mut ticket: Ticket, mut conn: Connection, state: Status) -> io::Result<Self> {
         let cursor = ticket.cursor;
-        match conn.call(Request::Claim {
+        let mut reply = conn.call(Request::Claim {
             expected: state.generation,
             cursor,
-        })? {
-            Reply::State(s) if s.owner == Some(state.connection) && s.pid == ticket.pid => {
+        })?;
+        // Recovery can race a moving floor. An invalid claim never changed
+        // ownership. Never retry an ambiguous claim or a stale generation.
+        if matches!(reply, Reply::Invalid) && cursor == state.retained && state.owner.is_none() {
+            reply = conn.call(Request::ClaimRetained {
+                expected: state.generation,
+            })?;
+            if let Reply::State(s) = &reply {
+                ticket.cursor = s.retained;
+            }
+        }
+        match reply {
+            Reply::State(s)
+                if s.owner == Some(state.connection)
+                    && s.pid == ticket.pid
+                    && state.generation.checked_add(1) == Some(s.generation) =>
+            {
                 ticket.generation = s.generation;
                 Ok(Self {
                     conn,
-                    ticket,
+                    connection: state.connection,
                     written: s.written,
-                    ack: cursor,
+                    ack: ticket.cursor,
+                    provisional: false,
+                    ticket,
                 })
             }
             _ => Err(io::Error::other("PTY ownership claim rejected")),
@@ -237,12 +427,13 @@ impl Controller {
         })
     }
 
-    fn read(&mut self) -> io::Result<Vec<u8>> {
+    fn read(&mut self) -> io::Result<Option<Vec<u8>>> {
         match self.call(Action::Read { ack: self.ack })? {
             Reply::Output { offset, bytes } if offset == self.ticket.cursor => {
                 self.ticket.cursor += bytes.len() as u64;
-                Ok(bytes)
+                Ok(Some(bytes))
             }
+            Reply::Closed => Ok(None),
             _ => Err(io::ErrorKind::BrokenPipe.into()),
         }
     }
@@ -270,16 +461,18 @@ impl Controller {
         }
     }
 
-    fn stop(&mut self) {
-        if !matches!(self.call(Action::Stop), Ok(Reply::Ok)) {
-            tracing::warn!(pid = self.ticket.pid, "supervisor stop not acknowledged");
+    pub(crate) fn stop(&mut self) -> io::Result<()> {
+        if !matches!(self.call(Action::Stop)?, Reply::Ok) {
+            return Err(io::Error::other("supervisor stop not acknowledged"));
         }
+        self.provisional = false;
+        Ok(())
     }
 }
 
 pub(crate) const ENTRY: &str = "--internal-pty-pane-v1";
 
-struct Bootstrap(PathBuf);
+pub(super) struct Bootstrap(pub(super) PathBuf);
 impl Drop for Bootstrap {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
@@ -335,7 +528,9 @@ struct Pump {
     output: Vec<u8>,
     controller: Option<Controller>,
     paused: bool,
+    waiting: bool,
     finished: bool,
+    host_eof: bool,
     resize: Arc<Mutex<Option<Resize>>>,
 }
 
@@ -395,7 +590,11 @@ impl Pump {
                 .cursor
                 .checked_sub(queued(&self.actor)? as u64)
                 .ok_or(io::ErrorKind::InvalidData)?;
-            self.output = c.read()?;
+            let Some(bytes) = c.read()? else {
+                self.host_eof = true;
+                return Err(io::ErrorKind::BrokenPipe.into());
+            };
+            self.output = bytes;
         } else if !self.input.is_empty() {
             let ack = c
                 .ticket
@@ -445,9 +644,54 @@ pub(crate) struct Link {
     ticket: Ticket,
     standby: Mutex<Option<Connection>>,
     owned: bool,
+    stop_accepted: bool,
 }
 
 impl Link {
+    pub(crate) fn prepare_wait(&self) -> io::Result<()> {
+        let p = self.pump.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.owned || p.finished {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        let c = p.controller.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        c.prepare_wait()
+    }
+
+    pub(crate) fn enter_wait(&self) -> io::Result<()> {
+        self.set_wait(true)
+    }
+
+    pub(crate) fn cancel_wait(&self) -> io::Result<()> {
+        self.set_wait(false)
+    }
+
+    fn set_wait(&self, waiting: bool) -> io::Result<()> {
+        let mut p = self.pump.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.owned || p.finished {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        // After EnterWait has succeeded the owner connection is known to
+        // support cancellation. Rollback must not need a free peer slot.
+        let supported = p.waiting;
+        let c = p.controller.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+        if !supported {
+            c.prepare_wait()?;
+        }
+        let action = if waiting {
+            Action::EnterWait
+        } else {
+            Action::CancelWait
+        };
+        match c.call(action)? {
+            Reply::Ok => {
+                p.waiting = waiting;
+                Ok(())
+            }
+            Reply::Invalid => Err(io::ErrorKind::Unsupported.into()),
+            _ => Err(io::Error::other("supervisor rejected wait transition")),
+        }
+    }
+
     fn prepare(ticket: Ticket, controller: Option<Controller>) -> io::Result<(Self, RawFd)> {
         let (actor, peer) = UnixStream::pair()?;
         peer.set_nonblocking(true)?;
@@ -460,7 +704,9 @@ impl Link {
             output: Vec::new(),
             controller,
             paused: true,
+            waiting: false,
             finished: false,
+            host_eof: false,
         }));
         let worker = pump.clone();
         std::thread::Builder::new()
@@ -509,24 +755,16 @@ impl Link {
             ticket,
             standby: Mutex::new(None),
             owned: false,
+            stop_accepted: false,
         };
         Ok((link, actor.into_raw_fd()))
     }
 
-    // The replacement authenticates a second connection but cannot read or
-    // write until the source commits and the helper advances the generation.
-    pub(crate) fn standby(&self) -> io::Result<(u32, u64)> {
-        let mut conn = Connection::connect(&self.ticket.path()?, self.ticket.instance)?;
-        let status = self.ticket.status(&mut conn)?;
-        if status.generation != self.ticket.generation || status.owner.is_none() {
-            return Err(io::Error::other("supervisor source changed during prepare"));
-        }
-        *self.standby.lock().unwrap_or_else(|e| e.into_inner()) = Some(conn);
-        Ok((status.pid, status.connection))
-    }
-
     pub(crate) fn transfer(&self, target: u64) -> io::Result<()> {
         let mut p = self.pump.lock().unwrap_or_else(|e| e.into_inner());
+        if !p.paused || p.finished {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let cursor = p.cursor()?;
         let c = p.controller.as_mut().ok_or(io::ErrorKind::NotConnected)?;
         let action = if cursor == c.ticket.cursor {
@@ -534,51 +772,35 @@ impl Link {
         } else {
             Action::TransferBuffered { target, cursor }
         };
-        match c.call(action) {
-            Ok(Reply::State(s)) if s.owner == Some(target) => Ok(()),
-            _ if c.ticket.inspect()?.owner == Some(target) => Ok(()),
-            _ => Err(io::Error::other("supervisor did not confirm transfer")),
-        }
+        let reply = c.call(action);
+        c.confirm_transfer(reply, target)
     }
 
     pub(crate) fn claim(&self) -> io::Result<()> {
-        let mut conn = self
-            .standby
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .ok_or(io::ErrorKind::NotConnected)?;
-        let start = Instant::now();
-        let mut ticket = self.ticket.clone();
-        let controller = loop {
-            let s = ticket.status(&mut conn)?;
-            if s.owner == Some(s.connection) && s.generation == ticket.generation + 1 {
-                ticket.generation = s.generation;
-                break Controller {
-                    conn,
-                    written: s.written,
-                    ack: ticket.cursor,
-                    ticket,
-                };
-            }
-            // Source died after writing commit but before promoting this peer.
-            if s.owner.is_none() && s.generation == ticket.generation {
-                break Controller::acquire(ticket, conn, s)?;
-            }
-            if s.generation != ticket.generation || start.elapsed() >= Duration::from_secs(5) {
-                return Err(io::Error::other("supervisor did not grant ownership"));
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        self.pump
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .controller = Some(controller);
+        let mut p = self.pump.lock().unwrap_or_else(|e| e.into_inner());
+        if p.controller.is_some() || p.finished || !p.paused {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let controller = self.claim_controller()?;
+        controller.ticket.refresh_owner();
+        p.controller = Some(controller);
         Ok(())
     }
 
     pub(crate) fn own(&mut self) {
+        if let Some(c) = self
+            .pump
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .controller
+            .as_mut()
+        {
+            c.provisional = false;
+        }
         self.owned = true;
+        if self.ticket.callback_home.is_some() && self.bind_callbacks().is_err() {
+            tracing::warn!("supervised terminal callback route unavailable");
+        }
         DIRTY.store(true, Ordering::Release);
     }
 
@@ -637,6 +859,45 @@ impl Link {
         });
     }
 
+    pub(crate) fn stop_pending(&self) -> bool {
+        self.stop_accepted
+    }
+
+    pub(crate) fn pool_exit_confirmed(&self) -> bool {
+        // The actor also reports EOF when a control exchange fails. Only
+        // the host's own EOF or a vanished child proves the PTY is gone.
+        let p = self.pump.lock().unwrap_or_else(|e| e.into_inner());
+        !self.stop_accepted && (p.host_eof || !crate::platform::process_exists(self.ticket.pid))
+    }
+
+    pub(crate) fn stop(&mut self) -> io::Result<()> {
+        let mut p = self.pump.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.owned || p.waiting {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let controller = p.controller.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+        let path = controller.ticket.path()?;
+        let pid = controller.ticket.pid;
+        if !self.stop_accepted {
+            controller.stop()?;
+            self.stop_accepted = true;
+        }
+        // The ACK precedes subreaper cleanup. On timeout keep the controller
+        // and retry the observation without sending a second Stop.
+        p.paused = true;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while crate::platform::process_exists(pid) || path.try_exists()? {
+            if Instant::now() >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(p);
+        DIRTY.store(true, Ordering::Release);
+        self.release();
+        Ok(())
+    }
+
     pub(crate) fn release(&mut self) {
         self.owned = false;
         let mut p = self.pump.lock().unwrap_or_else(|e| e.into_inner());
@@ -651,8 +912,12 @@ impl Drop for Link {
             DIRTY.store(true, Ordering::Release);
             if !std::thread::panicking() {
                 let mut p = self.pump.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(c) = p.controller.as_mut() {
-                    c.stop();
+                if !p.waiting && !self.stop_accepted {
+                    if let Some(c) = p.controller.as_mut() {
+                        if let Err(error) = c.stop() {
+                            tracing::warn!(%error, "supervisor stop not acknowledged");
+                        }
+                    }
                 }
             }
         }
@@ -662,22 +927,42 @@ impl Drop for Link {
 
 impl Controller {
     pub(crate) fn recover(
-        mut ticket: Ticket,
+        ticket: Ticket,
         state: &mut crate::handoff_runtime::HandoffRuntimeState,
     ) -> io::Result<Self> {
         let status = ticket.inspect()?;
-        if status.pid != state.child_pid || status.exit.is_some() {
+        if status.generation != ticket.generation
+            || status.pid != state.child_pid
+            || status.exit.is_some()
+        {
             return Err(io::Error::other("supervised pane unavailable"));
         }
-        ticket.generation = status.generation;
         let mut c = Self::reconnect(ticket)?;
-        let Reply::Output { bytes, .. } = c.call(Action::History)? else {
-            return Err(io::Error::other("supervisor history unavailable"));
-        };
-        state.initial_history_ansi = Some(String::from_utf8_lossy(&bytes).into_owned());
+        c.provisional = true;
+        c.ticket.refresh_owner();
         state.rows = status.rows;
         state.cols = status.cols;
         Ok(c)
+    }
+
+    pub(crate) fn restore_history(
+        &mut self,
+        state: &mut crate::handoff_runtime::HandoffRuntimeState,
+    ) -> io::Result<()> {
+        // Even empty, intact history is Some. A gap is reported separately
+        // by the server so replay cannot scroll the warning out of view.
+        state.initial_history_ansi = match self.call(Action::History)? {
+            Reply::Output { bytes, .. } => Some(String::from_utf8_lossy(&bytes).into_owned()),
+            Reply::HistoryTruncated => {
+                tracing::warn!(
+                    pid = self.ticket.pid,
+                    "terminal history truncated during handoff"
+                );
+                None
+            }
+            _ => return Err(io::Error::other("supervisor history unavailable")),
+        };
+        Ok(())
     }
 }
 
@@ -695,4 +980,12 @@ pub(crate) fn stage(ticket: Ticket, controller: Option<Controller>) -> io::Resul
 
 pub(crate) fn take(fd: RawFd) -> Option<Link> {
     IMPORTS.with_borrow_mut(|imports| imports.remove(&fd))
+}
+
+pub(crate) fn discard_stage(fd: RawFd) {
+    if let Some(link) = take(fd) {
+        drop(link);
+        // A staged descriptor has not yet been handed to an actor.
+        drop(unsafe { UnixStream::from_raw_fd(fd) });
+    }
 }

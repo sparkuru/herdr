@@ -141,7 +141,9 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         host_shutdown_intent: Default::default(),
         host_shutdown_probe: crate::platform::host_shutdown_in_progress,
         handoff_in_progress: false,
-        #[cfg(unix)]
+        #[cfg(herdr_pty_supervisor)]
+        recovered_batch: None,
+        #[cfg(any(unix, herdr_pty_supervisor))]
         pending_handoff_repaint_nudge: false,
         should_quit,
         server_stop,
@@ -6287,6 +6289,32 @@ fn headless_scheduled_tasks_clears_disabled_agent_manifest_update_deadline() {
     assert_eq!(server.app.next_agent_manifest_update_check, None);
 }
 
+#[cfg(herdr_pty_supervisor)]
+#[tokio::test]
+async fn agent_reboot_virtual_frames_preserve_shell_size_until_client_connects() {
+    let mut server = test_headless_server();
+    server.app.policy.reboot = Some(crate::app::Reboot::Waiting);
+    let pane = install_shared_view_test_runtime(&mut server);
+    server.effective_size = (120, 40);
+    let now = Instant::now();
+    server.handle_scheduled_tasks_headless(now, true);
+    for _ in 0..2 {
+        server.render_and_stream();
+        assert_ne!(server.app.state.view.terminal_area, Rect::default());
+        assert_eq!(
+            server.app.state.workspaces[0].test_runtimes[&pane].current_size(),
+            (23, 80)
+        );
+    }
+    let (_control, _render) = connect_test_shell(&mut server, 7, 97, 31);
+    assert!(server.app.reboot_state.has_client_geometry);
+    assert_ne!(
+        server.app.state.workspaces[0].test_runtimes[&pane].current_size(),
+        (23, 80)
+    );
+    shutdown_test_runtimes(&mut server);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn headless_scheduled_tasks_start_pending_agent_resume_without_foreground_client() {
@@ -7227,6 +7255,7 @@ fn clipboard_write_targets_foreground_client_only() {
     server.sync_foreground_client_state();
 
     let changed = server.handle_internal_event_with_forwarding(AppEvent::ClipboardWrite {
+        pane_id: crate::layout::PaneId::alloc(),
         content: b"test".to_vec(),
     });
 
@@ -7253,6 +7282,7 @@ fn clipboard_write_without_foreground_client_does_not_change_visual_state() {
     server.foreground_client_id = None;
 
     let changed = server.handle_internal_event_with_forwarding(AppEvent::ClipboardWrite {
+        pane_id: crate::layout::PaneId::alloc(),
         content: b"test".to_vec(),
     });
 
@@ -7279,6 +7309,7 @@ fn clipboard_write_failed_foreground_send_removes_client_without_visual_change()
     server.foreground_client_id = Some(1);
 
     let changed = server.handle_internal_event_with_forwarding(AppEvent::ClipboardWrite {
+        pane_id: crate::layout::PaneId::alloc(),
         content: b"test".to_vec(),
     });
 
@@ -8446,4 +8477,120 @@ fn no_handle_internal_event_bypass_in_module() {
              handle_internal_event_with_forwarding (bypass risk):\n  {}",
         bypass_lines.join("\n  ")
     );
+}
+
+#[tokio::test]
+async fn agent_pool_private_source_rejects_direct_control_and_preserves_binding_on_failure() {
+    use crate::api::schema::{AgentAttachParams, Method, PaneTarget, Request};
+    use crate::terminal::{TerminalId, TerminalRuntime, TerminalState};
+
+    let mut server = test_headless_server();
+    server.app.state = crate::app::AppState::test_with_adversarial_identity_state();
+    let workspace_id = server.app.state.workspaces[0].id.clone();
+    let id = TerminalId::alloc();
+    let runtime = TerminalRuntime::test_with_channel(80, 24).0;
+    let source = runtime.event_source();
+    server.app.state.terminals.insert(
+        id.clone(),
+        TerminalState::new(id.clone(), std::env::temp_dir()),
+    );
+    server.app.terminal_runtimes.insert(id.clone(), runtime);
+    server.app.register_pool_runtime(&id).unwrap();
+    assert!(server.app.register_pool_runtime(&id).is_err());
+    assert!(server
+        .resolve_terminal_target_id_string(id.as_str())
+        .is_none());
+    connect_pending_terminal_client(&mut server, 17);
+    server.handle_server_event(ServerEvent::ClientControlTerminal {
+        client_id: 17,
+        target: id.to_string(),
+        takeover: true,
+    });
+    assert!(!server.terminal_attach_owners.contains_key(id.as_str()));
+    assert!(!server.clients.contains_key(&17));
+    server.handle_internal_event_with_forwarding(AppEvent::StateChanged {
+        pane_id: source,
+        agent: Some(crate::detect::Agent::Codex),
+        state: crate::detect::AgentState::Working,
+        visible_blocker: false,
+        visible_working: true,
+        process_exited: false,
+        observed_at: Instant::now(),
+    });
+    assert_eq!(
+        server.app.state.terminals[&id].state,
+        crate::detect::AgentState::Working
+    );
+    let attach = |workspace_id| Request {
+        id: "mount".into(),
+        method: Method::AgentAttach(AgentAttachParams {
+            terminal_id: id.to_string(),
+            workspace_id,
+        }),
+    };
+    let rejected = server.app.handle_api_request(attach("missing".into()));
+    assert!(rejected.contains("workspace_not_found"), "{rejected}");
+    assert!(server.app.is_pool_terminal(&id));
+    // A channel-only runtime has no child or host capable of acknowledging
+    // stop. Both attempts must preserve the original actor for reattachment.
+    for _ in 0..2 {
+        let reply = server.app.handle_api_request(Request {
+            id: "stop".into(),
+            method: Method::AgentTerminate(crate::api::schema::AgentTerminateParams {
+                terminal_id: id.to_string(),
+            }),
+        });
+        let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["error"]["code"], "terminal_stop_unconfirmed");
+        assert!(reply.get("result").is_none());
+        assert!(server.app.is_pool_terminal(&id));
+        assert_eq!(server.app.state.pool_routes[&source].terminal_id, id);
+        server.app.state.assert_invariants_for_test();
+    }
+    server.handle_internal_event_with_forwarding(AppEvent::PaneDied {
+        pane_id: source,
+        exit_reason: crate::platform::ChildExitReason::WaitFailed,
+    });
+    assert!(server.app.is_pool_terminal(&id));
+    let mounted = server.app.handle_api_request(attach(workspace_id));
+    let pane = server
+        .app
+        .public_pane_id(0, source)
+        .unwrap_or_else(|| panic!("{mounted}"));
+    assert_eq!(
+        server.app.state.workspaces[0].focused_pane_id(),
+        Some(source)
+    );
+    server.app.state.assert_invariants_for_test();
+    server
+        .app
+        .state
+        .direct_attach_resize_locks
+        .insert(id.clone());
+    let background = || Request {
+        id: "background".into(),
+        method: Method::AgentBackground(PaneTarget {
+            pane_id: pane.clone(),
+        }),
+    };
+    assert!(server
+        .app
+        .handle_api_request(background())
+        .contains("pane_unavailable"));
+    server.app.state.direct_attach_resize_locks.remove(&id);
+    assert!(server
+        .app
+        .handle_api_request(background())
+        .contains("agent_background"));
+    server.app.state.assert_invariants_for_test();
+    assert!(server.app.parse_pane_id(&pane).is_none());
+    assert_eq!(server.app.integration_event_source(&pane), Some(source));
+    server.handle_internal_event_with_forwarding(AppEvent::PaneDied {
+        pane_id: source,
+        exit_reason: crate::platform::ChildExitReason::Exited,
+    });
+    assert!(!server.app.state.terminals.contains_key(&id));
+    assert!(server.app.terminal_runtimes.get(&id).is_none());
+    assert!(server.app.integration_event_source(&pane).is_none());
+    server.app.state.assert_invariants_for_test();
 }

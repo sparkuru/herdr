@@ -24,7 +24,7 @@ herdr --version               # バージョンを表示
 - デフォルトではなく名前付きセッションを使う場合は `--session <name>` を追加します。
 - `herdr -i <identity> --remote <target>` または `herdr --remote <target> -i <identity>` で SSH 鍵を指定できます。`status` にも適用されます。パスは 1 つの引数として渡され、相対パス、空白、非 ASCII 文字を使えます。Herdr は鍵を読み取らず、開ける通常ファイルかどうかだけを確認します。パスフレーズ、エージェント、別名の `IdentityFile` は引き続き OpenSSH が処理します。
 - リモート接続でサーバーのキーバインドを使う場合は `--remote-keybindings server` を追加します。
-- 実験的なライブハンドオフには、`herdr --remote` で明示的な `--handoff` が必要です。通常のセットアップや接続には使いません。[セッション状態と復元](/ja/docs/session-state/)を参照してください。
+- SSH のセットアップ中にすぐに引き継ぐには `herdr --remote workbox --handoff` を使います。次回の起動時に引き継ぐにはホスト側で `server handoff` を実行します。[セッション状態と復元](/ja/docs/session-state/)を参照してください。
 
 ステータスコマンド:
 
@@ -120,7 +120,9 @@ compinit
 
 ```bash
 herdr server
-herdr server stop
+herdr server terminals [--all] [--json]
+herdr server handoff [--all]
+herdr server stop [--all]
 herdr server reload-config
 herdr server agent-manifests [--json]
 herdr server update-agent-manifests [--json]
@@ -326,6 +328,11 @@ herdr agent rename <target> <name>|--clear
 herdr agent focus <target>
 herdr agent wait <target> [--until STATUS]... [--timeout MS]
 herdr agent attach <target> [--takeover]
+herdr agent background <pane_id>
+herdr agent pool
+herdr agent attach <terminal_id> --workspace <workspace_id>
+herdr agent terminate <terminal_id>
+herdr --session <destination> agent takeover <terminal_id> --from <source> --workspace <workspace_id>
 herdr agent start <name> --kind KIND --pane ID [--timeout MS] [-- <agent-args...>]
 herdr agent explain <target> [--json|--verbose]
 herdr agent explain --file PATH --agent LABEL [--json|--verbose]

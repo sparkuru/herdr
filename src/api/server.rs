@@ -69,6 +69,8 @@ pub(crate) fn start_server_with_stop_control(
 
 fn default_capabilities() -> Option<ServerCapabilities> {
     Some(ServerCapabilities {
+        terminal_discovery_v1: cfg!(herdr_pty_supervisor),
+        deferred_handoff_v1: cfg!(herdr_pty_supervisor),
         live_handoff: crate::platform::capabilities().live_handoff,
         detached_server_daemon: crate::platform::current_process_is_detached_server_daemon(),
         endpoint_protocol_generation: Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
@@ -589,9 +591,15 @@ fn handle_request(
 
     if matches!(&request.method, Method::ServerStop(_)) {
         if let Some(server_stop) = server_stop {
-            server_stop.request(ShutdownReason::ApiStop {
+            if !server_stop.request(ShutdownReason::ApiStop {
                 caller: stop_caller,
-            });
+            }) {
+                return error_response_json(
+                    request.id,
+                    "handoff_reserved",
+                    "session reserved for handoff".into(),
+                );
+            }
             return serde_json::to_string(&SuccessResponse {
                 id: request.id,
                 result: ResponseResult::Ok {},
@@ -629,7 +637,9 @@ fn api_response_outcome(response: &str) -> &'static str {
     }
 }
 
-fn read_initial_request_line(stream: &mut LocalStream) -> std::io::Result<Option<String>> {
+pub(crate) fn read_initial_request_line(
+    stream: &mut LocalStream,
+) -> std::io::Result<Option<String>> {
     read_initial_request_line_with_timeout(stream, INITIAL_REQUEST_TIMEOUT)
 }
 
@@ -1397,6 +1407,8 @@ mod tests {
             },
             &tx,
             Some(ServerCapabilities {
+                terminal_discovery_v1: false,
+                deferred_handoff_v1: false,
                 live_handoff: true,
                 detached_server_daemon: true,
                 endpoint_protocol_generation: Some(

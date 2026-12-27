@@ -289,9 +289,20 @@ Use `files.watch.v1` for bounded directory invalidations. The client has one out
 
 Use platform-owned no-follow operations before publishing a completed ordinary transfer. Review recursive uploads against file identity and content. Keep received names exclusive. Never transfer a platform capability by changing a frozen codec. Exercise the actual client worker and server channel with the opt-in matrix tests and report the transport used.
 
-## Supervised Linux terminals
+## Supervised terminals and agent ownership
 
-On Linux x86_64, `HERDR_PTY_SUPERVISOR=1` opts a newly started server into independent PTY ownership. The default remains direct ownership. Keep the socket and recovery data private. A live handoff must transfer a single controller lease and roll back before commit. Reconcile ambiguous acknowledgments with the holder. Preserve output positions and never replay unacknowledged terminal input. Explicit shutdown releases the original process. Validate against tests/pty_supervisor.rs and tests/live_handoff.rs with PID, TTY, variables, detached output, resize and one-time input assertions.
+New ordinary terminals default to independent ownership on Linux and Windows x86_64. `HERDR_PTY_SUPERVISOR=0` selects direct ownership. Windows supervision requires the packaged ConPTY tree. Keep installation files replaceable by running surviving hosts independently of that tree. Verify file release before reporting successful batch handoff.
+
+| Operation | Contract | Failure handling |
+| --- | --- | --- |
+| `herdr server handoff [--all]` | Release controllers, retain hosts and drain output into a bounded tail. Plain startup reclaims the recorded batch. Keep the hidden SSH live-handoff command immediate. | Preflight every member. Report partial recovery and prohibit replacement on failure. Surface truncated history. |
+| `herdr server terminals --all --json` | Query host and snapshot evidence without starting sessions. | A PID alone never establishes ownership. Keep unreachable hosts distinct from snapshots. |
+| `agent.background.v1`, `agent.pool.v1`, `agent.attach.v1`, `agent.terminate.v1` | Select a pane for backgrounding, then use its stable terminal ID. Attach requires a workspace ID. Workspace removal ends attached processes and preserves pooled terminals. | Reject stale bindings and conflicting controllers. An old endpoint omits unavailable actions. |
+| `agent.takeover.v1` | Send string fields `terminal_id`, `from` and `workspace_id` to the destination in the same user and home. Persist both sides and route callbacks to the lease holder. | Reject mismatched generations and unauthorized endpoints. Roll back before commit, reconcile lost acknowledgments with the holder and block ambiguous cold starts. |
+
+For example, run `herdr --session review agent takeover "$terminal" --from default --workspace w1` while both servers are online. After transfer, stopping default must leave review interactive. Never retry unacknowledged terminal input or infer success from a stale pane ID. Explicit stop revokes recovery eligibility. After an OS reboot, recover supported conversations once from persisted references and retain the time of the last observation. Never resend unfinished work.
+
+Use `tests/pty_supervisor.rs`, `tests/live_handoff.rs`, `tests/windows_supervisor.rs` and the native probes in `scripts/server-lab/handoff_acceptance.*`. Verify single ownership across crashes, PID and TTY continuity where available, detached progress, resize, callbacks, one-time input and a new boot with only the destination conversation restored.
 
 ## Recovery across connections
 

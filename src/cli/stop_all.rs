@@ -47,10 +47,26 @@ pub(crate) fn run(args: &[String]) -> std::io::Result<i32> {
 /// Stop every session belonging to the current Herdr home and user.
 ///
 /// This deliberately uses raw, derived session socket paths rather than
-/// active-session or environment-overridden paths. It only inspects and
-/// connects to sockets; it never removes session data or runtime entries.
+/// active-session or environment-overridden paths. Waiting sessions use the
+/// authenticated supervisor stop path. Keep ordinary saved layouts intact.
 pub(crate) fn stop_all_sessions() -> StopAllReport {
     let mut report = StopAllReport::default();
+    let names = session_names(&mut report.errors);
+    for name in names {
+        let display_name = name
+            .as_deref()
+            .unwrap_or(session::DEFAULT_SESSION_NAME)
+            .to_string();
+        let outcome = stop_one(name.as_deref(), &display_name);
+        report.results.push(StopAllResult {
+            name: display_name,
+            outcome,
+        });
+    }
+    report
+}
+
+pub(crate) fn session_names(errors: &mut Vec<String>) -> BTreeSet<Option<String>> {
     let mut names = BTreeSet::from([None]);
 
     for (root, label) in [
@@ -58,7 +74,7 @@ pub(crate) fn stop_all_sessions() -> StopAllReport {
         (crate::config::run_dir().join("sessions"), "run"),
     ] {
         if let Err(error) = reject_socket_symlink_ancestors(&root) {
-            report.errors.push(format!(
+            errors.push(format!(
                 "cannot inspect {label} sessions at {}: {error}",
                 root.display()
             ));
@@ -66,53 +82,45 @@ pub(crate) fn stop_all_sessions() -> StopAllReport {
         }
         match session_names_in(&root) {
             Ok(found) => names.extend(found.into_iter().map(Some)),
-            Err(error) => report.errors.push(format!(
+            Err(error) => errors.push(format!(
                 "cannot enumerate {label} sessions at {}: {error}",
                 root.display()
             )),
         }
     }
 
-    for name in names {
-        let display_name = name
-            .as_deref()
-            .unwrap_or(session::DEFAULT_SESSION_NAME)
-            .to_string();
-        let (_api_socket, client_socket) = match raw_session_paths(name.as_deref()) {
-            Ok(paths) => paths,
-            Err(error) => {
-                report.results.push(StopAllResult {
-                    name: display_name,
-                    outcome: StopAllOutcome::Failed(error),
-                });
-                continue;
-            }
-        };
-        let info = session::session_info(name.as_deref());
-        let outcome = if let Some(error) = info.connection_error {
-            StopAllOutcome::Failed(error)
-        } else if !info.running && socket_reachable(&client_socket) {
-            StopAllOutcome::Failed(format!(
-                "session {display_name} API is stopped but its client socket is still reachable"
-            ))
-        } else if !info.running {
-            StopAllOutcome::AlreadyStopped
-        } else {
-            match session::stop_session(name.as_deref()) {
-                Ok(_) => StopAllOutcome::Stopped,
-                Err(error) => StopAllOutcome::Failed(error),
-            }
-        };
-        report.results.push(StopAllResult {
-            name: display_name,
-            outcome,
-        });
-    }
-
-    report
+    names
 }
 
-fn socket_reachable(path: &Path) -> bool {
+fn stop_one(name: Option<&str>, display_name: &str) -> StopAllOutcome {
+    let (_, client_socket) = match raw_session_paths(name) {
+        Ok(paths) => paths,
+        Err(error) => return StopAllOutcome::Failed(error),
+    };
+    let info = session::session_info(name);
+    if let Some(error) = info.connection_error {
+        StopAllOutcome::Failed(error)
+    } else if !info.running && socket_reachable(&client_socket) {
+        StopAllOutcome::Failed(format!(
+            "session {display_name} API is stopped but its client socket is still reachable"
+        ))
+    } else if !info.running {
+        #[cfg(herdr_pty_supervisor)]
+        match crate::server::batch::stop_waiting(&session::api_socket_path_for(name)) {
+            Ok(true) => return StopAllOutcome::Stopped,
+            Err(error) => return StopAllOutcome::Failed(error.to_string()),
+            Ok(false) => {}
+        }
+        StopAllOutcome::AlreadyStopped
+    } else {
+        match session::stop_session(name) {
+            Ok(_) => StopAllOutcome::Stopped,
+            Err(error) => StopAllOutcome::Failed(error),
+        }
+    }
+}
+
+pub(crate) fn socket_reachable(path: &Path) -> bool {
     crate::ipc::connect_local_stream(path).is_ok()
 }
 
@@ -173,7 +181,7 @@ fn session_names_in(sessions_dir: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-fn raw_session_paths(name: Option<&str>) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) fn raw_session_paths(name: Option<&str>) -> Result<(PathBuf, PathBuf), String> {
     let api = session::api_socket_path_for(name);
     let client = session::client_socket_path_for(name);
     let run_root = crate::config::run_dir();
@@ -195,6 +203,10 @@ fn reject_socket_symlink_ancestors(path: &Path) -> Result<(), String> {
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component);
+        #[cfg(windows)]
+        if matches!(component, std::path::Component::Prefix(_)) {
+            continue;
+        }
         match std::fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(format!(
@@ -232,7 +244,13 @@ fn reject_invalid_socket_entry(path: &Path) -> Result<(), String> {
         }
     }
     #[cfg(windows)]
-    if metadata.is_file() {
+    {
+        if !metadata.is_file() {
+            return Err(format!(
+                "expected a Windows socket marker: {}",
+                path.display()
+            ));
+        }
         let marker = std::fs::read_to_string(path)
             .map_err(|error| format!("cannot read socket marker {}: {error}", path.display()))?;
         let valid = marker

@@ -135,6 +135,7 @@ impl Tab {
         argv: Option<&[String]>,
     ) -> std::io::Result<(Self, TerminalState, TerminalRuntime)> {
         let (layout, root_id) = TileLayout::new();
+        let terminal_id = TerminalId::alloc();
         let runtime = if let Some(argv) = argv {
             TerminalRuntime::spawn_argv_command(
                 root_id,
@@ -142,7 +143,7 @@ impl Tab {
                 cols,
                 initial_cwd.clone(),
                 argv,
-                launch_env,
+                &launch_env.clone().for_terminal(&terminal_id),
                 crate::pane::AgentDetection::Enabled,
                 None,
                 scrollback_limit_bytes,
@@ -162,14 +163,13 @@ impl Tab {
                 host_terminal_theme,
                 host_terminal_appearance,
                 shell_config,
-                launch_env,
+                &launch_env.clone().for_terminal(&terminal_id),
                 events.clone(),
                 render_notify.clone(),
                 render_dirty.clone(),
             )?
         };
 
-        let terminal_id = TerminalId::alloc();
         let terminal = match argv {
             Some(argv) => {
                 TerminalState::new(terminal_id.clone(), initial_cwd).with_launch_argv(argv.to_vec())
@@ -343,6 +343,7 @@ impl Tab {
         } else {
             None
         };
+        let terminal_id = TerminalId::alloc();
         let runtime = match command {
             Some(SplitCommand::Shell {
                 command,
@@ -353,7 +354,7 @@ impl Tab {
                 cols,
                 actual_cwd.clone(),
                 command,
-                launch_env,
+                &launch_env.clone().for_terminal(&terminal_id),
                 crate::pane::AgentDetection::Enabled,
                 scrollback_limit_bytes,
                 host_terminal_theme,
@@ -368,7 +369,7 @@ impl Tab {
                 cols,
                 actual_cwd.clone(),
                 argv,
-                launch_env,
+                &launch_env.clone().for_terminal(&terminal_id),
                 crate::pane::AgentDetection::Enabled,
                 None,
                 scrollback_limit_bytes,
@@ -387,7 +388,7 @@ impl Tab {
                 host_terminal_theme,
                 host_terminal_appearance,
                 shell_config,
-                launch_env,
+                &launch_env.clone().for_terminal(&terminal_id),
                 self.events.clone(),
                 self.render_notify.clone(),
                 self.render_dirty.clone(),
@@ -400,7 +401,6 @@ impl Tab {
                 return Err(err);
             }
         };
-        let terminal_id = TerminalId::alloc();
         let terminal = match launch_argv {
             Some(argv) => {
                 TerminalState::new(terminal_id.clone(), actual_cwd).with_launch_argv(argv)

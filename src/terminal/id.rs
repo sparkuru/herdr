@@ -1,7 +1,7 @@
 use std::borrow::Borrow;
 use std::fmt;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Opaque identity for a server-owned terminal.
 ///
@@ -14,12 +14,20 @@ static NEXT_TERMINAL_ID: AtomicU64 = AtomicU64::new(1);
 
 impl TerminalId {
     pub fn alloc() -> Self {
-        let micros = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_micros())
-            .unwrap_or(0);
+        // The process counter guarantees local uniqueness. Independent random
+        // seeds separate servers, including simultaneous starts and PID reuse.
         let counter = NEXT_TERMINAL_ID.fetch_add(1, Ordering::Relaxed);
-        Self(format!("term_{micros:x}{counter:x}"))
+        let a = RandomState::new().hash_one((std::process::id(), counter));
+        let b = RandomState::new().hash_one((a, counter));
+        Self(format!("term_{a:016x}{b:016x}{counter:016x}"))
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.0.strip_prefix("term_").is_some_and(|suffix| {
+            !suffix.is_empty()
+                && suffix.len() <= 48
+                && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+        })
     }
 
     pub(crate) fn as_str(&self) -> &str {

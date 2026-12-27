@@ -322,6 +322,10 @@ fn stop_socket_with_timeout(
     timeout: Duration,
     label: &str,
 ) -> Result<(), String> {
+    #[cfg(herdr_pty_supervisor)]
+    if crate::server::batch::stop_waiting(&socket_path).map_err(|err| err.to_string())? {
+        return Ok(());
+    }
     let deadline = Instant::now() + timeout;
     let request = serde_json::json!({
         "id": "cli:session:stop",
@@ -352,6 +356,13 @@ fn stop_socket_with_timeout(
                 .join(", ")
         ));
     }
+    #[cfg(all(windows, herdr_pty_supervisor))]
+    if crate::platform::pty_supervisor::runtime::load_for(&socket_path)
+        .map_err(|err| err.to_string())?
+        .is_some()
+    {
+        return Err(format!("{label} stopped but ConPTY cleanup is unconfirmed"));
+    }
     Ok(())
 }
 
@@ -364,6 +375,8 @@ pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
         return Ok(session_info(Some(name)));
     };
     let socket_path = api_socket_path_for(Some(name));
+    #[cfg(herdr_pty_supervisor)]
+    let _guard = crate::server::batch::guard_delete(&socket_path).map_err(|err| err.to_string())?;
     if is_running_at(&socket_path) {
         return Err(format!(
             "session {name} is running; stop it before deleting"

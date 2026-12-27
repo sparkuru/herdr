@@ -150,6 +150,15 @@ operations::define_operations! {
     TerminalInstanceList(EmptyParams) => "terminal.instance.list", false, false;
     TerminalInstanceOpen(TerminalInstanceOpenParams) => "terminal.instance.open", true, false;
     TerminalInstanceClose(TerminalInstanceCloseParams) => "terminal.instance.close", true, false;
+    ServerHandoff(ServerHandoffParams) => "server.handoff.v1", false, false;
+    TerminalHostList(EmptyParams) => "terminal.host.list.v1", false, false;
+    AgentBackground(PaneTarget) => "agent.background.v1", true, true;
+    AgentPool(EmptyParams) => "agent.pool.v1", false, true;
+    AgentAttach(AgentAttachParams) => "agent.attach.v1", true, true;
+    AgentTakeoverProbe(EmptyParams) => "agent.takeover.probe.v1", false, false;
+    AgentTakeover(AgentTakeoverParams) => "agent.takeover.v1", true, false;
+    AgentExport(AgentExportParams) => "agent.export.v1", true, false;
+    AgentTerminate(AgentTerminateParams) => "agent.terminate.v1", true, true;
 }
 
 #[cfg(test)]

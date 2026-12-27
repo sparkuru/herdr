@@ -45,7 +45,7 @@ use self::agent_detection::{
 use self::background_agent::{AgentJobStatus, AgentJobTracker};
 #[cfg(test)]
 pub(crate) use self::terminal::test_encode_key_for_app;
-#[cfg(unix)]
+#[cfg(any(unix, herdr_pty_supervisor))]
 pub use self::terminal::InputState;
 use self::terminal::{GhosttyPaneTerminal, PaneTerminal};
 pub(crate) use self::terminal::{
@@ -57,7 +57,7 @@ pub use self::{
     terminal::{ScrollMetrics, TerminalCursorState},
 };
 
-#[cfg(unix)]
+#[cfg(any(unix, herdr_pty_supervisor))]
 pub(crate) use self::terminal::ProgramStatusReport;
 
 pub(crate) struct TerminalDirtyPatchSnapshot {
@@ -141,6 +141,8 @@ fn apply_pane_terminal_env(cmd: &mut CommandBuilder) {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PaneLaunchEnv {
+    // Public identity only. Supervisor credentials stay in the private launch packet.
+    pub(crate) terminal_id: Option<crate::terminal::TerminalId>,
     extra: Vec<(String, String)>,
     identity: PaneLaunchIdentity,
 }
@@ -161,7 +163,25 @@ impl PaneLaunchEnv {
     pub(crate) fn from_extra(extra: Vec<(String, String)>) -> Self {
         Self {
             extra,
+            terminal_id: None,
             identity: PaneLaunchIdentity::Inherit,
+        }
+    }
+
+    pub(crate) fn for_terminal(mut self, id: &crate::terminal::TerminalId) -> Self {
+        self.terminal_id = Some(id.clone());
+        self
+    }
+
+    #[cfg(herdr_pty_supervisor)]
+    pub(crate) fn registration_binding(&self) -> Option<(String, String, String)> {
+        match &self.identity {
+            PaneLaunchIdentity::Managed {
+                workspace_id,
+                tab_id,
+                pane_id,
+            } => Some((workspace_id.clone(), tab_id.clone(), pane_id.clone())),
+            _ => None,
         }
     }
 
@@ -185,6 +205,18 @@ impl PaneLaunchEnv {
     }
 }
 
+#[cfg(all(windows, herdr_pty_supervisor))]
+pub(crate) fn windows_pane_command(
+    mut command: CommandBuilder,
+    cwd: &Path,
+    launch_env: &PaneLaunchEnv,
+) -> CommandBuilder {
+    command.cwd(crate::platform::normalize_cwd_for_launch(cwd));
+    apply_pane_terminal_env(&mut command);
+    apply_pane_launch_env(&mut command, launch_env);
+    command
+}
+
 fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     #[cfg(unix)]
     crate::platform::ssh_agent::apply_pane_env(cmd);
@@ -205,6 +237,15 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
     }
     cmd.env(crate::HERDR_ENV_VAR, crate::HERDR_ENV_VALUE);
     crate::integration::apply_pane_base_env(cmd);
+    cmd.env_remove("HERDR_TERMINAL_ID");
+    cmd.env_remove("HERDR_CALLBACK_HOME");
+    #[cfg(herdr_pty_supervisor)]
+    if let Some(id) = &launch_env.terminal_id {
+        cmd.env("HERDR_TERMINAL_ID", id.as_str());
+        if crate::platform::pty_supervisor::runtime::enabled() {
+            cmd.env("HERDR_CALLBACK_HOME", crate::integration::callback::home());
+        }
+    }
     crate::platform::apply_pane_runtime_marker(cmd);
     match &launch_env.identity {
         PaneLaunchIdentity::Inherit => {}
@@ -227,6 +268,15 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
 struct PendingAgentRelease {
     agent: Agent,
     until: std::time::Instant,
+}
+
+enum PaneSource {
+    Command(CommandBuilder),
+    #[cfg(all(windows, herdr_pty_supervisor))]
+    Supervised(
+        crate::pty::backend::SpawnedPty,
+        Box<crate::handoff_runtime::HandoffRuntimeState>,
+    ),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1682,7 +1732,7 @@ impl PaneRuntimeIo {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     fn begin_handoff(&self, timeout: std::time::Duration) -> std::io::Result<()> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.begin_handoff(timeout),
@@ -1691,7 +1741,7 @@ impl PaneRuntimeIo {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     fn set_handoff_paused(&self, paused: bool) -> std::io::Result<()> {
         match self {
             PaneRuntimeIo::Actor(actor) => {
@@ -1706,7 +1756,7 @@ impl PaneRuntimeIo {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     fn release_after_commit(&self) -> std::io::Result<()> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.release_after_commit(),
@@ -1890,9 +1940,9 @@ fn shutdown_pane_processes(
     pane_id: PaneId,
     child_pid: u32,
     child_wait_completed: Option<&AtomicBool>,
-) {
+) -> bool {
     if child_pid == 0 {
-        return;
+        return false;
     }
 
     let mut pids = crate::platform::session_processes(child_pid);
@@ -1924,7 +1974,7 @@ fn shutdown_pane_processes(
                 ?signal,
                 "pane session terminated"
             );
-            return;
+            return true;
         }
     }
 
@@ -1934,6 +1984,7 @@ fn shutdown_pane_processes(
         pids = ?pids,
         "pane session still alive after forced shutdown"
     );
+    false
 }
 
 #[cfg(unix)]
@@ -2280,7 +2331,9 @@ fn pane_shell_command_builder_for_target(
     Ok(cmd)
 }
 
-fn pane_shell_command_builder(shell_config: PaneShellConfig<'_>) -> io::Result<CommandBuilder> {
+pub(crate) fn pane_shell_command_builder(
+    shell_config: PaneShellConfig<'_>,
+) -> io::Result<CommandBuilder> {
     pane_shell_command_builder_for_target(shell_config, ShellLaunchTarget::current())
 }
 
@@ -2360,8 +2413,36 @@ fn publish_reported_cwd(
 }
 
 impl PaneRuntime {
+    pub(crate) fn event_source(&self) -> PaneId {
+        self.pane_id
+    }
+
     pub(crate) fn runtime_identity(&self) -> RuntimeIdentity {
         RuntimeIdentity(Arc::downgrade(&self.child_pid))
+    }
+
+    pub(crate) fn stop_pool_member(&mut self) -> std::io::Result<()> {
+        let pid = self.child_pid().ok_or(std::io::ErrorKind::NotConnected)?;
+        if self.preserve_processes_on_drop
+            || self
+                .child_wait_completed
+                .as_ref()
+                .is_some_and(|done| done.load(Ordering::Acquire))
+        {
+            return Err(std::io::ErrorKind::NotConnected.into());
+        }
+
+        #[cfg(windows)]
+        crate::platform::stop_pool_processes(pid)?;
+        #[cfg(not(windows))]
+        if !shutdown_pane_processes(self.pane_id, pid, self.child_wait_completed.as_deref()) {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        // The normal shutdown path still tears down I/O and detection. Do
+        // not signal a second time after the process ID can be recycled.
+        self.child_pid.store(0, Ordering::Release);
+        self.preserve_processes_on_drop = true;
+        Ok(())
     }
 
     pub fn shutdown(mut self) {
@@ -2383,7 +2464,7 @@ impl PaneRuntime {
         self.io.duplicate_handoff_fd()
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn preserve_for_handoff(mut self) {
         if let Err(err) = self.io.release_after_commit() {
             warn!(
@@ -2399,12 +2480,12 @@ impl PaneRuntime {
         self.preserve_processes_on_drop = true;
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn assume_handoff_ownership(&mut self) {
         self.preserve_processes_on_drop = false;
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn set_handoff_reader_paused(&self, paused: bool) {
         if let Err(err) = self.io.set_handoff_paused(paused) {
             warn!(
@@ -2416,12 +2497,12 @@ impl PaneRuntime {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn pause_handoff_reader(&self, timeout: std::time::Duration) -> std::io::Result<()> {
         self.io.begin_handoff(timeout)
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn handoff_runtime_state(
         &self,
         pane_id: u32,
@@ -2448,7 +2529,7 @@ impl PaneRuntime {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub(crate) fn latest_program_status_report(&self) -> Option<terminal::ProgramStatusReport> {
         self.terminal.latest_program_status_report()
     }
@@ -2541,7 +2622,7 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            cmd,
+            PaneSource::Command(cmd),
             "failed to spawn shell",
             SpawnInitialState {
                 detected_agent: None,
@@ -2584,7 +2665,7 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            cmd,
+            PaneSource::Command(cmd),
             "failed to spawn command pane",
             SpawnInitialState::default(),
             agent_detection,
@@ -2632,7 +2713,7 @@ impl PaneRuntime {
             events,
             render_notify,
             render_dirty,
-            cmd,
+            PaneSource::Command(cmd),
             "failed to spawn argv command pane",
             SpawnInitialState {
                 host_context_ack: host_context_ack.as_ref(),
@@ -2761,7 +2842,9 @@ impl PaneRuntime {
                     publish_reported_cwd(pane_id, cwd, &reported_cwd, &read_events);
                 }
                 for content in result.clipboard_writes {
-                    if let Err(err) = read_events.try_send(AppEvent::ClipboardWrite { content }) {
+                    if let Err(err) =
+                        read_events.try_send(AppEvent::ClipboardWrite { pane_id, content })
+                    {
                         warn!(
                             pane = pane_id.raw(),
                             err = %err,
@@ -2836,6 +2919,42 @@ impl PaneRuntime {
         })
     }
 
+    #[cfg(all(windows, herdr_pty_supervisor))]
+    // Mirrors the direct actor constructor, with the child owned by the host.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_conpty(
+        spawned: crate::pty::backend::SpawnedPty,
+        mut state: crate::handoff_runtime::HandoffRuntimeState,
+        powershell: bool,
+        scrollback_limit_bytes: usize,
+        theme: crate::terminal_theme::TerminalTheme,
+        appearance: Option<crate::terminal_theme::HostAppearance>,
+        events: mpsc::Sender<AppEvent>,
+        notify: Arc<Notify>,
+        dirty: Arc<RenderSignal>,
+    ) -> io::Result<Self> {
+        let history = state.initial_history_ansi.take();
+        Self::spawn_command_builder(
+            PaneId::from_raw(state.pane_id),
+            state.rows,
+            state.cols,
+            scrollback_limit_bytes,
+            theme,
+            appearance,
+            events,
+            notify,
+            dirty,
+            PaneSource::Supervised(spawned, Box::new(state)),
+            "failed to import supervised ConPTY",
+            SpawnInitialState {
+                windows_powershell_prompt_cwd_reporting: powershell,
+                history_ansi: history.as_deref(),
+                ..Default::default()
+            },
+            AgentDetection::Enabled,
+        )
+    }
+
     // Runtime construction needs to thread PTY size, environment, theme, render hooks, and detection policy together.
     #[allow(clippy::too_many_arguments)]
     fn spawn_command_builder(
@@ -2848,7 +2967,7 @@ impl PaneRuntime {
         events: mpsc::Sender<AppEvent>,
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
-        cmd: CommandBuilder,
+        source: PaneSource,
         spawn_error_message: &'static str,
         initial_state: SpawnInitialState<'_>,
         agent_detection: AgentDetection,
@@ -2858,6 +2977,21 @@ impl PaneRuntime {
         let (response_tx, _response_rx) = mpsc::channel::<Bytes>(1);
         let mut terminal = crate::ghostty::Terminal::new(cols, rows, scrollback_limit_bytes)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let (geometry, supervised, keyboard_flags, program_active) = match &source {
+            PaneSource::Command(_) => ((rows, cols, 0, 0), false, 0, false),
+            #[cfg(all(windows, herdr_pty_supervisor))]
+            PaneSource::Supervised(_, state) => {
+                terminal
+                    .resize(cols, rows, state.cell_width_px, state.cell_height_px)
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+                (
+                    (rows, cols, state.cell_width_px, state.cell_height_px),
+                    true,
+                    state.keyboard_protocol_flags,
+                    state.program_status.is_some(),
+                )
+            }
+        };
         if crate::kitty_graphics::is_enabled() {
             terminal
                 .enable_kitty_graphics()
@@ -2869,6 +3003,18 @@ impl PaneRuntime {
         let pane_terminal = GhosttyPaneTerminal::new(terminal, response_tx.clone())?;
         pane_terminal.apply_host_terminal_theme(host_terminal_theme);
         let _ = pane_terminal.apply_host_terminal_appearance(host_terminal_appearance);
+        #[cfg(all(windows, herdr_pty_supervisor))]
+        if let PaneSource::Supervised(_, state) = &source {
+            pane_terminal.seed_terminal_title(state.terminal_title.clone());
+            if let Some(input) = state.input_state {
+                pane_terminal.seed_handoff_input_state(input);
+            }
+            if let Some(ansi) = &state.keyboard_protocol_ansi {
+                pane_terminal.seed_keyboard_protocol_ansi(ansi);
+            } else {
+                pane_terminal.seed_keyboard_protocol_flags(state.keyboard_protocol_flags);
+            }
+        }
         if let Some(ack) = initial_state.host_context_ack {
             pane_terminal.enable_host_context_ack(ack.clone());
         }
@@ -2880,11 +3026,17 @@ impl PaneRuntime {
         }
         let terminal = Arc::new(PaneTerminal::new(pane_terminal));
         let compression = TerminalCompressionTask::spawn(pane_id, terminal.clone());
-        let kitty_keyboard_flags = Arc::new(AtomicU16::new(0));
+        let kitty_keyboard_flags = Arc::new(AtomicU16::new(keyboard_flags));
         let content_write_lock = Arc::new(Mutex::new(()));
 
-        let spawned = crate::pty::backend::spawn_with_portable_pty(rows, cols, cmd)
-            .inspect_err(|err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"))?;
+        let spawned = match source {
+            PaneSource::Command(cmd) => {
+                crate::pty::backend::spawn_with_portable_pty(rows, cols, cmd)
+            }
+            #[cfg(all(windows, herdr_pty_supervisor))]
+            PaneSource::Supervised(spawned, _) => Ok(spawned),
+        }
+        .inspect_err(|err| error!(pane = pane_id.raw(), err = %err, "{spawn_error_message}"))?;
 
         // --- Child watcher task ---
         let child_pid = Arc::new(AtomicU32::new(0));
@@ -2892,8 +3044,13 @@ impl PaneRuntime {
         let child_wait_completed = Arc::new(AtomicBool::new(false));
         let content_seq = Arc::new(AtomicU64::new(0));
         let detection_content_seq = Arc::new(AtomicU64::new(0));
-        let detection_authority = Arc::new(AtomicU8::new(DetectionAuthority::Process as u8));
-        let self_reported_agent_active = Arc::new(AtomicBool::new(false));
+        let authority = if program_active {
+            DetectionAuthority::Program
+        } else {
+            DetectionAuthority::Process
+        };
+        let detection_authority = Arc::new(AtomicU8::new(authority as u8));
+        let self_reported_agent_active = Arc::new(AtomicBool::new(program_active));
         {
             let child_pid = child_pid.clone();
             let child_wait_completed = child_wait_completed.clone();
@@ -2986,7 +3143,8 @@ impl PaneRuntime {
                     publish_reported_cwd(pane_id, cwd, &reported_cwd, &events);
                 }
                 for content in result.clipboard_writes {
-                    if let Err(err) = events.try_send(AppEvent::ClipboardWrite { content }) {
+                    if let Err(err) = events.try_send(AppEvent::ClipboardWrite { pane_id, content })
+                    {
                         warn!(
                             pane = pane_id.raw(),
                             err = %err,
@@ -3004,7 +3162,7 @@ impl PaneRuntime {
                 master_fd: spawned.master_fd,
                 #[cfg(windows)]
                 master: spawned.master,
-                initially_quiesced: false,
+                initially_quiesced: supervised,
                 on_read,
                 on_reader_exit: None,
             })?)
@@ -3468,7 +3626,7 @@ impl PaneRuntime {
             pane_id,
             terminal,
             io,
-            current_size: Cell::new((rows, cols, 0, 0)),
+            current_size: Cell::new(geometry),
             child_pid,
             reported_cwd,
             persistence_cwd: Mutex::new(None),
@@ -3482,7 +3640,7 @@ impl PaneRuntime {
             self_reported_agent_active,
             detect_reset_notify,
             pending_release,
-            preserve_processes_on_drop: false,
+            preserve_processes_on_drop: supervised,
             compression,
             detect_handle,
         })
@@ -3715,7 +3873,7 @@ impl PaneRuntime {
         result
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     pub fn input_state(&self) -> Option<InputState> {
         self.terminal.input_state()
     }
@@ -4099,12 +4257,21 @@ impl PaneRuntime {
         (pid > 0).then_some(pid)
     }
 
+    #[cfg(unix)]
+    fn foreground_process_group_id(&self, shell_pid: u32) -> Option<u32> {
+        // A supervised actor has a socket instead of the PTY master. The shell
+        // still exposes the controlling terminal's foreground process group.
+        self.io
+            .foreground_process_group_id()
+            .or_else(|| crate::platform::foreground_process_group_id(shell_pid))
+    }
+
     pub fn follow_cwd(&self) -> Option<std::path::PathBuf> {
         #[cfg(unix)]
         {
+            let pid = self.child_pid.load(Ordering::Acquire);
             let leader_cwd = self
-                .io
-                .foreground_process_group_id()
+                .foreground_process_group_id(pid)
                 .and_then(usable_process_cwd);
             leader_cwd.or_else(|| self.cwd())
         }
@@ -4121,10 +4288,7 @@ impl PaneRuntime {
         {
             let pid = self.child_pid.load(Ordering::Acquire);
             let shell_cwd = absolute_process_cwd(pid);
-            let foreground_pgid = self
-                .io
-                .foreground_process_group_id()
-                .or_else(|| crate::platform::foreground_process_group_id(pid));
+            let foreground_pgid = self.foreground_process_group_id(pid);
             let leader_cwd = foreground_pgid.and_then(absolute_process_cwd);
 
             // The group leader's cwd is authoritative (issue #3270): a helper

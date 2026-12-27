@@ -35,6 +35,10 @@ pub enum Request {
     Status,
     Claim { expected: u64, cursor: u64 },
     Control { generation: u64, action: Action },
+    // Probe on a disposable connection. A legacy helper closes that peer on
+    // unknown tags, so probing must never use the live controller socket.
+    WaitStatus,
+    ClaimRetained { expected: u64 },
 }
 
 #[derive(Debug, Encode, Decode)]
@@ -49,6 +53,9 @@ pub enum Action {
     History,
     TransferBuffered { target: u64, cursor: u64 },
     Acknowledge { ack: u64 },
+    EnterWait,
+    CancelWait,
+    BindCallbacks { home: String, socket: String },
 }
 
 #[derive(Clone, Debug, Encode, Decode)]
@@ -76,6 +83,7 @@ pub enum Reply {
     Invalid,
     Blocked,
     Closed,
+    HistoryTruncated,
 }
 
 // Anchor all filesystem operations to the checked directory, including cleanup.

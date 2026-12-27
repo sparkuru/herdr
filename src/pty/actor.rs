@@ -65,6 +65,8 @@ mod windows {
     }
 
     enum PtyIoDataCommand {
+        #[cfg(herdr_pty_supervisor)]
+        Drain(std_mpsc::Sender<()>),
         WriteUserInput(Bytes),
         SubmitUserInput {
             text: Bytes,
@@ -76,6 +78,8 @@ mod windows {
     }
 
     enum PtyIoWriteCommand {
+        #[cfg(herdr_pty_supervisor)]
+        Drain(std_mpsc::Sender<()>),
         Write(Bytes),
         SubmissionPart {
             bytes: Bytes,
@@ -87,10 +91,13 @@ mod windows {
 
     struct InputAcceptance {
         accepting: bool,
+        draining: bool,
         enter_completion: Option<std_mpsc::Receiver<()>>,
     }
 
     enum PtyIoControlCommand {
+        #[cfg(herdr_pty_supervisor)]
+        Drain(std_mpsc::Sender<()>),
         Resize(PtyResizeRequest),
         Shutdown,
     }
@@ -110,12 +117,8 @@ mod windows {
             &self,
             bytes: Bytes,
         ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
-            if !self
-                .accepting
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .accepting
-            {
+            let accepting = self.accepting.lock().unwrap_or_else(|e| e.into_inner());
+            if !accepting.accepting || accepting.draining {
                 return Err(mpsc::error::TrySendError::Closed(bytes));
             }
             self.data_tx
@@ -147,7 +150,7 @@ mod windows {
                 .accepting
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !accepting.accepting {
+            if !accepting.accepting || accepting.draining {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::BrokenPipe,
                     "pty actor closed",
@@ -218,6 +221,56 @@ mod windows {
             }
         }
 
+        #[cfg(herdr_pty_supervisor)]
+        pub(crate) fn begin_handoff(&self, timeout: Duration) -> std::io::Result<()> {
+            // Keep accepting the Enter of an already committed submission.
+            // Serialize the gate with enqueue, then fence both producers at
+            // the writer. A full queue or missing receipt vetoes handoff.
+            let (done, rx) = std_mpsc::channel();
+            {
+                let mut gate = self.accepting.lock().unwrap_or_else(|e| e.into_inner());
+                if gate.draining || !gate.accepting {
+                    return Err(pty_actor_closed());
+                }
+                self.data_tx
+                    .try_send(PtyIoDataCommand::Drain(done.clone()))
+                    .map_err(|_| std::io::ErrorKind::WouldBlock)?;
+                gate.draining = true;
+            }
+            let deadline = Instant::now() + timeout;
+            let result = (|| {
+                self.control_tx
+                    .send(PtyIoControlCommand::Drain(done))
+                    .map_err(|_| pty_actor_closed())?;
+                for _ in 0..2 {
+                    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .map_err(std::io::Error::other)?;
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = self.rollback_handoff();
+            }
+            result
+        }
+
+        #[cfg(herdr_pty_supervisor)]
+        pub(crate) fn rollback_handoff(&self) -> std::io::Result<()> {
+            let mut gate = self.accepting.lock().unwrap_or_else(|e| e.into_inner());
+            if self.data_tx.is_closed() {
+                return Err(pty_actor_closed());
+            }
+            gate.draining = false;
+            gate.accepting = true;
+            Ok(())
+        }
+
+        #[cfg(herdr_pty_supervisor)]
+        pub(crate) fn release_after_commit(&self) -> std::io::Result<()> {
+            self.shutdown();
+            Ok(())
+        }
+
         pub(crate) fn shutdown(&self) {
             let mut accepting = self
                 .accepting
@@ -267,6 +320,7 @@ mod windows {
             let resize_completion = Arc::new(Mutex::new(ResizeCompletionState::default()));
             let accepting = Arc::new(Mutex::new(InputAcceptance {
                 accepting: !initially_quiesced,
+                draining: false,
                 enter_completion: None,
             }));
 
@@ -324,6 +378,12 @@ mod windows {
                     let _completion_guard = ResizeCompletionGuard(Arc::clone(&resize_completion));
                     for command in control_rx {
                         match command {
+                            #[cfg(herdr_pty_supervisor)]
+                            PtyIoControlCommand::Drain(done) => {
+                                if write_tx.send(PtyIoWriteCommand::Drain(done)).is_err() {
+                                    break;
+                                }
+                            }
                             PtyIoControlCommand::Resize(request) => {
                                 let size = request.resize;
                                 let result = master
@@ -378,6 +438,11 @@ mod windows {
     fn run_writer(writer: &mut impl Write, write_rx: std_mpsc::Receiver<PtyIoWriteCommand>) {
         for command in write_rx {
             let result = match command {
+                #[cfg(herdr_pty_supervisor)]
+                PtyIoWriteCommand::Drain(done) => {
+                    let _ = done.send(());
+                    continue;
+                }
                 PtyIoWriteCommand::Write(bytes) => write_and_flush(writer, &bytes),
                 PtyIoWriteCommand::SubmissionPart {
                     bytes,
@@ -416,6 +481,12 @@ mod windows {
     ) {
         while let Some(command) = data_rx.recv().await {
             match command {
+                #[cfg(herdr_pty_supervisor)]
+                PtyIoDataCommand::Drain(done) => {
+                    if write_tx.send(PtyIoWriteCommand::Drain(done)).is_err() {
+                        break;
+                    }
+                }
                 PtyIoDataCommand::WriteUserInput(bytes) => {
                     if write_tx.send(PtyIoWriteCommand::Write(bytes)).is_err() {
                         break;
@@ -517,6 +588,7 @@ mod windows {
         fn input_acceptance(accepting: bool) -> Arc<Mutex<InputAcceptance>> {
             Arc::new(Mutex::new(InputAcceptance {
                 accepting,
+                draining: false,
                 enter_completion: None,
             }))
         }

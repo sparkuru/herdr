@@ -1,5 +1,6 @@
-//! One single-threaded, independent session per supervised PTY. The master never
-//! leaves this process. In particular it must not enter the live-handoff FD list.
+//! One independent session per supervised PTY. Only the control loop touches
+//! the master. The separate callback listener handles local API requests and never
+//! receives the master. Keep it out of the live-handoff FD list.
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -19,6 +20,7 @@ use portable_pty::CommandBuilder;
 #[allow(dead_code)]
 pub(crate) mod control;
 pub(crate) mod runtime;
+mod tail;
 use control::{Action, Instance, Reply, Request, Status, CHUNK, FRAME, WINDOW};
 
 const MAX_PEERS: usize = 8;
@@ -74,6 +76,7 @@ impl Drop for Subreaper {
 }
 
 pub(crate) fn run(path: &Path, pane: bool) -> io::Result<()> {
+    let control_path = path;
     let (_directory, anchored) = control::private_socket(path)?;
     let path = anchored.as_path();
     let launch = if pane {
@@ -122,12 +125,28 @@ pub(crate) fn run(path: &Path, pane: bool) -> io::Result<()> {
         cmd.cwd(OsString::from_vec(cwd));
     }
 
+    // Publish the authenticated launch record after binding but before
+    // spawning. Recovery can revoke a pending launch by unlinking it.
+    let _registration = if pane {
+        let record = path.with_extension("launch");
+        fs::rename(path.with_extension("pending"), &record)?;
+        Some(runtime::Bootstrap(record))
+    } else {
+        None
+    };
+    let _owner = pane.then(|| runtime::OwnerRecord(path.with_extension("owner"), launch.instance));
+    let callbacks = if pane {
+        crate::integration::callback::Host::start(&mut cmd, launch.instance, control_path)?
+    } else {
+        Default::default()
+    };
     let _reaper = Subreaper;
     let spawned = crate::pty::backend::spawn_with_portable_pty(launch.rows, launch.cols, cmd)?;
     let master = File::from(spawned.master_fd);
     crate::pty::fd::set_nonblocking(master.as_raw_fd())?;
     let pid = spawned.child.process_id().ok_or(io::ErrorKind::NotFound)?;
     let mut session = Session {
+        callbacks,
         master,
         state: Status {
             connection: 0,
@@ -143,6 +162,10 @@ pub(crate) fn run(path: &Path, pane: bool) -> io::Result<()> {
         },
         output: VecDeque::new(),
         history: VecDeque::new(),
+        waiting: false,
+        truncated: false,
+        boundary: tail::Boundary::default(),
+        masking: None,
         cursor: 0,
         eof: false,
         detached: Instant::now(),
@@ -152,10 +175,15 @@ pub(crate) fn run(path: &Path, pane: bool) -> io::Result<()> {
 }
 
 struct Session {
+    callbacks: crate::integration::callback::Host,
     master: File,
     state: Status,
     output: VecDeque<u8>,
     history: VecDeque<u8>,
+    waiting: bool,
+    truncated: bool,
+    boundary: tail::Boundary,
+    masking: Option<tail::Boundary>,
     cursor: u64,
     eof: bool,
     detached: Instant,
@@ -163,10 +191,25 @@ struct Session {
 }
 
 impl Session {
+    fn draining(&self) -> bool {
+        self.waiting && self.state.owner.is_none()
+    }
+
     fn acquire(&mut self, id: u64, cursor: u64) -> Reply {
         if !(self.state.retained..=self.state.end).contains(&cursor) {
             return Reply::Invalid;
         }
+        if self.truncated && self.waiting {
+            let mut boundary = std::mem::take(&mut self.boundary);
+            let (first, second) = self.output.as_mut_slices();
+            if boundary.mask(first) || boundary.mask(second) {
+                self.masking = None;
+            } else if self.masking.is_none() {
+                self.masking = Some(boundary);
+            }
+        }
+        self.waiting = false;
+        self.callbacks.clear();
         self.state.generation += 1;
         self.state.owner = Some(id);
         self.cursor = cursor;
@@ -176,14 +219,17 @@ impl Session {
     fn handle(&mut self, id: u64, request: Request, peers: &[Peer]) -> Reply {
         self.state.connection = id;
         match request {
-            Request::Status => Reply::State(self.state.clone()),
-            Request::Claim { expected, cursor } => {
+            Request::WaitStatus if self.eof || self.stopping.is_some() => Reply::Closed,
+            Request::Status | Request::WaitStatus => Reply::State(self.state.clone()),
+            Request::ClaimRetained { expected } | Request::Claim { expected, .. } => {
                 if expected != self.state.generation {
                     Reply::Stale
                 } else if self.state.owner.is_some() {
                     Reply::Busy
-                } else {
+                } else if let Request::Claim { cursor, .. } = request {
                     self.acquire(id, cursor)
+                } else {
+                    self.acquire(id, self.state.retained)
                 }
             }
             Request::Control { generation, action } => {
@@ -191,6 +237,21 @@ impl Session {
                     return Reply::Stale;
                 }
                 match action {
+                    Action::BindCallbacks { home, socket } => {
+                        if self.state.exit.is_none()
+                            && self.callbacks.bind(self.state.generation, &home, socket)
+                        {
+                            Reply::Ok
+                        } else {
+                            Reply::Invalid
+                        }
+                    }
+                    Action::EnterWait if self.eof || self.state.exit.is_some() => Reply::Closed,
+                    Action::EnterWait | Action::CancelWait => {
+                        // Keep normal ACK and rollback semantics until disconnect.
+                        self.waiting = matches!(action, Action::EnterWait);
+                        Reply::Ok
+                    }
                     Action::Read { ack } => self.read(ack),
                     Action::Write { offset, bytes } => self.write(offset, &bytes),
                     Action::Resize { rows, cols } => self.resize(rows, cols),
@@ -212,6 +273,7 @@ impl Session {
                             Reply::Invalid
                         }
                     }
+                    Action::History if self.truncated => Reply::HistoryTruncated,
                     Action::History => Reply::Output {
                         offset: self.state.retained - self.history.len() as u64,
                         bytes: self.history.iter().copied().collect(),
@@ -231,6 +293,11 @@ impl Session {
         }
         let count = (ack - self.state.retained) as usize;
         if count > 0 {
+            self.truncated = false;
+            let (front, back) = self.output.as_slices();
+            self.boundary.observe(&front[..count.min(front.len())]);
+            self.boundary
+                .observe(&back[..count.saturating_sub(front.len())]);
             self.history.extend(self.output.drain(..count));
             self.history
                 .drain(..self.history.len().saturating_sub(CHUNK));
@@ -297,10 +364,28 @@ impl Session {
 
     fn pump(&mut self) -> io::Result<()> {
         let mut buf = [0; CHUNK];
-        let limit = CHUNK.min(WINDOW - self.output.len());
+        let limit = if self.draining() {
+            CHUNK
+        } else {
+            CHUNK.min(WINDOW - self.output.len())
+        };
         match self.master.read(&mut buf[..limit]) {
             Ok(0) => self.eof = true,
             Ok(n) => {
+                if let Some(boundary) = &mut self.masking {
+                    if boundary.mask(&mut buf[..n]) {
+                        self.masking = None;
+                    }
+                }
+                let lost = (self.output.len() + n).saturating_sub(WINDOW);
+                if lost > 0 {
+                    for byte in self.output.drain(..lost) {
+                        self.boundary.advance(byte);
+                    }
+                    self.state.retained += lost as u64;
+                    self.history.clear();
+                    self.truncated = true;
+                }
                 self.output.extend(&buf[..n]);
                 self.state.end += n as u64;
             }
@@ -353,7 +438,7 @@ impl Session {
                     break;
                 }
             }
-            if self.state.owner.is_none() {
+            if self.state.owner.is_none() && !self.waiting {
                 let limit = if self.state.generation == 0 {
                     LEASE
                 } else {
@@ -371,11 +456,11 @@ impl Session {
                 }
             }
 
-            // A full unacknowledged window disables PTY reads. Always continue to
+            // Only explicit detached wait may evict unacknowledged output. Continue to
             // service control sockets, even when the slave or a client is blocked.
             let mut fds = [poll_fd(-1, 0); MAX_PEERS + 2];
             fds[0] = poll_fd(listener.as_raw_fd(), libc::POLLIN);
-            if !self.eof && self.output.len() < WINDOW {
+            if !self.eof && (self.draining() || self.output.len() < WINDOW) {
                 fds[1] = poll_fd(self.master.as_raw_fd(), libc::POLLIN);
             }
             for (slot, peer) in fds[2..].iter_mut().zip(&peers) {
@@ -410,6 +495,7 @@ impl Session {
                 if alive {
                     peers.push(peer);
                 } else if self.state.owner == Some(peer.id) {
+                    self.callbacks.clear();
                     self.state.owner = None;
                     self.detached = Instant::now();
                 }

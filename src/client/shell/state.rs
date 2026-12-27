@@ -597,12 +597,30 @@ pub(super) enum ClientContextMenuAction {
     ToggleRightClickPassthrough,
     RecoverImage(u64, ImageRecovery),
     ClosePane,
+    Background,
+    ShowPool,
+    PoolNext,
+    PoolAttach,
+    PoolTerminate,
+    PoolConfirm,
+    Dismiss,
 }
 
 #[derive(Debug)]
 pub(super) enum ClientContextMenuTarget {
+    Pool {
+        endpoint: ClientEndpointId,
+        boot: String,
+        workspace_id: String,
+        entries: Vec<(String, String, String)>,
+        selected: usize,
+        confirming: bool,
+        can_attach: bool,
+        can_terminate: bool,
+    },
     Workspace {
         workspace_id: String,
+        pool: Option<(ClientEndpointId, String)>,
         is_git: bool,
         is_linked_worktree: bool,
         has_worktree_children: bool,
@@ -617,6 +635,7 @@ pub(super) enum ClientContextMenuTarget {
         pane_id: String,
         workspace_id: String,
         source_pane_id: Option<String>,
+        background: Option<(ClientEndpointId, String)>,
         has_manual_label: bool,
         staged_image: Option<u64>,
         right_click_passthrough: bool,
@@ -631,8 +650,8 @@ pub(super) struct ClientContextMenuOverlay {
     pub(super) highlighted: usize,
 }
 
-pub(super) struct ClientContextMenuItem {
-    pub(super) label: &'static str,
+pub(super) struct ClientContextMenuItem<'a> {
+    pub(super) label: &'a str,
     pub(super) action: ClientContextMenuAction,
 }
 
@@ -691,6 +710,12 @@ impl ClientShellOverlay {
 
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
+    Pool {
+        endpoint: ClientEndpointId,
+        workspace_id: String,
+        x: u16,
+        y: u16,
+    },
     Generic,
     ProductAnnouncementDismiss {
         version: String,

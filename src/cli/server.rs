@@ -13,9 +13,18 @@ pub(super) fn run_server_command(args: &[String]) -> std::io::Result<Option<i32>
     };
 
     match subcommand {
+        "terminals" => terminals(&args[1..]).map(Some),
+        "handoff" => server_handoff(&args[1..]).map(Some),
         "stop" => server_stop(&args[1..]).map(Some),
         "live-handoff" => server_live_handoff(&args[1..]).map(Some),
         "--handoff-import" => Ok(None),
+        #[cfg(herdr_pty_supervisor)]
+        "--recover-batch" if args.len() == 2 => Ok(None),
+        #[cfg(herdr_pty_supervisor)]
+        "--stop-waiting" | "--inspect-waiting" if args.len() == 2 => {
+            crate::server::batch::inspect_target(&args[1], subcommand == "--stop-waiting")?;
+            Ok(Some(0))
+        }
         "reload-config" => server_reload_config(&args[1..]).map(Some),
         "agent-manifests" => server_agent_manifests(&args[1..]).map(Some),
         "update-agent-manifests" => server_update_agent_manifests(&args[1..]).map(Some),
@@ -29,6 +38,44 @@ pub(super) fn run_server_command(args: &[String]) -> std::io::Result<Option<i32>
             Ok(Some(2))
         }
     }
+}
+
+fn terminals(args: &[String]) -> std::io::Result<i32> {
+    let all = args.iter().any(|s| s == "--all");
+    let json = args.iter().any(|s| s == "--json");
+    if args.len() != usize::from(all) + usize::from(json) || super::target::is_remote() {
+        eprintln!("usage on the local host: herdr server terminals [--all] [--json]");
+        return Ok(2);
+    }
+    #[cfg(herdr_pty_supervisor)]
+    {
+        crate::server::discovery::print(all, json)?;
+        Ok(0)
+    }
+    #[cfg(not(herdr_pty_supervisor))]
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+fn server_handoff(args: &[String]) -> std::io::Result<i32> {
+    if !args.is_empty() && args != ["--all"] {
+        eprintln!("usage: herdr server handoff [--all]");
+        return Ok(2);
+    }
+    if super::target::is_remote()
+        || std::env::var_os(crate::integration::HERDR_PANE_ID_ENV_VAR).is_some()
+    {
+        eprintln!("run server handoff outside Herdr on the server host");
+        return Ok(1);
+    }
+    #[cfg(herdr_pty_supervisor)]
+    match crate::server::batch::handoff(!args.is_empty()) {
+        Ok(()) => return Ok(0),
+        Err(error) => eprintln!("handoff failed: {error}"),
+    }
+    #[cfg(not(herdr_pty_supervisor))]
+    eprintln!("deferred handoff is unsupported on this platform");
+    eprintln!("Do not replace the installation yet.");
+    Ok(1)
 }
 
 fn server_stop(args: &[String]) -> std::io::Result<i32> {
@@ -270,7 +317,8 @@ fn print_server_help() {
     eprintln!("  herdr server --allow-unelevated-clients  allow ordinary same-account clients to control an elevated server");
     eprintln!("  herdr server stop           stop the running server via the API socket");
     eprintln!("  herdr server stop --all     stop all sessions in the current Herdr home");
-    eprintln!("  herdr server live-handoff   hand off live panes to a new local server");
+    eprintln!("  herdr server terminals [--all] [--json]  inspect terminal hosts");
+    eprintln!("  herdr server handoff [--all]  keep supervised panes running until next launch");
     eprintln!("  herdr server reload-config  reload config.toml in the running server");
     eprintln!("  herdr server agent-manifests [--json]  show agent detection manifest status");
     eprintln!("  herdr server update-agent-manifests [--json]  fetch and reload agent detection manifests");

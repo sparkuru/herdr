@@ -163,6 +163,13 @@ mod tests {
         let projected = super::completion_command(&root);
         assert!(projected.find_subcommand("update").is_none());
         assert!(projected.find_subcommand("channel").is_none());
+        let handoff = projected
+            .find_subcommand("server")
+            .and_then(|server| server.find_subcommand("handoff"))
+            .expect("public server handoff");
+        assert!(handoff
+            .get_arguments()
+            .any(|arg| arg.get_long() == Some("all")));
         let family = |name: &str| root.find_subcommand(name).expect("family");
         let plugin = family("plugin");
         let open = plugin

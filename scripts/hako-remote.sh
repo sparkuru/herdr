@@ -26,6 +26,7 @@ sync_inputs() {
 
 main() {
     local root key destination seed=${HAKO_REMOTE_SEED:-}
+    local remote_root=${HAKO_REMOTE_ROOT:-}
     local host=${HAKO_REMOTE_HOST:-} expected=${HAKO_REMOTE_HOSTNAME:-} actual
     [[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || {
         echo 'Set HAKO_REMOTE_HOST to an SSH host alias' >&2
@@ -37,6 +38,11 @@ main() {
         echo 'HAKO_REMOTE_SEED must name one workspace under the remote home' >&2
         return 2
     }
+    # SSH joins command arguments into a shell command. Allow only simple path components.
+    [[ -z $remote_root || $remote_root =~ ^/opt/herdr-workspace(/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)+$ ]] || {
+        echo 'HAKO_REMOTE_ROOT must be a private directory below /opt/herdr-workspace' >&2
+        return 2
+    }
     key=$(printf '%s\0%s' "$(hostname)" "$root" | sha256sum | cut -c1-20)
     ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" true
     actual=$(ssh "$host" 'test "$(uname -sm)" = "Linux x86_64" && hostname')
@@ -44,8 +50,23 @@ main() {
         printf 'Unexpected builder hostname: %s (expected %s)\n' "$actual" "$expected" >&2
         return 1
     fi
-    destination=$(ssh "$host" 'mktemp -d "$HOME/herdr-build.XXXXXXXX"')
-    [[ $destination =~ ^(/[a-zA-Z0-9._-]+)+/herdr-build\.[a-zA-Z0-9]{8}$ ]] || {
+    destination=$(ssh "$host" bash -s -- "${remote_root:-home}" <<'REMOTE'
+set -Eeuo pipefail
+if [[ $1 == home ]]; then
+    base=$HOME
+else
+    base=$1
+    [[ -d $base && -O $base && ! $base -ef $HOME && $(realpath -e -- "$base") == "$base" &&
+        $(stat -c %a -- "$base") == 700 ]] || {
+        echo 'HAKO_REMOTE_ROOT must exist, be owned by the builder, have mode 700 and contain no symlinks' >&2
+        exit 2
+    }
+fi
+mktemp -d "$base/herdr-build.XXXXXXXX"
+REMOTE
+    )
+    [[ $destination =~ ^(/[a-zA-Z0-9._-]+)+/herdr-build\.[a-zA-Z0-9]{8}$ &&
+        ( -z $remote_root || ${destination%/*} == "$remote_root" ) ]] || {
         echo 'Invalid remote workspace' >&2
         return 1
     }
@@ -55,15 +76,32 @@ main() {
     # Send Bash-quoted arguments over stdin, never in the SSH command or wrapper log.
     {
         printf 'set --'
-        printf ' %q' "$destination" "$key" "$seed" "$@"
+        printf ' %q' "$destination" "$key" "$seed" "$remote_root" "$@"
         printf '\n'
         cat <<'REMOTE'
 set -Eeuo pipefail
 workspace=$1
-state=$HOME/.cache/herdr-hako/$2
+remote_root=$4
+base=${remote_root:-$HOME}
+state=$base/.cache/herdr-hako/$2
 seed=$3
-shift 3
+shift 4
 umask 077
+check_cache_paths() {
+    local path
+    [[ -n $remote_root ]] || return 0
+    for path in "$@"; do
+        while [[ $path == /* ]]; do
+            if [[ -L $path ]]; then
+                echo "Unexpected symlink in remote cache path: $path" >&2
+                exit 1
+            fi
+            path=${path%/*}
+        done
+    done
+}
+[[ ${workspace%/*} == "$base" ]]
+check_cache_paths "$workspace" "$state"/{lock,current,current.new}
 mkdir -p "$state"
 exec 9>"$state/lock"
 flock 9
@@ -74,12 +112,18 @@ if [[ -f $state/current ]]; then
     [[ $previous =~ ^herdr-build\.[a-zA-Z0-9]{8}$ ]]
     echo "[hako remote] reusing build caches from $previous" >&2
     mkdir -p .devhome/cargo
-    for directory in .devhome/cargo/registry .devhome/rustup .devhome/tools target; do
-        if [[ -d $HOME/$previous/$directory ]]; then
-            mv -- "$HOME/$previous/$directory" "$directory"
+    caches=(.devhome/cargo/registry .devhome/rustup .devhome/tools target)
+    # Check all sources before moving any cache out of the previous snapshot.
+    for directory in "${caches[@]}"; do
+        check_cache_paths "$base/$previous/$directory"
+    done
+    for directory in "${caches[@]}"; do
+        if [[ -d $base/$previous/$directory ]]; then
+            mv -- "$base/$previous/$directory" "$directory"
         fi
     done
 elif [[ -n $seed ]]; then
+    check_cache_paths "$HOME/$seed/.devhome/"{cargo/registry,rustup,tools}
     echo "[hako remote] seeding Cargo registry, Rust and tools from $seed" >&2
     mkdir -p .devhome/cargo
     cp -a --reflink=auto "$HOME/$seed/.devhome/cargo/registry" .devhome/cargo/
