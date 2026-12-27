@@ -914,3 +914,30 @@ Restored centered section titles, nested hidden entries and Transfers-style drop
 ### Status
 
 [OK] **Completed**
+
+
+## Session 32: 桌面侧栏组件与空后台验收
+<!-- trellis-session: v=2 fp=4c729e7e80626389 -->
+
+**Date**: 2026-12-27
+**Task**: 桌面侧栏组件与空后台验收
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+恢复轻量标题，固定新增入口，支持空后台展开和调整高度。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c1c8ab96` | fix: restore sidebar spacing and expand the empty background panel |
+
+### Testing
+
+- [OK] lab-aio just check 通过，19 组交互通过，CoW 基准在独立 Btrfs 上通过。
+
+### Status
+
+[OK] **Completed**

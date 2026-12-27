@@ -77,3 +77,5 @@
 - `dcd686ae` adds collapsible sections, hidden entries, background management and moving live terminals, Tabs and Spaces. See [acceptance](tasks/archive/2026-12/12-27-workspace-organization/verification.md) for the 13 desktop scenarios, six-terminal CLI run, transaction recovery, remote checks, performance and preview boundaries.
 
 - `8bee4e28` refines desktop sidebar hierarchy and drag targets. [Sidebar acceptance](tasks/archive/2026-12/12-27-sidebar-polish/verification.md) records 19 native scenarios and render scaling.
+
+- `c1c8ab96` restores plain sidebar headings, anchors hidden entries above + and enables the empty background panel. See [widget acceptance](tasks/archive/2026-12/12-27-sidebar-widgets/verification.md).
