@@ -833,3 +833,30 @@ Completed the 0050 recovery matrix, Search and reader follow-ups and archived 13
 ### Next Steps
 
 - 分发前确认版本与平台，按 .release 核验正式产物。
+
+
+## Session 29: Agent lifecycle and same-host takeover
+<!-- trellis-session: v=2 fp=31293dba2304a3da -->
+
+**Date**: 2026-12-27
+**Task**: Agent lifecycle and same-host takeover
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+M1–M6 completed. Explicit backgrounding preserves agents across workspace deletion. Native Linux and Windows guest probes used simulated conversations. See archived acceptance for the test matrix and limits.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `0a1ec886` | feat: preserve agents across server handoff and session takeover |
+
+### Testing
+
+- [OK] Remote just check passed. 4669 Rust tests passed and 21 skipped. Windows native host checks passed 2/2.
+
+### Status
+
+[OK] **Completed**

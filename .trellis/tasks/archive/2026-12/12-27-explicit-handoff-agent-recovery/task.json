@@ -1,0 +1,32 @@
+{
+  "id": "explicit-handoff-agent-recovery",
+  "name": "explicit-handoff-agent-recovery",
+  "title": "显式热切换与关机后 Agent 会话恢复",
+  "description": "讨论从 Herdr 外部停止全部 Herdr 进程、延迟接手和跨重启恢复 Agent 的可行性与边界",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P2",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-27",
+  "completedAt": "2026-12-27",
+  "branch": "master",
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-27-handoff-core",
+    "12-27-handoff-linux",
+    "12-27-handoff-windows",
+    "12-27-agent-reboot",
+    "12-27-handoff-acceptance"
+  ],
+  "parent": "12-27-agent-lifecycle-roadmap",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

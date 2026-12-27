@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 28
+- **Total Sessions**: 29
 - **Last Active**: 2026-12-27
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~835 | Active |
+| `journal-1.md` | ~862 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 29 | 2026-12-27 | Agent lifecycle and same-host takeover | `0a1ec886` | `master` |
 | 28 | 2026-12-27 | Workspace 与 SSH 五项仓库验收归档 | `7ea9a0b1` | `master` |
 | 27 | 2026-12-26 | Workspace and 0050 acceptance | `82ab9eed` | `master` |
 | 26 | 2026-12-26 | Workspace workbench and transfer continuity | - | `master` |

@@ -1,0 +1,10 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "Cross-platform lifecycle, recovery, UI and SSH compatibility for handoff-linux"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "Cross-platform lifecycle, recovery, UI and SSH compatibility for handoff-linux"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "Cross-platform lifecycle, recovery, UI and SSH compatibility for handoff-linux"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "Cross-platform lifecycle, recovery, UI and SSH compatibility for handoff-linux"}
+{"file": ".trellis/spec/trellis-plus/native-uiux.md", "reason": "Cross-platform lifecycle, recovery, UI and SSH compatibility for handoff-linux"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "Cross-platform lifecycle, recovery, UI and SSH compatibility for handoff-linux"}
+{"file": ".trellis/spec/trellis-plus/remote-ssh.md", "reason": "Cross-platform lifecycle, recovery, UI and SSH compatibility for handoff-linux"}
+{"file": ".trellis/tasks/archive/2026-12/12-27-explicit-handoff-agent-recovery/research/lifecycle.md", "reason": "Cross-platform lifecycle, recovery, UI and SSH compatibility for handoff-linux"}
+{"file": ".trellis/tasks/archive/2026-12/12-27-agent-lifecycle-roadmap/research/ownership.md", "reason": "Lifecycle ownership, compatibility and platform verification for 12-27-handoff-linux"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "Local commit and archive verification"}

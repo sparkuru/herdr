@@ -1,0 +1,1 @@
+life1227-ownership 和 discoverfix。UM7JHb5s 来宾只读查询两个隔离目录，各 3 个在线或等待接管和 1 个仅快照。Cd8EPvxJ b3aa86d0-9c64-4e4c-88b3-40281925126d 59/59（live_handoff、session_restore、pty_supervisor），包括首次检查点前、已有终端后新增、旧代次、解绑和休眠、仅读取及 PID 误认保护。首次检查点前新分屏降级等分。Windows 集成仍在验证中。

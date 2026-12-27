@@ -1,0 +1,33 @@
+{
+  "id": "agent-lifecycle-roadmap",
+  "name": "agent-lifecycle-roadmap",
+  "title": "Agent 生命周期路线图：从热切换到跨 Session 接管",
+  "description": "保留运行中的终端，支持服务替换、崩溃恢复、关机恢复、后台 Agent 池及同机跨工作区与会话接管。",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P2",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-27",
+  "completedAt": "2026-12-27",
+  "branch": "master",
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-27-explicit-handoff-agent-recovery",
+    "12-27-terminal-ownership",
+    "12-27-agent-background-pool",
+    "12-27-agent-workspace-attach",
+    "12-27-agent-session-takeover",
+    "12-27-agent-lifecycle-acceptance"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

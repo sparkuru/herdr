@@ -24,6 +24,10 @@
 - Non-goals: product feature implementation, pushing, release actions, overwriting local Trellis runtime or reintroducing excluded upstream files.
 - UI/UX Pro Max initialization: explicitly declined for this bootstrap; continue normal terminal UI validation.
 
+## Agent 生命周期路线图
+
+[从显式热切换到同机跨 Session 接管](tasks/archive/2026-12/12-27-agent-lifecycle-roadmap/roadmap.md) 已完成 M1 至 M6，代码提交 `0a1ec886`。仅显式放入后台的 Agent 在删除原工作区后继续运行。详见[验收记录和测试边界](tasks/archive/2026-12/12-27-agent-lifecycle-acceptance/verification.md)。
+
 ## Continuation
 
 - mode: guided
