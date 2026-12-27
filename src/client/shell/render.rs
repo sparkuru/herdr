@@ -88,7 +88,6 @@ pub(super) fn control_at(hits: &ShellHitMap, point: (u16, u16)) -> Option<HoverC
     for rect in [
         hits.sidebar_divider,
         hits.sidebar_section_divider,
-        hits.sections.background_divider,
         hits.dock_divider,
         activity_edge,
     ] {

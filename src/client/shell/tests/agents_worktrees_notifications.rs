@@ -1007,14 +1007,14 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
             .collect::<String>()
     };
     let baseline = title(&frame.frame);
-    assert_eq!(baseline.trim(), "agents (1)");
+    assert_eq!(baseline.trim(), "agents");
     let title_column = |row: &str| {
         row.split_once("agents")
             .map(|(prefix, _)| prefix.chars().count())
     };
     assert_eq!(
         title_column(&baseline),
-        Some((usize::from(heading.width) - "agents (1)".chars().count()) / 2)
+        Some((usize::from(heading.width) - "agents".chars().count()) / 2)
     );
     let moved = |column, row| {
         RawInputEvent::Mouse(crossterm::event::MouseEvent {
@@ -1028,9 +1028,8 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     assert!(hovered.repaint);
     let header = title(&state.compose(106, 30).expect("sort hover").frame);
     assert!(header.starts_with("▾"));
-    if heading.width >= 24 {
-        assert_eq!(title_column(&header), title_column(&baseline));
-    }
+    assert_eq!(title_column(&header), title_column(&baseline));
+    assert!(header.contains("(1)"));
     assert!(header.ends_with("grouped"));
 
     let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {

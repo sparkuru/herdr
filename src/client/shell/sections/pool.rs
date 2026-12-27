@@ -10,10 +10,20 @@ impl Sections {
         }
     }
 
+    // An empty drawer starts closed independently of the saved populated view.
+    pub(super) fn background_open(&self) -> bool {
+        if self.pool.is_empty() {
+            self.empty_open
+        } else {
+            !self.prefs.folded[BACKGROUND]
+        }
+    }
+
     pub(in crate::client::shell) fn reset_pool(&mut self) {
         self.refresh = true;
         self.pool_failed = false;
         self.pool_was_empty = false;
+        self.empty_open = false;
         self.pool.clear();
         self.scroll[BACKGROUND] = 0;
     }
@@ -26,6 +36,9 @@ impl Sections {
         if let Some(members) = members {
             if self.pool_was_empty && !members.is_empty() {
                 self.prefs.folded[BACKGROUND] = false;
+            }
+            if !members.is_empty() {
+                self.empty_open = false;
             }
             self.pool_was_empty = members.is_empty();
             self.pool = members;
@@ -47,6 +60,30 @@ impl Sections {
             return;
         }
         let muted = Style::default().fg(palette.overlay1);
+        if self.pool.is_empty() {
+            let hints = if self.pool_failed {
+                &["Refresh failed"][..]
+            } else if !self.pool_was_empty {
+                &["Loading…"][..]
+            } else if endpoint
+                .methods
+                .as_ref()
+                .is_some_and(|m| m.contains("agent.background.v1"))
+            {
+                if area.width < 18 && area.height >= 2 {
+                    &["Drag an", "agent here"][..]
+                } else {
+                    &["Drag an agent here", "Right-click a pane"][..]
+                }
+            } else {
+                &["No background agents"][..]
+            };
+            for (y, hint) in (area.y..area.bottom()).zip(hints) {
+                let inset = u16::from(area.width > render::display_width(hint));
+                render::put_text(buffer, area.x + inset, y, area.width - inset, hint, muted);
+            }
+            return;
+        }
         let height = area.height.min(2);
         let count = usize::from(area.height / height);
         hits.max_scroll[BACKGROUND] = self.pool.len().saturating_sub(count);

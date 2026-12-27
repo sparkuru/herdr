@@ -159,8 +159,8 @@ Subscribe to the root and expanded directories while Files is visible. Coalesce 
 
 ## Desktop sidebar hierarchy
 
-- In normal geometry center the lowercase title together with its muted total. Counts include hidden entries. Leave space around headings when the list fits. Show controls on hover and keep a disclosure marker on a collapsed section.
-- Place each nonempty hidden group at the foot of its parent, below the Space creation button. Keep the subgroup label within a thin rule. Preserve status, colors and pending questions. Double-click restores and focuses the selected entry. A single click must leave it hidden.
-- Reserve one line at the bottom for an empty background pool. Expand on a confirmed transition from empty to populated. A failed refresh cannot establish an empty pool.
+- Center the plain lowercase spaces and agents titles at rest. Reveal totals and controls on hover or collapse without moving the title. Totals include hidden entries.
+- Reserve the last Space row for creation before allocating the hidden group immediately above it. Keep that button fixed during drag, hide, reveal and restore. Use actual entry heights and preserve branch, color and pending question cues. Double-click restores and focuses an entry. Single click leaves it hidden.
+- Default the empty background pool to one centered line. Allow explicit expansion, resize, reset and collapse even with zero members. Show a ruled title and an actionable hint when expanded. Expand on a confirmed transition from empty to populated. A failed refresh cannot establish an empty pool.
 - Use the Transfers drop cue with the dragged name below the action. Show temporary targets only during a drag and highlight the actual release rectangle. Keep workspace destinations in place. Cancel on Escape, stale identity or release outside valid targets.
 - Check the resting view, hover, pressed, dragging outside, highlighted, cancelled and committed frames separately. Exercise a short viewport and a second drop into an existing subgroup.

@@ -232,8 +232,13 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) -> bool {
         let hits = &self.hits.sections;
-        let dividers = [self.hits.sidebar_section_divider, hits.background_divider];
-        let divider = dividers.iter().position(|r| contains(*r, point));
+        let divider = if contains(self.hits.sidebar_section_divider, point) {
+            Some(0)
+        } else if hits.background_dividers.iter().any(|r| contains(*r, point)) {
+            Some(1)
+        } else {
+            None
+        };
         let last = self.sections.last_click.take();
         if let Some(index) = divider {
             let now = std::time::Instant::now();
@@ -261,13 +266,21 @@ impl ClientShellState {
             if contains(self.hits.agent_sort_toggle, point) {
                 return false;
             }
-            if index == BACKGROUND && !self.advertises_pool_method("agent.pool.v1") {
+            if index == BACKGROUND
+                && (!self.endpoint_is_online(&self.active_endpoint_id)
+                    || !self.advertises_pool_method("agent.pool.v1"))
+            {
                 self.set_endpoint_error("Background unavailable on this server");
                 outcome.repaint = true;
                 return true;
             }
-            if hits.compact && self.sections.compact != index {
+            let switching = hits.compact && self.sections.compact != index;
+            if switching {
                 self.sections.compact = index;
+            }
+            if index == BACKGROUND && self.sections.pool.is_empty() {
+                self.sections.empty_open = switching || !self.sections.empty_open;
+            } else if switching {
                 self.sections.prefs.folded[index] = false;
             } else {
                 self.sections.prefs.folded[index] ^= true;

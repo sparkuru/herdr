@@ -86,6 +86,7 @@ pub(super) struct Sections {
     pub(super) refresh: bool,
     pool_failed: bool,
     pool_was_empty: bool,
+    empty_open: bool,
     hidden_click: Option<(Item, std::time::Instant)>,
     compact: usize,
     scroll: [usize; 3],
@@ -117,8 +118,10 @@ pub(super) struct Press {
 #[derive(Default)]
 pub(super) struct Hits {
     compact: bool,
+    totals: [usize; 3],
+    title_bounds: [Rect; 3],
     pub(super) headings: [Rect; 3],
-    pub(super) background_divider: Rect,
+    pub(super) background_dividers: [Rect; 2],
     pub(super) hidden: [Rect; 2],
     pub(super) lists: [Rect; 3],
     pub(super) rows: Vec<(Rect, Item)>,

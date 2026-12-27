@@ -23,7 +23,7 @@ impl ShellHitMap {
             let end = if !header.is_empty() {
                 header.bottom()
             } else {
-                body.bottom() + 1 + u16::from(!self.sidebar_section_divider.is_empty())
+                body.bottom()
             };
             // Keep machine rows and the append slot immediately below the last
             // workspace available, even with a scrolled multi-machine list.
@@ -33,6 +33,10 @@ impl ShellHitMap {
                 .map_or(body.y, |w| w.rect.bottom())
                 .max(self.machines.last().map_or(body.y, |m| m.rect.bottom()));
             let first = occupied.saturating_add(2).min(body.bottom());
+            if end <= first {
+                // A full list has no spare space above the fixed add button.
+                return hits.headings[SPACES];
+            }
             let height = end.saturating_sub(first).min(7);
             return Rect::new(body.x, end - height, body.width, height);
         }

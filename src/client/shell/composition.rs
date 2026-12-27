@@ -74,19 +74,18 @@ impl ClientShellState {
                 let row = self.hits.sections.headings[sections::AGENTS];
                 if super::contains(row, point) && !self.hits.agent_sort_toggle.is_empty() {
                     self.draw_heading_hover(buffer, sections::AGENTS);
+                    let toggle = self.hits.agent_sort_toggle;
                     let label = match self.config.agent_panel_sort {
-                        crate::config::AgentPanelSortConfig::Spaces => "grouped",
-                        crate::config::AgentPanelSortConfig::Priority => "priority",
-                    };
-                    let width = render::display_width(label).min(row.width);
-                    // On narrow sidebars temporarily replace the title instead of clipping the mode.
-                    if row.width < 10 + 2 * width {
-                        for x in row.x + 1..row.right() {
-                            buffer[(x, row.y)]
-                                .set_char(' ')
-                                .set_style(Style::default().remove_modifier(Modifier::DIM));
+                        crate::config::AgentPanelSortConfig::Spaces if toggle.width >= 7 => {
+                            "grouped"
                         }
-                    }
+                        crate::config::AgentPanelSortConfig::Spaces => "grp",
+                        crate::config::AgentPanelSortConfig::Priority if toggle.width >= 8 => {
+                            "priority"
+                        }
+                        crate::config::AgentPanelSortConfig::Priority => "pri",
+                    };
+                    let width = render::display_width(label).min(toggle.width);
                     render::put_text(
                         buffer,
                         row.right() - width,
