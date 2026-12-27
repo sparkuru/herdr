@@ -941,3 +941,30 @@ Restored centered section titles, nested hidden entries and Transfers-style drop
 ### Status
 
 [OK] **Completed**
+
+
+## Session 33: 常驻主列表与按需后台抽屉
+<!-- trellis-session: v=2 fp=6ffb67dd2551669e -->
+
+**Date**: 2026-12-27
+**Task**: 常驻主列表与按需后台抽屉
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+主分区始终展开，隐藏项内嵌，空后台按需展示。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `25a2e6de` | feat: keep spaces and agents open and show background on demand |
+
+### Testing
+
+- [OK] 远端 4750 项通过，19 组原生场景通过，Windows 与文档检查补跑通过，CoW 基准在独立 Btrfs 通过。
+
+### Status
+
+[OK] **Completed**

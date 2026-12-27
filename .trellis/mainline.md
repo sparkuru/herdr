@@ -79,3 +79,5 @@
 - `8bee4e28` refines desktop sidebar hierarchy and drag targets. [Sidebar acceptance](tasks/archive/2026-12/12-27-sidebar-polish/verification.md) records 19 native scenarios and render scaling.
 
 - `c1c8ab96` restores plain sidebar headings, anchors hidden entries above + and enables the empty background panel. See [widget acceptance](tasks/archive/2026-12/12-27-sidebar-widgets/verification.md).
+
+- `25a2e6de` keeps both sidebar lists open, frames hidden entries and shows the background drawer on demand. See [drawer acceptance](tasks/archive/2026-12/12-27-sidebar-drawer/verification.md).
