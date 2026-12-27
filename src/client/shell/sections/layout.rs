@@ -238,6 +238,122 @@ impl HiddenRow<'_> {
     }
 }
 
+pub(super) fn inset(mut rect: Rect) -> Rect {
+    if rect.width >= 5 {
+        rect.x += 1;
+        rect.width -= 2;
+    }
+    rect
+}
+
+// A one-row frame keeps both top corners. In two rows preserve a usable
+// content row on short screens before spending a row on the bottom border.
+pub(super) fn frame(buffer: &mut Buffer, rect: Rect, style: Style) -> Rect {
+    if rect.is_empty() || rect.width < 3 {
+        return Rect::default();
+    }
+    let rule = "─".repeat(usize::from(rect.width - 2));
+    let edge = |buffer: &mut Buffer, y, left, right| {
+        put_text(buffer, rect.x, y, 1, left, style);
+        put_text(buffer, rect.x + 1, y, rect.width - 2, &rule, style);
+        put_text(buffer, rect.right() - 1, y, 1, right, style);
+    };
+    edge(buffer, rect.y, "╭", "╮");
+    let mut body = Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 1);
+    if rect.height >= 3 {
+        body.height -= 1;
+        edge(buffer, body.bottom(), "╰", "╯");
+    }
+    for y in body.y..body.bottom() {
+        for x in [rect.x, rect.right() - 1] {
+            put_text(buffer, x, y, 1, "│", style);
+        }
+    }
+    body
+}
+
+fn drawer_title(
+    buffer: &mut Buffer,
+    rect: Rect,
+    index: usize,
+    label: &str,
+    signals: &str,
+    hits: &mut Hits,
+    palette: &Palette,
+) -> Rect {
+    let rule = Style::default().fg(palette.overlay0);
+    let body = frame(buffer, rect, rule);
+    let header = Rect::new(rect.x, rect.y, rect.width, 1);
+    hits.drawers[index] = rect;
+    let pool = index == BACKGROUND;
+    if pool {
+        hits.headings[index] = header;
+    } else {
+        hits.hidden[index] = header;
+    }
+    if rect.width < 3 {
+        return body;
+    }
+    let left = header.x + 1;
+    let mut end = header.right() - 1;
+    if pool && rect.width >= 5 {
+        end -= 1;
+        hits.refresh = Rect::new(end, rect.y, 1, 1);
+        put_text(
+            buffer,
+            end,
+            rect.y,
+            1,
+            "↻",
+            Style::default().fg(palette.overlay1),
+        );
+    }
+    let length = display_width(label) + display_width(signals);
+    let x = left + (end - left).saturating_sub(length).min(2);
+    let mut cursor = x;
+    if x > left {
+        put_text(buffer, x - 1, rect.y, 1, " ", rule);
+    }
+    let (signal, signal_color) = if signals.contains('?') {
+        ("?", palette.red)
+    } else {
+        ("●", palette.yellow)
+    };
+    for (part, color) in [
+        (label, palette.overlay1),
+        (signals, signal_color),
+        (" ", palette.overlay0),
+    ] {
+        let width = display_width(part).min(end - cursor);
+        put_text(
+            buffer,
+            cursor,
+            rect.y,
+            width,
+            part,
+            Style::default().fg(color),
+        );
+        cursor += width;
+    }
+    if !signals.is_empty() && length > end - left {
+        put_text(
+            buffer,
+            end - 1,
+            rect.y,
+            1,
+            signal,
+            Style::default().fg(signal_color),
+        );
+    }
+    if pool && rect.height > 1 {
+        hits.background_dividers = [
+            Rect::new(left, rect.y, (x - left).saturating_sub(1), 1),
+            Rect::new(cursor, rect.y, end - cursor, 1),
+        ];
+    }
+    body
+}
+
 fn draw_hidden(
     buffer: &mut Buffer,
     area: &mut Rect,
@@ -253,14 +369,17 @@ fn draw_hidden(
     let palette = &config.palette;
     let sections = state.sections;
     let open = sections.prefs.expanded_hidden[index];
-    // Preserve a restore row before spending scarce rows on the gap and frame.
-    let minimum = if open { 4 } else { 3 };
-    area.height -= u16::from(area.height >= minimum);
-    let framed = open && area.height >= 3 && area.width >= 8;
-    let budget = if open {
-        (area.height / 2)
-            .min(area.height - 1 - u16::from(framed))
-            .min(12)
+    let showing = open || sections.slides[index].is_some();
+    // Keep one creation row above Hidden, even when the list fills its viewport.
+    let reserved = u16::from(index == SPACES && area.height >= 2);
+    let available = area.height - reserved;
+    // The gap is stationary across toggles. Very short lists need a restore row.
+    let gap = u16::from(available >= 4);
+    area.height -= gap;
+    let room = available - gap;
+    let framed = showing && room >= 3;
+    let budget = if showing {
+        (room / 2).min(room - 1 - u16::from(framed)).min(12)
     } else {
         0
     };
@@ -295,74 +414,34 @@ fn draw_hidden(
     } else {
         heights.iter().sum()
     };
-    let mut list = bottom(area, 1 + height + u16::from(framed));
-    let rule = Style::default().fg(palette.overlay0);
-    if framed {
-        use ratatui::widgets::{Block, BorderType, Widget};
-        let inset = list.width.saturating_sub(14).min(4) / 2;
-        list.x += inset;
-        list.width -= inset * 2;
-        Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(rule)
-            .render(list, buffer);
+    let target = if open {
+        1 + height + u16::from(framed)
     } else {
-        put_text(
-            buffer,
-            list.x,
-            list.y,
-            list.width,
-            &"─".repeat(list.width.into()),
-            rule,
-        );
-    }
-    hits.drawers[index] = list;
-    let header = take(&mut list, 1);
-    hits.hidden[index] = header;
-    if framed {
-        list.x += 1;
-        list.width -= 2;
-        list.height -= 1;
-    }
+        1
+    };
+    let drawer = inset(bottom(
+        area,
+        sections.drawer_height(index, target).min(room),
+    ));
     let working = rows.iter().any(|r| r.working);
     let ask = rows.iter().any(|r| r.ask);
     let arrow = if open { "▾" } else { "▸" };
-    let count = format!(" ({})", rows.len());
+    let count = rows.len();
     let signals = match (working, ask) {
         (true, true) => " ● ?",
         (true, false) => " ●",
         (false, true) => " ?",
         _ => "",
     };
-    let length = 8 + display_width(&count) + display_width(signals);
-    let edge = u16::from(framed);
-    let inset = header.width.saturating_sub(length + edge).min(3).max(edge);
-    let mut x = header.x + inset;
-    let end = header.right() - edge;
-    if inset > edge {
-        put_text(buffer, x - 1, header.y, 1, " ", rule);
-    }
-    for (part, color) in [
-        (arrow, palette.overlay1),
-        (" hidden", palette.overlay1),
-        (count.as_str(), palette.overlay0),
-        (signals, if ask { palette.red } else { palette.yellow }),
-        (" ", palette.overlay0),
-    ] {
-        let width = display_width(part).min(end.saturating_sub(x));
-        put_text(buffer, x, header.y, width, part, Style::default().fg(color));
-        x += width;
-    }
-    if (ask || working) && length > header.width - edge * 2 {
-        put_text(
-            buffer,
-            end - 1,
-            header.y,
-            1,
-            if ask { "?" } else { "●" },
-            Style::default().fg(if ask { palette.red } else { palette.yellow }),
-        );
-    }
+    let mut list = drawer_title(
+        buffer,
+        drawer,
+        index,
+        &format!("{arrow} hidden ({count})"),
+        signals,
+        hits,
+        palette,
+    );
     if list.is_empty() {
         return;
     }
@@ -379,112 +458,15 @@ fn draw_hidden(
         .skip(skip)
         .take(metrics.viewport_rows)
     {
+        if list.is_empty() {
+            break;
+        }
         let rect = take(&mut list, height);
         r.draw(buffer, rect, content, config, multi);
         if let Some(item) = Item::new(r.endpoint, index, r.id, true) {
             hits.rows.push((rect, item));
         }
     }
-}
-
-fn draw_background_heading(
-    buffer: &mut Buffer,
-    header: Rect,
-    sections: &Sections,
-    hits: &mut Hits,
-    open: bool,
-    palette: &Palette,
-) {
-    hits.headings[BACKGROUND] = header;
-    if header.width >= 3 {
-        // The sidebar toggle can own the bottom-right cell when folded.
-        hits.refresh = if !open && header.width < 14 {
-            Rect::new(header.x, header.y, 1, 1)
-        } else {
-            let end = header.right() - u16::from(!open);
-            let width = if !open && header.width >= 16 { 2 } else { 1 };
-            Rect::new(end - width, header.y, width, 1)
-        };
-    }
-    let count = sections.pool.len();
-    if !open {
-        let left = header.x + u16::from(hits.refresh.x == header.x && !hits.refresh.is_empty());
-        let end = if hits.refresh.x > header.x {
-            hits.refresh.x
-        } else {
-            header.right().saturating_sub(1)
-        };
-        let available = end.saturating_sub(left);
-        let mut label = if sections.pool_failed {
-            "Refresh failed".to_owned()
-        } else {
-            format!("▸ background ({count})")
-        };
-        if sections.pool_failed && display_width(&label) > available {
-            label = "Retry".to_owned();
-        } else if display_width(&label) > available {
-            label = format!("background ({count})");
-            if display_width(&label) > available {
-                label = format!("bg ({count})");
-            }
-        }
-        let width = display_width(&label).min(available);
-        let x = left + (available - width) / 2;
-        put_text(
-            buffer,
-            x,
-            header.y,
-            width,
-            &label,
-            Style::default().fg(palette.overlay1),
-        );
-        return;
-    }
-
-    // Leave at least one trailing resize cell between the title and refresh.
-    let populated =
-        (count > 0 && !sections.pool_failed).then(|| format!(" ▾ background ({count}) "));
-    let (inset, text) = match populated.as_deref() {
-        Some(label) if display_width(label) + 4 <= header.width => (2, label),
-        _ if header.width >= 18 => (2, " background "),
-        _ if header.width >= 12 => (1, "background"),
-        _ if header.width == 11 => (0, "background"),
-        _ => (0, "bg"),
-    };
-    let x = header.x + inset;
-    let end = header.right() - hits.refresh.width;
-    let width = display_width(text).min(end.saturating_sub(x));
-    let title = Rect::new(x, header.y, width, 1);
-    hits.title_bounds[BACKGROUND] = title;
-    hits.totals[BACKGROUND] = count;
-    hits.background_dividers = [
-        Rect::new(header.x, header.y, x - header.x, 1),
-        Rect::new(title.right(), header.y, end - title.right(), 1),
-    ];
-    let rule = Style::default().fg(palette.overlay0);
-    for line in hits.background_dividers {
-        put_text(
-            buffer,
-            line.x,
-            line.y,
-            line.width,
-            &"─".repeat(line.width.into()),
-            rule,
-        );
-    }
-    if !hits.refresh.is_empty() {
-        put_text(buffer, hits.refresh.x, header.y, 1, "↻", rule);
-    }
-    put_text(
-        buffer,
-        x,
-        header.y,
-        width,
-        text,
-        Style::default()
-            .fg(palette.accent)
-            .add_modifier(Modifier::BOLD),
-    );
 }
 
 // The lower split is a position in the original sidebar, so dragging one
@@ -510,7 +492,6 @@ pub(in crate::client::shell) fn draw(
                 .as_ref()
                 .is_some_and(|m| m.contains("agent.pool.v1"))
     });
-    hits.sections.pool_capable = capable;
     let lower = capable && sections.background_open();
     let visible = capable && (lower || sections.pool_failed || !sections.pool.is_empty());
     let h = area.height;
@@ -522,7 +503,9 @@ pub(in crate::client::shell) fn draw(
         .map(|s| s.workspaces.len())
         .sum();
     // Short windows share a title row. Neither list needs a selection or fold state.
-    let bottom_min = if lower && h >= 6 {
+    let bottom_min = if lower && h >= 9 {
+        3
+    } else if lower && h >= 6 {
         2
     } else {
         u16::from(visible && h >= 4)
@@ -539,17 +522,26 @@ pub(in crate::client::shell) fn draw(
         let height = if rows == 0 {
             6
         } else {
-            rows.saturating_mul(2).saturating_add(1)
+            rows.saturating_mul(2).saturating_add(2)
         };
         h.saturating_sub(height.min((h / 3).max(bottom_min)))
     };
-    let bottom_start = desired.max(minimum).min(h - bottom_min);
+    let target = h - desired.max(minimum).min(h - bottom_min);
+    let height = if capable {
+        sections
+            .drawer_height(BACKGROUND, target)
+            .min(h.saturating_sub(3))
+    } else {
+        0
+    };
+    let bottom_start = h - height;
+    let compact = h < 9 || bottom_start < 8;
     let mut upper = take(&mut rest, bottom_start);
     let (normal, _) = crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
     let (mut spaces, mut agents) = if compact {
         let bar = take(&mut upper, 1);
         let width = if capable && (8..=11).contains(&bar.width) {
-            // The abbreviated agent title needs six cells including both controls.
+            // Reserve six cells for the abbreviated title and sort label.
             bar.width - 7
         } else if bar.width >= 18 {
             ((bar.width - 1) / 2).min(bar.width - 12)
@@ -564,6 +556,9 @@ pub(in crate::client::shell) fn draw(
             // A lone row cannot show both lists. Keep a pending focus reveal
             // until there is a real workspace viewport.
             0
+        } else if upper.height == 4 && !hidden[SPACES].is_empty() {
+            // Keep +, the disclosure and one restore row together.
+            3
         } else if upper.height >= 6 {
             upper.height - 2
         } else {
@@ -577,26 +572,24 @@ pub(in crate::client::shell) fn draw(
         (spaces, upper)
     };
     let hits = &mut hits.sections;
-    let footer = if spaces.height >= 2 {
-        bottom(&mut spaces, 1)
-    } else {
-        Rect::default()
-    };
-    if capable && !visible && !agents.is_empty() {
+    let reserve_add = spaces.height >= 2;
+    if capable && rest.is_empty() && !agents.is_empty() {
         hits.background_anchor = Rect::new(agents.x, agents.bottom() - 1, agents.width, 1);
     }
     for (index, body) in [(SPACES, &mut spaces), (AGENTS, &mut agents)] {
         if !compact {
             hits.headings[index] = take(body, 1);
-            if body.height >= 3 {
-                let gap = take(body, 1);
-                if index == AGENTS {
-                    hits.agent_hint = gap;
-                }
+            if body.height >= 3 + u16::from(index == SPACES && reserve_add) {
+                take(body, 1);
             }
         }
         draw_hidden(buffer, body, index, &hidden[index], state, hits, config);
     }
+    let footer = if reserve_add {
+        bottom(&mut spaces, 1)
+    } else {
+        Rect::default()
+    };
     let spaces_title = if hits.headings[SPACES].width < 6 {
         "s"
     } else {
@@ -606,27 +599,38 @@ pub(in crate::client::shell) fn draw(
     if rest.is_empty() {
         return (spaces, agents, footer);
     }
-    let header = take(&mut rest, 1);
-    draw_background_heading(buffer, header, sections, hits, lower, palette);
-    if sections.pool_failed {
-        buffer.set_style(header, Style::default().add_modifier(Modifier::DIM));
-        if !hits.refresh.is_empty() {
-            put_text(
-                buffer,
-                hits.refresh.right() - 1,
-                header.y,
-                1,
-                "↻",
-                Style::default()
-                    .fg(palette.red)
-                    .remove_modifier(Modifier::DIM),
-            );
-        }
+    let drawer = inset(rest);
+    let count = sections.pool.len();
+    let arrow = if lower { "▾" } else { "▸" };
+    let suffix = if count > 0 {
+        format!(" ({count})")
+    } else {
+        String::new()
+    };
+    let label = if sections.pool_failed {
+        (if drawer.width >= 17 {
+            "Refresh failed"
+        } else {
+            "Retry"
+        })
+        .to_owned()
+    } else if drawer.width >= 15 + display_width(&suffix) {
+        format!("{arrow} background{suffix}")
+    } else if drawer.width >= 7 + display_width(&suffix) {
+        format!("{arrow} bg{suffix}")
+    } else if count > 0 && drawer.width >= 8 {
+        format!("bg({count})")
+    } else {
+        format!("{arrow} bg")
+    };
+    let body = drawer_title(buffer, drawer, BACKGROUND, &label, "", hits, palette);
+    if sections.pool_failed && !hits.refresh.is_empty() {
+        buffer.set_style(hits.refresh, Style::default().fg(palette.red));
     }
-    if lower {
-        hits.lists[BACKGROUND] = rest;
+    if !body.is_empty() {
+        hits.lists[BACKGROUND] = body;
         if let Some(active) = active {
-            sections.draw_pool(buffer, rest, active, hits, palette);
+            sections.draw_pool(buffer, body, active, hits, palette);
         }
     }
     (spaces, agents, footer)
@@ -640,11 +644,7 @@ pub(in crate::client::shell) fn agent_title(
     hits: &mut ShellHitMap,
 ) {
     let row = hits.sections.headings[AGENTS];
-    let title = label.unwrap_or(if row.width < 11 && hits.sections.pool_capable {
-        "a"
-    } else {
-        "agents"
-    });
+    let title = label.unwrap_or(if row.width < 11 { "a" } else { "agents" });
     heading(
         buffer,
         &mut hits.sections,
@@ -653,15 +653,23 @@ pub(in crate::client::shell) fn agent_title(
         count,
         &config.palette,
     );
-    if config.mouse_capture && !row.is_empty() {
+    if config.mouse_capture && label.is_none() && !row.is_empty() {
         let spare = row
             .right()
             .saturating_sub(hits.sections.title_bounds[AGENTS].right());
-        if label.is_none() && spare >= 1 {
-            hits.agent_sort_toggle = Rect::new(row.right() - 1, row.y, 1, 1);
-        }
-        if hits.sections.pool_capable && spare >= 3 {
-            hits.sections.background_toggle = Rect::new(row.right() - 3, row.y, 1, 1);
+        let (full, short) = match config.agent_panel_sort {
+            crate::config::AgentPanelSortConfig::Spaces => ("grouped", "grp"),
+            crate::config::AgentPanelSortConfig::Priority => ("priority", "pri"),
+        };
+        let order = if spare > display_width(full) {
+            full
+        } else {
+            short
+        };
+        let width = display_width(order);
+        if spare >= width {
+            hits.sections.sort_label = order;
+            hits.agent_sort_toggle = Rect::new(row.right() - width, row.y, width, 1);
         }
     }
 }
@@ -671,69 +679,47 @@ impl ClientShellState {
         let hits = &self.hits.sections;
         let palette = &self.config.palette;
         let style = Style::default().fg(palette.accent);
-        let Some(index) = hits.headings.iter().position(|r| *r == rect) else {
-            if hits.hidden.contains(&rect) {
-                buffer.set_style(rect, style.add_modifier(Modifier::BOLD));
-            } else {
-                buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
-            }
-            return;
-        };
-        buffer.set_style(rect, style);
-        if index == BACKGROUND {
-            if !hits.refresh.is_empty() {
-                put_text(
-                    buffer,
-                    hits.refresh.x,
-                    rect.y,
-                    hits.refresh.width,
-                    if hits.refresh.width == 1 {
-                        "↻"
-                    } else {
-                        " ↻"
-                    },
-                    style.remove_modifier(Modifier::DIM),
+        if let Some(drawer) = hits
+            .drawers
+            .iter()
+            .find(|d| d.x == rect.x && d.y == rect.y && d.width == rect.width)
+        {
+            let style = style.add_modifier(Modifier::BOLD);
+            buffer.set_style(rect, style);
+            if drawer.height >= 3 {
+                buffer.set_style(
+                    Rect::new(drawer.x, drawer.bottom() - 1, drawer.width, 1),
+                    style,
                 );
+            }
+            for x in [drawer.x, drawer.right() - 1] {
+                buffer.set_style(Rect::new(x, drawer.y, 1, drawer.height), style);
             }
             return;
         }
-
+        let Some(index) = hits.headings.iter().position(|r| *r == rect) else {
+            buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
+            return;
+        };
+        buffer.set_style(rect, style);
         let title = hits.title_bounds[index];
         let mut end = rect.right();
-        if index == AGENTS {
-            for (button, glyph) in [
-                (hits.background_toggle, "⇩"),
-                (self.hits.agent_sort_toggle, "⇅"),
-            ] {
-                if button.is_empty() {
-                    continue;
-                }
-                end = end.min(button.x.saturating_sub(1));
-                put_text(buffer, button.x, rect.y, 1, glyph, style);
-                if self
-                    .control_pointer
-                    .is_some_and(|(_, point)| contains(button, point))
-                {
-                    let (hint, short) = if button == hits.background_toggle {
-                        (if rect.width < 18 { "bg" } else { "background" }, "bg")
-                    } else {
-                        match self.config.agent_panel_sort {
-                            crate::config::AgentPanelSortConfig::Spaces => ("grouped", "grp"),
-                            crate::config::AgentPanelSortConfig::Priority => ("priority", "pri"),
-                        }
-                    };
-                    let room = title.x.saturating_sub(rect.x + 1);
-                    let width = display_width(hint);
-                    if width <= room {
-                        put_text(buffer, rect.x, rect.y, room, hint, style);
-                    } else if width <= hits.agent_hint.width {
-                        let gap = hits.agent_hint;
-                        put_text(buffer, gap.right() - width, gap.y, width, hint, style);
-                    } else {
-                        put_text(buffer, rect.x, rect.y, room, short, style);
-                    }
-                    buffer.set_style(button, style.bg(palette.active_row_bg));
-                }
+        let button = self.hits.agent_sort_toggle;
+        if index == AGENTS && !button.is_empty() {
+            end = button.x.saturating_sub(1);
+            put_text(
+                buffer,
+                button.x,
+                rect.y,
+                button.width,
+                hits.sort_label,
+                style,
+            );
+            if self
+                .control_pointer
+                .is_some_and(|(_, point)| contains(button, point))
+            {
+                buffer.set_style(button, style.bg(palette.active_row_bg));
             }
         }
         draw_total(buffer, title, hits.totals[index], end, palette);

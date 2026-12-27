@@ -28,12 +28,13 @@ CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 HEADINGS = ("spaces", "agents", "background")
 HINT = r"Release to (?:hide|background)"
 WIDTH = 36
+DIVIDER_ROW = 24  # Default split of the 45-row fixture, independent of +.
 TAB_ROW = 2  # One-based tmux rows, below the desktop frame in the 145x45 fixture.
 
 
 def title(name, count=None):
     if name == "background":
-        return r"(?-i:\bbackground\b(?= *[─↻]| +\(\d+\)))"
+        return r"(?-i:(?<!Release to )\bbackground\b(?! pool))"
     if name == "hidden":
         count = count if count is not None else r"\d+"
     suffix = "" if count is None else rf" \({count}\)"
@@ -165,12 +166,12 @@ class Probe:
         self.expect("baseline", lambda: self.normal() and not self.has(r"▾|▸|⇩|⇅|↻", "side")
                     and self.has("Cargo", "tabs")
                     and self.has("JOB-READY", "body"), timeout=20)
-        self.add = self.point(r"\+", "spaces")
-        center, add_y = self.add
+        center, _ = self.point(r"\+", "spaces")
         rule_x, rule_y = self.point("─{8,}", "spaces")
-        require(rule_y == add_y + 1, "add must sit directly above the divider")
+        require(rule_y == DIVIDER_ROW, f"unexpected divider row {rule_y}")
         self.left = rule_x - 1
         self.right = self.left + len(re.match("─+", self.rows[rule_y - 1][self.left:])[0])
+        require(self.add_after(2), "expected + immediately after both workspaces")
         for name in HEADINGS[:2]:
             x, y = self.point(title(name), "side")
             require(self.line(y) == name, f"unexpected resting {name} controls")
@@ -278,8 +279,21 @@ class Probe:
         sections = json.loads(paths[0].read_text()).get("sections", {})
         return sections.get("expanded_hidden") == [spaces, agents]
 
-    def fixed_add(self):
-        return self.hits(r"\+", "spaces") == [self.add]
+    def add_after(self, visible, *, compact=False):
+        # The two plain directories in this fixture each occupy one row.
+        # Ignore names repeated inside Hidden, drag cues and the Agent list.
+        first = 3 if compact else 4
+        buttons = self.hits(r"\+", "side" if compact else "spaces")
+        if len(buttons) != 1:
+            return False
+        x, y = buttons[0]
+        return (y == first + visible and abs(x - (self.left + self.right + 1) / 2) <= 1
+                and all(re.search(r"\b(Alpha|Bravo)\b", self.line(i)) for i in range(first, y)))
+
+    def divider_at(self, y):
+        headings = self.hits(title("agents"), "side")
+        return (len(headings) == 1 and headings[0][1] == y + 1
+                and self.line(y) in ("─" * (self.right - self.left), "━" * (self.right - self.left)))
 
     def heading(self, name, count, folded=False, hovered=False):
         hits = self.hits(title(name), "side")
@@ -295,11 +309,7 @@ class Probe:
                 return True
             return (re.search(rf"\b{name} \({count}\)", row) is not None
                     and re.findall(r"\d+", row) == [str(count)])
-        if folded:
-            refresh = "↻[ ─]*" if hovered else ""
-            return re.fullmatch(rf"[ ─]*▸ background \({count}\)[ ─]*{refresh}",
-                                row[self.left:]) is not None
-        return ruled_pool(self, count) is not None
+        return ruled_pool(self, count, folded) is not None
 
     def normal(self):
         return (self.heading("spaces", 2) and self.heading("agents", 1)
@@ -308,7 +318,8 @@ class Probe:
                 and self.has("mock", "agents") and not self.has(title("hidden"), "side")
                 and not self.has(HINT, "side") and not self.has(r"\bEmpty\b", "side"))
 
-    def expect(self, stage, condition=lambda: True, timeout=6):
+    def expect(self, stage, condition=lambda: True, timeout=6, *, settle=False):
+        stable = None
         deadline = time.monotonic() + timeout
         while True:
             raw = self.tmux("capture-pane", "-ep", "-t", "ui")
@@ -316,6 +327,16 @@ class Probe:
             self.rows = text.splitlines()
             self.ansi = raw.splitlines()
             passed = condition()
+            if settle:
+                # Require the final condition and unchanged sidebar geometry across
+                # the transition. Ignore unrelated PTY output and animated colors.
+                view = self.hits(r"[╭╮╰╯│▸▾↻+]", "side")
+                now = time.monotonic()
+                if not passed:
+                    stable = None
+                elif stable is None or stable[0] != view:
+                    stable = (view, now)
+                passed = stable is not None and now - stable[1] >= .2
             if passed or time.monotonic() >= deadline:
                 self.seq += 1
                 stem = f"{self.seq:02}-{stage}"
@@ -341,8 +362,7 @@ class Probe:
         button = 8 if alt else 0
         self.log("drag", start=start, end=end, alt=alt)
         self.send(f"\033[<{button};{x};{y}M\033[<{button + 32};{u};{v}M")
-        time.sleep(.15)
-        self.expect("dragging")
+        self.expect("dragging", settle=True)
         self.send(f"\033[<{button};{u};{v}m")
 
     def motion(self, point, held=False):
@@ -363,12 +383,11 @@ class Probe:
         x, y = start
         self.log("press", point=start, action=action)
         self.send(f"\033[<0;{x};{y}M")
-        time.sleep(.15)
-        self.expect("pressed", existing or self.normal)
+        self.expect("pressed", existing or self.normal, settle=True)
         self.motion(outside, held=True)
 
         def zones():
-            if not self.fixed_add():
+            if not self.add_after(1 if existing else 2):
                 return False
             names = self.hits(rf"↓ +{label}\b", "side")
             actions = ["hide"] if section == "spaces" else ["hide", "background"]
@@ -376,7 +395,7 @@ class Probe:
                 return False
             for verb in actions:
                 cue = self.hits(rf"(?-i:Release to {verb}\b)", "side")
-                if len(cue) != 1 or not any(row == cue[0][1] + 1 for _, row in names):
+                if len(cue) != 1 or not drag_frame(self, cue[0][1], verb, names):
                     return False
             if dest is not None and self.hits("Bravo", "spaces") != [dest]:
                 return False
@@ -385,17 +404,26 @@ class Probe:
         self.expect("drag-outside", zones)
         point = self.point(prompt, "side")
         idle = self.cue_style(point)
+        others = {pos: self.cue_style(pos) for pos in self.hits(HINT, "side") if pos != point}
         self.motion(point, held=True)
         self.expect("release-" + action, lambda: zones() and self.hits(prompt, "side") == [point]
-                    and self.cue_style(point) != idle)
+                    and self.cue_style(point) != idle
+                    and all(self.cue_style(pos) == style for pos, style in others.items()))
         return point, outside, idle
 
-    def cue_style(self, point, label="Release to "):
-        # Compare only the SGR runs leading up to the cue. The pane to its
-        # right can repaint independently while the mouse is held down.
-        _, y = point
-        prefix = self.ansi[y - 1].split(label, 1)[0]
-        return CSI.findall(prefix)
+    def cue_style(self, point):
+        # Only compare SGR runs through this sidebar cell. The outer frame may
+        # use the same glyph and the pane to the right repaints independently.
+        x, y = point
+        row = self.ansi[y - 1]
+        runs = []
+        offset = 0
+        for match in CSI.finditer(row):
+            if match.start() - offset >= x:
+                break
+            runs.append(match[0])
+            offset += len(match[0])
+        return runs
 
     def menu(self, point, action):
         self.click(point, button=2)
@@ -427,17 +455,38 @@ class Probe:
 def controls(p, narrow=False):
     resting = p.point(title("agents"), "side")
     _, y = resting
+    order = r"(?:grouped|priority|grp|pri)" if narrow else r"(?:grouped|priority)"
     p.motion(resting)
 
     def visible():
+        row = p.line(y)
         return (p.hits(title("agents"), "side") == [resting]
-                and p.hits("⇩", "side") == [(p.right - 2, y)]
-                and p.hits("⇅", "side") == [(p.right, y)]
-                and not re.search(r"[▸▾]", p.line(y))
-                and ("(" not in p.line(y) if narrow else p.heading("agents", 1, hovered=True)))
+                and not re.search(r"[▸▾⇩⇅]", row)
+                and re.search(rf"\bagents(?: \(1\))? +{order}$", row) is not None
+                and p.rows[y - 1][p.right - 1:p.right].isalpha()
+                and ("(" not in row if narrow else p.heading("agents", 1, hovered=True)))
 
     p.expect("agent-controls", visible)
-    return (p.right - 2, y), (p.right, y)
+    return p.point(rf"\b{order}\b", "side"), p.line(y).split()[-1]
+
+
+def sort_roundtrip(p, away, narrow=False):
+    point, initial = controls(p, narrow)
+    for changed in (True, False):
+        p.click(point)
+        p.motion(away)
+        p.expect("order-dismiss", lambda: not p.has(r"\b(grouped|priority|grp|pri)\b|⇩|⇅", "side")
+                 and p.has("mock", "side"))
+        point, current = controls(p, narrow)
+        require((current.startswith("p") != initial.startswith("p")) == changed,
+                f"unexpected sort transition {initial} to {current}")
+    p.motion(away)
+    p.expect("leave-controls", lambda: not p.has(r"\b(grouped|priority|grp|pri)\b|⇩|⇅", "side"))
+
+
+def open_pool(p, away):
+    p.menu(p.point(title("agents"), "side"), r"(?-i:Background pool\.\.\.)")
+    p.motion(away)
 
 
 def fold(p):
@@ -450,23 +499,10 @@ def fold(p):
                  and p.heading(name, count, hovered=True))
         p.click(resting)
         p.motion(away)
-        p.expect("still-open-" + name, lambda: p.normal() and p.fixed_add()
+        p.expect("still-open-" + name, lambda: p.normal() and p.add_after(2)
                  and p.hits(marker, name) == [entry] and p.has("JOB-READY", "body")
                  and p.line(resting[1]) == name)
-    _, sort = controls(p)
-    p.motion(sort)
-    order = r"\b(?:grouped|priority)\b"
-    p.expect("order-tip", lambda: p.has(order, "side"))
-    previous = "grouped" if p.has("grouped", "side") else "priority"
-    p.click(sort)
-    p.motion(away)
-    p.expect("order-dismiss", lambda: p.normal() and not p.has(order))
-    _, sort = controls(p)
-    p.motion(sort)
-    p.expect("order-changed", lambda: p.has("priority" if previous == "grouped" else "grouped", "side"))
-    p.click(sort)
-    p.motion(away)
-    p.expect("leave-controls", lambda: p.normal() and not p.has(r"⇩|⇅", "side"))
+    sort_roundtrip(p, away)
     background(p, False, exercise="fold")
 
 
@@ -475,7 +511,7 @@ def divider(p, empty=False):
         # The lower handle shares its row with the title. Grab the trailing rule.
         top = p.hits("[━─]{8,}", "spaces")
         lower = p.hits(title("background"), "side")
-        if len(top) != 1 or len(lower) != 1:
+        if len(top) != 1 or len(lower) != 1 or not p.add_after(2):
             return []
         _, y = lower[0]
         header = ruled_pool(p, 0 if empty else 1)
@@ -486,15 +522,15 @@ def divider(p, empty=False):
         return [(top[0][0] + 5, top[0][1]), (p.left + 1 + (start + end) // 2, y)]
 
     initial = positions()
-    require(len(initial) == 2, f"expected two separators, got {initial}")
+    require(len(initial) == 2 and p.divider_at(DIVIDER_ROW), f"unexpected separators {initial}")
     for index, (x, y) in enumerate(initial):
         if empty and index == 0:
             continue
         if index == 0:
-            idle = p.cue_style((x, y), "─")
+            idle = p.cue_style((x, y))
             p.motion((x, y))
             p.expect("hover-divider", lambda: positions() == initial
-                     and p.cue_style((x, y), "─") != idle)
+                     and p.cue_style((x, y)) != idle)
         p.drag((x, y), (x, y - 3))
         p.motion(p.point("Alpha", "spaces"))
         p.expect(f"resize-{index}", lambda: len(positions()) == 2
@@ -507,29 +543,66 @@ def divider(p, empty=False):
                  and (empty_pool(p) if empty else p.has("mock", "background")))
 
 
-def drawer(p, section, count, height=0):
+def framed(p, top, bottom):
+    # Compare the untrimmed rows. Both outer gutters must stay clear.
+    width = p.right - p.left - 2
+    if not 1 <= top <= bottom <= len(p.rows):
+        return False
+    rows = [row[p.left:p.right] for row in p.rows[top - 1:bottom]]
+    if not re.fullmatch(rf" ╭.{{{width - 2}}}╮ ", rows[0]):
+        return False
+    return top == bottom or (
+        bottom >= top + 2 and rows[-1] == " ╰" + "─" * (width - 2) + "╯ "
+        and all(re.fullmatch(rf" │.{{{width - 2}}}│ ", row) for row in rows[1:-1]))
+
+
+def drag_frame(p, y, action, names):
+    top = next((i for i in range(y, 0, -1) if p.line(i).startswith("╭")), None)
+    bottom = next((i for i in range(y + 1, len(p.rows) + 1) if p.line(i).startswith("╰")), None)
+    label = "hidden" if action == "hide" else "background"
+    return (top is not None and bottom is not None and top < y < bottom
+            and (bottom == top + 2 or (y + 1 < bottom and any(row == y + 1 for _, row in names)))
+            and re.fullmatch(rf"╭─ {label} ─+╮", p.line(top)) is not None
+            and framed(p, top, bottom))
+
+
+def drawer(p, section, count, height=0, *, split=DIVIDER_ROW):
     headers = p.hits(title("hidden", count), section)
-    if len(headers) != 1 or not p.fixed_add():
+    visible = 2 - count if section == "spaces" else 2
+    if len(headers) != 1 or not p.add_after(visible) or not p.divider_at(split):
         return False
     _, y = headers[0]
-    row = p.line(y)
     bottom = y + height + 1 if height else y
-    boundary = p.add[1] if section == "spaces" else len(p.rows)
-    if bottom != boundary - 2 or p.line(bottom + 1):
-        return False
-    if not height:
-        return f"▸ hidden ({count})" in row and "─" in row and "╭" not in row
-    width = p.right - p.left - 4
-    return (f"▾ hidden ({count})" in row and row.startswith("╭") and row.endswith("╮")
-            and p.rows[y - 1][p.left:p.right] == "  " + row + "  "
-            and p.line(bottom) == "╰" + "─" * (width - 2) + "╯"
-            and all(p.line(i).startswith("│") and p.line(i).endswith("│")
-                    for i in range(y + 1, bottom)))
+    boundary = split if section == "spaces" else len(p.rows)
+    arrow = "▾" if height else "▸"
+    gap = boundary - bottom - 1
+    return (gap == 1 and not p.line(bottom + 1)
+            and framed(p, y, bottom)
+            and re.fullmatch(rf"╭─ {arrow} hidden \({count}\)(?: ●)?(?: \?)? ─+╮", p.line(y))
+            is not None)
+
+
+def hover_frame(p, point, bottom, label, visible, away):
+    # Sample the leading edge on every row, including the lower corners.
+    def styles():
+        return [p.cue_style(point)] + [
+            p.cue_style((p.left + 2, y))
+            for y in range(point[1], bottom + 1)
+        ]
+
+    p.motion(away)
+    p.expect("idle-" + label, visible, settle=True)
+    idle = styles()
+    p.motion(point)
+    p.expect("hover-" + label, lambda: visible() and all(a != b for a, b in zip(idle, styles())))
+    p.motion(away)
+    p.expect("leave-" + label, lambda: visible() and styles() == idle)
 
 
 def reveal(p, section, label):
     hidden = title("hidden", 1)
-    p.click(p.point(hidden, section))
+    folded_x, folded_y = p.point(hidden, section)
+    p.click((folded_x, folded_y))
 
     def expanded():
         height = 1 if section == "spaces" else 2
@@ -541,13 +614,11 @@ def reveal(p, section, label):
                 and (section == "spaces" or p.has(r"Alpha +· +Cargo", section))
                 and not p.has(r"\bLocal\b", section))
 
-    p.expect("reveal", lambda: expanded() and p.saved_drawers(section == "spaces", section == "agents"))
+    p.expect("reveal", lambda: expanded() and p.saved_drawers(section == "spaces", section == "agents"),
+             settle=True)
     point = p.point(hidden, section)
-    idle = p.cue_style(point, "hidden")
-    p.motion(point)
-    p.expect("hover-hidden", lambda: expanded() and p.cue_style(point, "hidden") != idle)
-    p.motion(p.point(label, section))
-    p.expect("leave-hidden", lambda: expanded() and p.cue_style(point, "hidden") == idle)
+    require(point[0] == folded_x and point[1] < folded_y, "hidden heading shifted")
+    hover_frame(p, point, folded_y, "hidden", expanded, (60, 4))
 
 
 def hide(p, section, drag=False, double=False):
@@ -565,25 +636,26 @@ def hide(p, section, drag=False, double=False):
     away = workspace or double
     p.expect("hidden", lambda: drawer(p, section, 1) and "●" in p.line(p.point(hidden, section)[1])
              and not p.has(label, section) and not p.has("mock", "agents")
-             and p.heading("agents", 1) and p.heading("spaces", 2) and p.fixed_add()
+             and p.heading("agents", 1) and p.heading("spaces", 2)
              and p.has("DEST-READY" if away else "JOB-READY", "body")
              and p.has("JOB-READY", "body") != away and not p.has(HINT, "side"))
     p.check("while-hidden")
     heading = p.point(title(section), "side")
     p.motion(heading)
-    p.expect("hover-with-hidden", lambda: p.hits(title(section), "side") == [heading] and p.fixed_add()
+    p.expect("hover-with-hidden", lambda: p.hits(title(section), "side") == [heading]
+             and drawer(p, section, 1)
              and p.heading(section, 2 if workspace else 1, hovered=True))
     reveal(p, section, label)
     if drag:
         p.drag(p.point(label, section), p.point(title(section), "side"))
     elif double:
         p.click(p.point(label, section))
-        time.sleep(.45)
+        time.sleep(.45)  # Separate the single click from the intentional double-click.
         p.expect("single-click", lambda: p.has(hidden, section) and p.has("DEST-READY", "body"))
         p.click(p.point(label, section), times=2)
     else:
         p.menu(p.point(label, section), r"\bUnhide\b(?! all)")
-    p.expect("restored", lambda: p.normal() and p.fixed_add()
+    p.expect("restored", lambda: p.normal() and p.add_after(2)
              and (not double or p.has("JOB-READY", "body")))
     if double:
         state = p.snapshot("restored-focus")
@@ -596,7 +668,7 @@ def hide_second(p):
     p.menu(p.point("Bravo", "spaces"), r"\bHide\b")
 
     def first_only():
-        return (p.fixed_add() and p.heading("spaces", 2) and drawer(p, "spaces", 1)
+        return (p.heading("spaces", 2) and drawer(p, "spaces", 1)
                 and not p.has("Bravo", "spaces") and p.has("Alpha", "spaces")
                 and p.has("mock", "agents") and p.has("JOB-READY", "body")
                 and not p.has(HINT, "side"))
@@ -604,13 +676,13 @@ def hide_second(p):
     p.expect("first-hidden", first_only)
     point, _, _ = p.target("spaces", "hide", existing=first_only)
     p.tmux("send-keys", "-t", "ui", "Escape")
-    p.expect("cancel-second", first_only)
+    p.expect("cancel-second", first_only, settle=True)
     p.release(point)
     p.check("cancel-second")
-    p.expect("first-retained", first_only)
+    p.expect("first-retained", first_only, settle=True)
     reveal(p, "spaces", "Bravo")
     p.click(p.point(hidden, "spaces"))
-    p.expect("refold-hidden", lambda: first_only() and p.saved_drawers(False, False))
+    p.expect("refold-hidden", lambda: first_only() and p.saved_drawers(False, False), settle=True)
     reveal(p, "spaces", "Bravo")
 
     def positions(count, *labels):
@@ -636,27 +708,29 @@ def hide_second(p):
     p.expect("both-hidden", lambda: positions(2, "Alpha", "Bravo")
              and p.heading("agents", 1) and not p.has("mock", "agents"))
     p.check("both-hidden")
-    # Seven Space rows leave room for one framed entry, the gap and +.
-    original = p.add
+    # The empty main list keeps + on row 4 even with only one restore row.
     x = p.left + 3
-    p.drag((x, original[1] + 1), (x, 9))
-    p.add = (original[0], 8)
-    p.expect("scroll-window", lambda: drawer(p, "spaces", 2, 1)
-             and len(p.hits("Alpha|Bravo", "spaces")) == 1)
+    p.drag((x, DIVIDER_ROW), (x, 9))
+
+    def one_visible():
+        entries = p.hits("Alpha|Bravo", "spaces")
+        return (drawer(p, "spaces", 2, 1, split=9) and len(entries) == 1
+                and entries[0][1] == p.point(title("hidden", 2), "spaces")[1] + 1)
+
+    p.expect("scroll-window", one_visible, settle=True)
     row = p.point("Alpha|Bravo", "spaces")[1]
     first = p.line(row)
     for button, stage in ((65, "down"), (64, "up")):
         p.send(f"\033[<{button};{x + 4};{row}M")
-        p.expect("scroll-" + stage, lambda: drawer(p, "spaces", 2, 1)
-                 and len(p.hits("Alpha|Bravo", "spaces")) == 1
+        p.expect("scroll-" + stage, lambda: one_visible()
+                 and p.point("Alpha|Bravo", "spaces")[1] == row
                  and (p.line(row) == first) == (button == 64))
     p.click((x, 9), times=2)
-    p.add = original
     p.expect("scroll-reset", lambda: positions(2, "Alpha", "Bravo"))
     p.drag(p.point("Alpha", "spaces"), p.point(title("spaces"), "side"))
     p.expect("second-restored", lambda: positions(1, "Bravo") and p.has("mock", "agents"))
     p.menu(p.point("Bravo", "spaces"), r"\bUnhide\b(?! all)")
-    p.expect("both-restored", lambda: p.normal() and p.fixed_add() and p.has("JOB-READY", "body"))
+    p.expect("both-restored", lambda: p.normal() and p.add_after(2) and p.has("JOB-READY", "body"))
 
 
 def cancel(p):
@@ -671,40 +745,36 @@ def cancel(p):
             p.tmux("send-keys", "-t", "ui", "Escape")
             p.expect("escaped", p.normal)
             p.release(point)
-        time.sleep(.25)
         stage = f"cancel-{section}-{action}"
-        p.expect(stage, lambda: p.normal() and p.has("JOB-READY", "body"))
+        p.expect(stage, lambda: p.normal() and p.add_after(2) and p.has("JOB-READY", "body"),
+                 settle=True)
         p.check(stage)
 
 
 def compact(p):
     # Shrink the sidebar itself. Resizing only the terminal keeps the saved width.
-    x, y = p.right + 1, p.add[1] - 2
+    x, y = p.right + 1, DIVIDER_ROW - 3
     p.drag((x, y), (19, y))
     p.right = 18
     p.tmux("resize-window", "-t", "ui", "-x", "80", "-y", "45")
-    p.expect("narrow", lambda: p.hits("─{8,}", "spaces") == [(p.left + 1, p.add[1] + 1)]
-             and p.rows[p.add[1]][p.left:18] == "─" * (18 - p.left) and p.rows[p.add[1]][18:19] != "─"
-             and p.has("mock", "agents"))
-    button, _ = controls(p, narrow=True)
-    p.motion(button)
-    p.expect("narrow-tip", lambda: p.has(r"\bbg\b", "side") and p.has("⇅", "side"))
-    p.click(button)
+    p.expect("narrow", lambda: p.divider_at(DIVIDER_ROW) and p.add_after(2)
+             and p.rows[DIVIDER_ROW - 1][18:19] != "─" and p.has("mock", "agents"))
+    sort_roundtrip(p, (60, 4), narrow=True)
+    open_pool(p, (60, 4))
+    p.expect("narrow-empty", lambda: empty_pool(p, narrow=True) and p.add_after(2), settle=True)
+    p.click(p.point(title("bg"), "side"))
     p.motion((60, 4))
-    p.expect("narrow-empty", lambda: p.has("Drag an", "background")
-             and p.has("agent here", "background") and p.has("↻", "side"))
-    p.click(p.point(title("background"), "side"))
-    p.motion((60, 4))
-    p.expect("narrow-closed", lambda: p.heading("background", 0) and not p.has("Drag an", "side"))
+    p.expect("narrow-closed", lambda: p.heading("background", 0)
+             and not p.has(title("bg"), "side") and not p.has("Drag an", "side"),
+             settle=True)
     p.drag((19, y), (x, y))
     p.right = x - 1
     p.tmux("resize-window", "-t", "ui", "-x", "145", "-y", "45")
-    p.expect("wide", lambda: p.normal() and p.fixed_add() and p.line(p.add[1] + 1)
-             == "─" * (p.right - p.left))
+    p.expect("wide", lambda: p.normal() and p.add_after(2) and p.divider_at(DIVIDER_ROW))
 
     def visible():
         return (len(p.rows) == 9 and re.fullmatch(r"spaces +agents", p.line(2))
-                and p.has("Alpha", "side") and p.has("Bravo", "side")
+                and p.add_after(2, compact=True) and p.has("Alpha", "side") and p.has("Bravo", "side")
                 and p.has("mock", "side") and not p.has(r"\bbackground\b", "side"))
 
     p.tmux("resize-window", "-t", "ui", "-x", "145", "-y", "9")
@@ -713,19 +783,21 @@ def compact(p):
         p.click(p.point(title(name), "side"))
         p.motion((60, 4))
         p.expect("compact-open-" + name, visible)
-    button, _ = controls(p, narrow=True)
-    p.click(button)
-    p.motion((60, 4))
-    p.expect("compact-empty", lambda: empty_pool(p) and p.has("mock", "side"))
+    sort_roundtrip(p, (60, 4), narrow=True)
+    open_pool(p, (60, 4))
+    p.expect("compact-empty", lambda: empty_pool(p) and p.has("mock", "side")
+             and p.add_after(1, compact=True), settle=True)
     p.click(p.point(title("background"), "side"))
     p.motion((60, 4))
-    p.expect("compact-closed", visible)
+    p.expect("compact-closed", visible, settle=True)
     p.tmux("resize-window", "-t", "ui", "-x", "145", "-y", "45")
-    p.expect("full-size", lambda: len(p.rows) == 45 and p.normal() and p.has("JOB-READY", "body"))
+    p.expect("full-size", lambda: len(p.rows) == 45 and p.normal() and p.add_after(2)
+             and p.divider_at(DIVIDER_ROW) and p.has("JOB-READY", "body"))
 
 
 def menus(p):
     for name, position, labels in (
+        ("agents-heading", p.point(title("agents"), "side"), (r"Background pool\.\.\.",)),
         ("workspace", p.point("Bravo", "spaces"),
          ("Rename", "Close", r"\bHide\b", r"Background pool\.\.\.")),
         ("tab", p.point("Cargo", "tabs"),
@@ -745,8 +817,7 @@ def menus(p):
 def move(p, tab):
     point = p.point("Cargo", "tabs") if tab else p.point("mock", "agents")
     p.drag(point, p.point("Alpha", "spaces"))
-    time.sleep(.25)
-    p.expect("same-space", lambda: p.normal() and p.has("JOB-READY", "body"))
+    p.expect("same-space", lambda: p.normal() and p.has("JOB-READY", "body"), settle=True)
     p.check("cancelled")
     p.drag(point, p.point("Bravo", "spaces"))
     p.expect("destination", lambda: p.has("Bravo +· +Cargo", "agents")
@@ -781,44 +852,58 @@ def move_pane(p):
             "Bravo did not receive workspace focus")
 
 
-def ruled_pool(p, count):
+def ruled_pool(p, count, folded=False):
     headings = p.hits(title("background"), "side")
     if len(headings) != 1:
         return None
     _, y = headings[0]
-    label = rf"▾ background \({count}\)" if count else "background"
-    return re.fullmatch(rf" *─{{2,}} +{label} +(?P<handle>─{{5,}}) *↻ *",
+    bottom = len(p.rows) - 1
+    if folded != (y == bottom) or not framed(p, y, bottom):
+        return None
+    arrow = "▸" if folded else "▾"
+    label = rf"background \({count}\)" if count else "background"
+    return re.fullmatch(rf" ╭─ {arrow} {label} (?P<handle>─+)↻╮ ",
                         p.rows[y - 1][p.left:p.right])
 
 
-def empty_pool(p):
+def empty_pool(p, narrow=False):
+    headings = p.hits(title("bg" if narrow else "background"), "side")
+    if len(headings) != 1:
+        return False
+    _, y = headings[0]
+    if narrow:
+        # The 13-column sidebar leaves nine cells between the frame sides.
+        bottom = len(p.rows) - 1
+        return (bottom >= y + 4 and framed(p, y, bottom)
+                and p.line(y) == "╭─ ▾ bg ─↻╮"
+                and [p.line(i)[1:-1].strip() for i in range(y + 1, y + 4)]
+                == ["Drag an", "agent", "here"])
     hint = "Drag an agent here"
-    rows = p.hits(hint, "background")
-    return ruled_pool(p, 0) is not None and len(rows) == 1 and p.line(rows[0][1]) == hint
+    if len(p.rows) == 9 and y == len(p.rows) - 2:
+        # A two-row fallback has no room for a separate bottom border.
+        return (re.fullmatch(r"╭─ ▾ background ─+↻╮", p.line(y)) is not None
+                and re.fullmatch(rf"│ *{hint} *│", p.line(y + 1)) is not None)
+    return ruled_pool(p, 0) is not None and len(p.hits(hint, "background")) == 1
 
 
 def exercise_empty(p):
     away = p.point("JOB-READY", "body")
     for stage in ("open", "reopen"):
-        button, _ = controls(p)
-        p.motion(button)
-        p.expect("background-tip", lambda: p.has(r"\bbackground\b", "side")
-                 and not p.has("Drag an agent", "side"))
-        p.click(button)
-        p.motion(away)
-        p.expect(stage + "-empty", lambda: empty_pool(p) and p.fixed_add())
+        open_pool(p, away)
+        p.expect(stage + "-empty", lambda: empty_pool(p) and p.add_after(2), settle=True)
         if stage == "open":
             divider(p, empty=True)
-            x, y = p.point(title("background"), "side")
-            p.motion((x, y))
-            p.expect("hover-empty", lambda: empty_pool(p) and p.hits("↻", "side") == [(p.right, y)])
-            p.click((p.right, y))
+            point = p.point(title("background"), "side")
+            idle = p.cue_style(point)
+            p.motion(point)
+            p.expect("hover-empty", lambda: empty_pool(p) and p.cue_style(point) != idle)
+            p.click(p.point("↻", "side"))
             p.motion(away)
-            time.sleep(.4)
-            p.expect("refreshed-open", lambda: empty_pool(p) and p.fixed_add())
+            p.expect("refreshed-open", lambda: empty_pool(p) and p.add_after(2), settle=True)
         p.click(p.point(title("background"), "side"))
         p.motion(away)
-        p.expect(stage + "-fold-empty", lambda: p.normal() and not p.has(r"\bbackground\b", "side"))
+        p.expect(stage + "-fold-empty", lambda: p.normal() and not p.has(r"\bbackground\b", "side"),
+                 settle=True)
     p.check("still-empty")
 
 
@@ -838,7 +923,7 @@ def background(p, drag, exercise=None):
                 and not p.has("JOB-READY", "body") and not p.has(HINT, "side"))
 
     p.motion(away)
-    p.expect("pooled", lambda: pooled() and not p.has("Drag an agent", "side"))
+    p.expect("pooled", lambda: pooled() and not p.has("Drag an agent", "side"), settle=True)
     require(p.point(title("background"), "side")[1] < len(p.rows) - 1, "pool did not grow")
     if exercise == "fold":
         agents = p.point(title("agents"), "side")
@@ -848,28 +933,34 @@ def background(p, drag, exercise=None):
         p.motion(away)
         p.expect("empty-agents-open", lambda: pooled() and p.line(agents[1]) == "agents")
         resting = p.point(title("background"), "side")
-        p.motion(resting)
-        p.expect("hover-background", lambda: p.hits(title("background"), "side") == [resting]
-                 and pooled())
+        hover_frame(p, resting, len(p.rows) - 1, "background", pooled, away)
         p.click(resting)
         p.motion(away)
 
-        def folded(hovered=False):
-            return (p.heading("background", 1, folded=True, hovered=hovered)
+        def folded():
+            return (p.heading("background", 1, folded=True)
                     and p.point(title("background"), "side")[1] == len(p.rows) - 1
-                    and len(p.hits("↻", "side")) == int(hovered)
+                    and len(p.hits("↻", "side")) == 1
                     and not p.has(short, "background"))
 
-        p.expect("fold-background", folded)
-        p.motion(p.point(title("background"), "side"))
-        p.expect("hover-folded-background", lambda: folded(hovered=True))
+        p.expect("fold-background", folded, settle=True)
+        require(p.point(title("background"), "side")[0] == resting[0], "pool heading shifted")
+        point = p.point(title("background"), "side")
+        idle = p.cue_style(point)
+        p.motion(point)
+        p.expect("hover-folded-background", lambda: folded() and p.cue_style(point) != idle)
         p.click(p.point("↻", "side"))
         p.motion(away)
-        time.sleep(.4)
-        p.expect("refreshed-folded-background", folded)
+        p.expect("refreshed-folded-background", folded, settle=True)
         p.click(p.point(title("background"), "side"))
         p.motion(away)
-        p.expect("reopen-background", pooled)
+        p.expect("reopen-background", lambda: pooled() and p.point(title("background"), "side") == resting,
+                 settle=True)
+        p.click(resting)
+        p.motion(away)
+        p.expect("refold-background", folded, settle=True)
+        open_pool(p, away)
+        p.expect("menu-reopen-background", pooled, settle=True)
     elif exercise == "divider":
         divider(p)
     state = p.snapshot("pooled")

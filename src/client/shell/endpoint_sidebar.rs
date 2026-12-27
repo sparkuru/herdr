@@ -1,4 +1,4 @@
-use super::render::{display_width, put_right_text, put_text, ShellRenderState};
+use super::render::{display_width, put_right_text, put_text, render_add_button, ShellRenderState};
 use super::*;
 
 fn collapsed_groups_for_endpoint<'a>(
@@ -580,37 +580,32 @@ pub(super) fn render_expanded(
         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
     }
 
-    if config.mouse_capture && !workspace_area.is_empty() && menu_in_activity {
-        super::sidebar::render_new_workspace_button(buffer, workspace_area, hits, palette);
-    } else if config.mouse_capture && !workspace_area.is_empty() {
-        let footer_y = workspace_area.bottom().saturating_sub(1);
-        let label = format!(" + · {}", active_endpoint_label(state));
+    let mut add = super::sidebar::workspace_add_row(hits, workspace_area);
+    if config.mouse_capture && !add.is_empty() && menu_in_activity {
+        hits.new_workspace = add;
+        render_add_button(buffer, hits.new_workspace, palette);
+    } else if config.mouse_capture && !add.is_empty() {
         let attention = active_snapshot.is_some_and(super::global_menu::global_menu_attention);
-        let width = if attention { 8 } else { 6 }.min(workspace_area.width);
-        hits.new_workspace = Rect::new(
-            workspace_area.x,
-            footer_y,
-            display_width(&label).min(workspace_area.width - width),
-            u16::from(workspace_area.height > 0),
-        );
-        put_text(
-            buffer,
-            workspace_area.x,
-            footer_y,
-            hits.new_workspace.width,
-            &label,
-            Style::default().fg(palette.overlay0),
-        );
-        hits.global_launcher = Rect::new(
-            workspace_area.right().saturating_sub(width),
-            footer_y,
-            width,
-            1,
-        );
+        hits.global_launcher =
+            super::sidebar::workspace_launcher(workspace_area, &mut add, attention);
+        hits.new_workspace = add;
+        if add.width < 3 {
+            render_add_button(buffer, add, palette);
+        } else {
+            let label = format!(" + · {}", active_endpoint_label(state));
+            put_text(
+                buffer,
+                add.x,
+                add.y,
+                add.width,
+                &label,
+                Style::default().fg(palette.overlay0),
+            );
+        }
         put_right_text(
             buffer,
-            workspace_area,
-            footer_y,
+            hits.global_launcher,
+            hits.global_launcher.y,
             if attention { "● menu" } else { "menu" },
             Style::default().fg(if attention {
                 palette.accent

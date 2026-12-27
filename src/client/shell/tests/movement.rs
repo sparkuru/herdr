@@ -46,7 +46,7 @@ fn mouse(kind: MouseEventKind, r: Rect) -> RawInputEvent {
     assert!(!r.is_empty());
     RawInputEvent::Mouse(MouseEvent {
         kind,
-        column: r.x + 1,
+        column: r.x + u16::from(r.width > 1),
         row: r.y,
         modifiers: KeyModifiers::NONE,
     })
@@ -473,6 +473,20 @@ fn movement_drag_zones_follow_pointer_without_shifting_existing_destinations() {
                 " background "
             };
             assert!(rows[usize::from(zone.y)].contains(title));
+            assert_eq!(zone.x, state.hits.agent_body.x + 1);
+            assert_eq!(zone.right() + 1, state.hits.agent_body.right());
+            for (x, y, symbol) in [
+                (zone.x, zone.y, "╭"),
+                (zone.right() - 1, zone.y, "╮"),
+                (zone.x, zone.bottom() - 1, "╰"),
+                (zone.right() - 1, zone.bottom() - 1, "╯"),
+            ] {
+                assert_eq!(buffer[(x, y)].symbol(), symbol);
+                assert_eq!(
+                    buffer[(x, y)].fg == state.config.palette.accent,
+                    target == zone
+                );
+            }
             let y = (zone.y..zone.bottom())
                 .find(|y| rows[usize::from(*y)].contains(hint))
                 .expect("visible release prompt");
@@ -574,4 +588,24 @@ fn movement_short_agent_drawer_keeps_background_drop_distinct_from_hide() {
         .sections
         .prefs
         .hidden(&ClientEndpointId::Local, sections::AGENTS, "pane_1"));
+}
+
+#[test]
+fn movement_drawer_gutters_cancel_hide_and_background() {
+    let mut state = setup();
+    let source = state.hits.agents[0].0;
+    for zone in [
+        state.hits.hide_zone(sections::AGENTS),
+        state.hits.background_zone(),
+    ] {
+        for x in [zone.x - 1, zone.right()] {
+            let gutter = Rect::new(x, zone.y, 1, 1);
+            begin(&mut state, source, zone);
+            state.handle_raw_events(vec![mouse(MouseEventKind::Drag(MouseButton::Left), gutter)]);
+            assert!(state.movement_highlight().is_none());
+            assert!(state.sections.press.as_ref().unwrap().over.is_none());
+            assert!(release(&mut state, gutter).is_empty());
+            assert!(state.sections.prefs.hidden.is_empty());
+        }
+    }
 }

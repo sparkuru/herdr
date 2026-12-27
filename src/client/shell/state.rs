@@ -626,6 +626,11 @@ pub(super) enum ClientContextMenuTarget {
     Picker(Box<organization::Menu>),
     Sidebar(sections::Item),
     Hidden(usize),
+    Agents {
+        endpoint: ClientEndpointId,
+        boot: String,
+        generation: Option<u64>,
+    },
     Pool {
         endpoint: ClientEndpointId,
         boot: String,
@@ -2184,6 +2189,7 @@ impl ClientShellState {
         self.selection_autoscroll_deadline
             .into_iter()
             .chain(self.selection_repaint_deadline)
+            .chain(self.sections.slide_deadline())
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)

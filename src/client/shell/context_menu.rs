@@ -19,6 +19,9 @@ impl ClientContextMenuOverlay {
                     vec![item("Hide", Action::Hide)]
                 }
             }
+            ClientContextMenuTarget::Agents { .. } => {
+                vec![item("Background pool...", Action::ShowPool)]
+            }
             ClientContextMenuTarget::Hidden(_) => vec![item("Unhide all", Action::UnhideAll)],
             ClientContextMenuTarget::Pool {
                 entries,
@@ -334,6 +337,20 @@ impl ClientShellState {
                 ..
             } if bound.handles(action) => {
                 self.choose_organization(*bound, action, outcome);
+            }
+            ClientContextMenuTarget::Agents {
+                endpoint,
+                boot,
+                generation,
+            } => {
+                if endpoint == self.active_endpoint_id
+                    && self.endpoint_is_online(&endpoint)
+                    && generation == self.active_snapshot_generation
+                    && self.snapshot.as_ref().is_some_and(|s| s.boot_id == boot)
+                    && self.advertises_pool_method("agent.pool.v1")
+                {
+                    self.open_background_drawer(outcome);
+                }
             }
             ClientContextMenuTarget::Hidden(section) => self.unhide_all(section, outcome),
             ClientContextMenuTarget::Sidebar(item)

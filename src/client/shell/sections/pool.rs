@@ -24,6 +24,7 @@ impl Sections {
         self.pool_failed = false;
         self.pool_was_empty = false;
         self.empty_open = false;
+        self.slides[BACKGROUND] = None;
         self.pool.clear();
         self.scroll[BACKGROUND] = 0;
     }
@@ -34,6 +35,9 @@ impl Sections {
     ) -> bool {
         self.pool_failed = members.is_none();
         if let Some(members) = members {
+            if members.is_empty() != self.pool.is_empty() {
+                self.slides[BACKGROUND] = None;
+            }
             if self.pool_was_empty && !members.is_empty() {
                 self.prefs.folded[BACKGROUND] = false;
             }
@@ -73,7 +77,9 @@ impl Sections {
                 .as_ref()
                 .is_some_and(|m| m.contains("agent.background.v1"))
             {
-                if area.width < 18 && area.height >= 2 {
+                if area.width < 10 && area.height >= 3 {
+                    &["Drag an", "agent", "here"][..]
+                } else if area.width < 18 && area.height >= 2 {
                     &["Drag an", "agent here"][..]
                 } else {
                     &["Drag an agent here", "Right-click a pane"][..]

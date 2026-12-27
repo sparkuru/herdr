@@ -194,7 +194,21 @@ impl ClientShellState {
         point: (u16, u16),
         outcome: &mut ClientShellInput,
     ) -> bool {
-        let target = if let Some(index) = self
+        let target = if contains(self.hits.sections.headings[AGENTS], point) {
+            if !self.endpoint_is_online(&self.active_endpoint_id)
+                || !self.advertises_pool_method("agent.pool.v1")
+            {
+                return true;
+            }
+            let Some(snapshot) = self.snapshot.as_ref() else {
+                return true;
+            };
+            ClientContextMenuTarget::Agents {
+                endpoint: self.active_endpoint_id.clone(),
+                boot: snapshot.boot_id.clone(),
+                generation: self.active_snapshot_generation,
+            }
+        } else if let Some(index) = self
             .hits
             .sections
             .hidden
@@ -227,6 +241,23 @@ impl ClientShellState {
         true
     }
 
+    pub(in crate::client::shell) fn open_background_drawer(
+        &mut self,
+        outcome: &mut ClientShellInput,
+    ) {
+        if !self.sections.background_open() {
+            if self.sections.pool.is_empty() {
+                self.sections.empty_open = true;
+            } else {
+                self.sections.prefs.folded[BACKGROUND] = false;
+                self.persist_chrome_preferences(outcome);
+            }
+            self.start_sidebar_slide(BACKGROUND);
+        }
+        self.sections.refresh = true;
+        outcome.repaint = true;
+    }
+
     pub(in crate::client::shell) fn sidebar_control(
         &mut self,
         point: (u16, u16),
@@ -242,6 +273,9 @@ impl ClientShellState {
         };
         let last = self.sections.last_click.take();
         if let Some(index) = divider {
+            if index == 1 {
+                self.sections.slides[BACKGROUND] = None;
+            }
             let now = std::time::Instant::now();
             if last.is_some_and(|(i, t)| {
                 i == index && now.duration_since(t) <= std::time::Duration::from_millis(350)
@@ -263,11 +297,12 @@ impl ClientShellState {
             return true;
         } else if let Some(index) = hits.hidden.iter().position(|r| contains(*r, point)) {
             self.sections.prefs.expanded_hidden[index] ^= true;
+            self.start_sidebar_slide(index);
         } else if let Some(index) = hits.headings.iter().position(|r| contains(*r, point)) {
             if contains(self.hits.agent_sort_toggle, point) {
                 return false;
             }
-            if index != BACKGROUND && !contains(hits.background_toggle, point) {
+            if index != BACKGROUND {
                 return true;
             }
             if !self.endpoint_is_online(&self.active_endpoint_id)
@@ -282,6 +317,7 @@ impl ClientShellState {
             } else {
                 self.sections.prefs.folded[BACKGROUND] ^= true;
             }
+            self.start_sidebar_slide(BACKGROUND);
             self.sections.refresh = true;
         } else {
             return false;

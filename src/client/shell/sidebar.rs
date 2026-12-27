@@ -258,22 +258,33 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
     );
 }
 
-pub(in crate::client::shell) fn render_new_workspace_button(
-    buffer: &mut Buffer,
-    workspace_area: Rect,
-    hits: &mut ShellHitMap,
-    palette: &Palette,
-) {
-    if workspace_area.is_empty() {
-        return;
+pub(in crate::client::shell) fn workspace_add_row(hits: &ShellHitMap, reserved: Rect) -> Rect {
+    let body = hits.workspace_body;
+    // The loop cursor includes a gap even when the next entry did not fit.
+    let y = hits
+        .workspaces
+        .last()
+        .map_or(body.y, |w| w.rect.bottom())
+        .max(hits.machines.last().map_or(body.y, |m| m.rect.bottom()));
+    // A full viewport uses the row reserved by the section layout.
+    if reserved.is_empty() || y >= body.bottom() {
+        return reserved;
     }
-    hits.new_workspace = Rect::new(
-        workspace_area.x,
-        workspace_area.bottom() - 1,
-        workspace_area.width,
-        1,
-    );
-    super::render_add_button(buffer, hits.new_workspace, palette);
+    let width = body.width.saturating_sub(hits.workspace_scrollbar.width);
+    Rect::new(body.x, y, width, 1)
+}
+
+pub(in crate::client::shell) fn workspace_launcher(
+    footer: Rect,
+    add: &mut Rect,
+    attention: bool,
+) -> Rect {
+    let shared = add.y == footer.y;
+    let width = if attention { 8 } else { 6 }.min(footer.width.saturating_sub(u16::from(shared)));
+    if shared {
+        add.width = add.width.saturating_sub(width);
+    }
+    Rect::new(footer.right() - width, footer.y, width, 1)
 }
 
 pub(crate) fn render_sidebar(
@@ -453,40 +464,19 @@ pub(crate) fn render_sidebar(
         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
     }
 
-    if let Some(row) = state
-        .workspace_drop_indicator_row
-        .filter(|row| *row >= body.y.saturating_sub(1) && *row < body.bottom())
-    {
-        put_text(
-            buffer,
-            body.x,
-            row,
-            body.width,
-            &"─".repeat(body.width as usize),
-            Style::default().fg(palette.accent),
-        );
-    }
-
-    if config.mouse_capture && !workspace_area.is_empty() && menu_in_activity {
-        render_new_workspace_button(buffer, workspace_area, hits, palette);
-    } else if config.mouse_capture && !workspace_area.is_empty() {
-        let footer_y = workspace_area.bottom().saturating_sub(1);
-        hits.new_workspace = Rect::new(
-            workspace_area.x,
-            footer_y,
-            5.min(workspace_area.width),
-            u16::from(workspace_area.height > 0),
-        );
+    let mut add = workspace_add_row(hits, workspace_area);
+    if config.mouse_capture && !add.is_empty() && menu_in_activity {
+        hits.new_workspace = add;
         super::render_add_button(buffer, hits.new_workspace, palette);
+    } else if config.mouse_capture && !add.is_empty() {
+        let footer_y = workspace_area.y;
         let attention = super::super::global_menu::global_menu_attention(snapshot);
-        let launcher_width = if attention { 8 } else { 6 }.min(workspace_area.width);
-        hits.global_launcher = Rect::new(
-            workspace_area.right().saturating_sub(launcher_width),
-            footer_y,
-            launcher_width,
-            1,
-        );
-        if attention {
+        hits.global_launcher = workspace_launcher(workspace_area, &mut add, attention);
+        hits.new_workspace = add;
+        // Keep the glyph left-aligned within the full clickable row.
+        let glyph = Rect::new(add.x, add.y, add.width.min(5), 1);
+        super::render_add_button(buffer, glyph, palette);
+        if attention && hits.global_launcher.width >= 6 {
             let start_x = workspace_area.right().saturating_sub(6);
             put_text(
                 buffer,
@@ -509,12 +499,27 @@ pub(crate) fn render_sidebar(
         } else {
             put_right_text(
                 buffer,
-                workspace_area,
+                hits.global_launcher,
                 footer_y,
                 "menu",
                 Style::default().fg(palette.overlay0),
             );
         }
+    }
+
+    // The append slot shares the add row while reordering a workspace.
+    if let Some(row) = state
+        .workspace_drop_indicator_row
+        .filter(|row| *row >= body.y.saturating_sub(1) && *row < body.bottom())
+    {
+        put_text(
+            buffer,
+            body.x,
+            row,
+            content_width,
+            &"─".repeat(content_width as usize),
+            Style::default().fg(palette.accent),
+        );
     }
 
     super::render_agent_panel(

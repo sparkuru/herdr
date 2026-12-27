@@ -108,25 +108,15 @@ impl ClientShellState {
     }
 
     fn pane_destination(&self, point: (u16, u16), workspace: &str) -> Option<DropTarget> {
-        let hits = &self.hits.sections;
-        if self.advertises_pool_method("agent.background.v1")
+        let rect = self.hits.background_zone();
+        if contains(rect, point)
+            && self.advertises_pool_method("agent.background.v1")
             && self.advertises_pool_method("agent.pool.v1")
-            && !contains(hits.refresh, point)
         {
-            let header = if hits.headings[BACKGROUND].is_empty() {
-                self.hits.background_zone()
-            } else {
-                hits.headings[BACKGROUND]
-            };
-            if let Some(rect) = [header, hits.lists[BACKGROUND]]
-                .into_iter()
-                .find(|r| contains(*r, point))
-            {
-                return Some(DropTarget {
-                    rect,
-                    destination: Destination::Background,
-                });
-            }
+            return Some(DropTarget {
+                rect,
+                destination: Destination::Background,
+            });
         }
         if !self.advertises_pool_method("pane.relocate.v1") {
             return None;
@@ -348,15 +338,7 @@ impl ClientShellState {
         }
         // A repaint can replace rows even without a new mouse event.
         let visible = match &target.destination {
-            Destination::Background => {
-                let hits = &self.hits.sections;
-                if self.sections.press.is_some() || hits.headings[BACKGROUND].is_empty() {
-                    target.rect == self.hits.background_zone()
-                } else {
-                    target.rect == hits.headings[BACKGROUND]
-                        || target.rect == hits.lists[BACKGROUND]
-                }
-            }
+            Destination::Background => target.rect == self.hits.background_zone(),
             Destination::Workspace(id) if id == "new" => target.rect == self.hits.new_workspace,
             Destination::Workspace(id) => self.hits.workspaces.iter().any(|hit| {
                 hit.endpoint_id == self.active_endpoint_id

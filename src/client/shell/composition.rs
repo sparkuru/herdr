@@ -23,10 +23,7 @@ impl ClientShellState {
     fn render_control_hover(&self, buffer: &mut Buffer) {
         self.draw_sidebar_drag(buffer);
         if let Some(row) = self.movement_highlight() {
-            if (self.sections.press.is_some()
-                || self.hits.sections.headings[sections::BACKGROUND].is_empty())
-                && row == self.hits.background_zone()
-            {
+            if row == self.hits.background_zone() {
                 return;
             }
             buffer.set_style(
@@ -85,8 +82,10 @@ impl ClientShellState {
                 return;
             }
             HoverControl::AgentControl(_) => {
-                if render::control_at(&self.hits, point) == Some(control) {
-                    self.draw_section_hover(buffer, self.hits.sections.headings[sections::AGENTS]);
+                // Changing the sort mode can change the label width under the pointer.
+                let heading = self.hits.sections.headings[sections::AGENTS];
+                if contains(heading, point) {
+                    self.draw_section_hover(buffer, heading);
                 }
                 return;
             }
@@ -308,6 +307,9 @@ impl ClientShellState {
         cols: u16,
         rows: u16,
     ) -> Option<crate::client::frame_output::ComposedFrame> {
+        if self.config.reduced_motion || self.sidebar_collapsed {
+            self.sections.stop_slides();
+        }
         self.last_composed_at = Some(std::time::Instant::now());
         if self.dock_layout_size.is_none() {
             self.dock_layout_size = Some((cols, rows));

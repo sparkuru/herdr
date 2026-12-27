@@ -1029,8 +1029,8 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     let header = title(&state.compose(106, 30).expect("sort hover").frame);
     assert!(!header.contains('▾'));
     assert_eq!(title_column(&header), title_column(&baseline));
-    assert!(header.contains("(1)"));
-    assert!(header.starts_with("grouped") && header.ends_with('⇅'));
+    assert!(!header.contains("(1)"));
+    assert!(header.ends_with("grouped"));
 
     let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -1045,7 +1045,7 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     );
     assert!(click.actions.is_empty());
     let priority = title(&state.compose(106, 30).expect("sort toggled").frame);
-    assert!(priority.starts_with("priority") && priority.ends_with('⇅'));
+    assert!(priority.ends_with("priority"));
     state.handle_raw_events(vec![moved(0, 0)]);
     assert_eq!(
         title(&state.compose(106, 30).expect("sort leave").frame),

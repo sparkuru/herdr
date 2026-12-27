@@ -2700,6 +2700,7 @@ async fn run_client_loop(
                         outcome.repaint |= notification_repaint
                             | shell.expire_terminal_link(now)
                             | shell.poll_file_preview()
+                            | shell.tick_sidebar_slides(now)
                             | shell.tick_preview(now)
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)

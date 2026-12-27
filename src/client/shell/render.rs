@@ -63,10 +63,8 @@ pub(super) fn control_at(hits: &ShellHitMap, point: (u16, u16)) -> Option<HoverC
     if super::contains(hits.new_tab, point) {
         return Some(HoverControl::NewTab);
     }
-    for button in [hits.agent_sort_toggle, hits.sections.background_toggle] {
-        if super::contains(button, point) {
-            return Some(HoverControl::AgentControl(button));
-        }
+    if super::contains(hits.agent_sort_toggle, point) {
+        return Some(HoverControl::AgentControl(hits.agent_sort_toggle));
     }
     if let Some(row) = hits
         .sections

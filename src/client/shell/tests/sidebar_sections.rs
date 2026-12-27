@@ -20,8 +20,7 @@ fn click(r: Rect) -> Vec<RawInputEvent> {
 }
 
 fn background_title(state: &ClientShellState) -> Rect {
-    let row = state.hits.sections.headings[BACKGROUND];
-    Rect::new(row.x + 4, row.y, 1, 1)
+    drawer_label(state.hits.sections.headings[BACKGROUND])
 }
 
 fn drag(from: Rect, to: Rect) -> Vec<RawInputEvent> {
@@ -46,6 +45,21 @@ fn choose(state: &mut ClientShellState, action: ClientContextMenuAction) -> Clie
     input
 }
 
+fn pool_menu(state: &mut ClientShellState) {
+    let title = state.hits.sections.headings[AGENTS];
+    state.handle_raw_events(vec![mouse(MouseEventKind::Down(MouseButton::Right), title)]);
+}
+
+fn open_pool(state: &mut ClientShellState) {
+    pool_menu(state);
+    let Some(ClientShellOverlay::ContextMenu(menu)) = &state.overlay else {
+        panic!("missing Agents menu");
+    };
+    assert_eq!(menu.items()[0].label, "Background pool...");
+    assert!(choose(state, ClientContextMenuAction::ShowPool).repaint);
+    assert!(state.overlay.is_none());
+}
+
 fn pool() -> Vec<PoolMember> {
     vec![PoolMember {
         terminal_id: "term_123456789abcdef0".into(),
@@ -61,6 +75,8 @@ fn pool() -> Vec<PoolMember> {
 
 fn local() -> ClientShellState {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    // Synchronous geometry tests use the immediate presentation path.
+    state.config.reduced_motion = true;
     let mut s = snapshot();
     s.agents.push(agent("review", AgentStatus::Working, 2));
     state.set_snapshot(Box::new(s));
@@ -72,6 +88,8 @@ fn local() -> ClientShellState {
 #[test]
 fn sidebar_hidden_drag_round_trip_does_not_focus_or_move_agent() {
     let mut state = local();
+    state.sidebar_width = 34;
+    state.compose(100, 32).unwrap();
     let row = state.hits.agents[0].0;
     let zone = state.hits.hide_zone(AGENTS);
     let input = state.handle_raw_events(drag(row, zone));
@@ -85,7 +103,8 @@ fn sidebar_hidden_drag_round_trip_does_not_focus_or_move_agent() {
     assert!(!frame_rows(&frame.frame)[usize::from(title.y)].contains("(1)"));
     state.handle_raw_events(vec![mouse(MouseEventKind::Moved, title)]);
     let hovered = state.compose(100, 32).unwrap();
-    assert!(frame_rows(&hovered.frame)[usize::from(title.y)].contains("(1)"));
+    let heading = &frame_rows(&hovered.frame)[usize::from(title.y)];
+    assert!(heading.contains("agents (1)") && heading.contains("grouped"));
     state.handle_raw_events(click(hidden));
     state.compose(100, 32).unwrap();
     let row = state.hits.sections.rows[0].0;
@@ -199,7 +218,11 @@ fn sidebar_sections_persist_independently_and_double_click_restores_default() {
     restored.handle_raw_events(drag(space, zone));
     restored.compose(100, 32).unwrap();
     let hidden = restored.hits.sections.hidden[SPACES];
-    assert_eq!(hidden.bottom() + 1, restored.hits.new_workspace.y);
+    assert_eq!(hidden.bottom() + 1, restored.hits.sidebar_section_divider.y);
+    assert_eq!(
+        restored.hits.new_workspace.y,
+        restored.hits.workspace_body.y
+    );
     restored.handle_raw_events(click(hidden));
     let mut restored = make();
     assert!(restored.hits.workspaces.is_empty());
@@ -386,8 +409,7 @@ fn sidebar_empty_background_disappears_and_grows_on_first_member() {
     assert!(state.hits.sections.headings[BACKGROUND].is_empty());
     assert!(state.hits.sections.lists[BACKGROUND].is_empty());
     assert!(state.hits.sections.refresh.is_empty());
-    let toggle = state.hits.sections.background_toggle;
-    state.handle_raw_events(click(toggle));
+    open_pool(&mut state);
     state.compose(100, 32).unwrap();
     let refresh = state.hits.sections.refresh;
     let input = state.handle_raw_events(click(refresh));
@@ -443,12 +465,16 @@ fn sidebar_hidden_list_scroll_keeps_branch_and_normal_entries_separate() {
     let parent_height = state.hits.sidebar_section_divider.y - state.hits.sidebar_divider.y;
     assert!(list.height > 0 && list.height < parent_height / 2);
     assert_eq!(
-        state.hits.workspace_body.bottom(),
+        state.hits.workspace_body.bottom() + 1,
         state.hits.sections.hidden[SPACES].y
     );
-    assert_eq!(list.bottom() + 2, state.hits.new_workspace.y);
+    assert_eq!(list.bottom() + 2, state.hits.sidebar_section_divider.y);
+    assert_eq!(
+        state.hits.new_workspace.y,
+        state.hits.workspaces[0].rect.bottom()
+    );
     let header = state.hits.sections.hidden[SPACES];
-    assert_eq!(header.x, state.hits.workspace_body.x + 2);
+    assert_eq!(header.x, state.hits.workspace_body.x + 1);
     let buffer = frame.to_ratatui_buffer().unwrap();
     assert_eq!(buffer[(header.x, header.y)].symbol(), "╭");
     assert_eq!(buffer[(header.right() - 1, list.bottom())].symbol(), "╯");
@@ -496,7 +522,7 @@ fn sidebar_retry_after_error_preserves_manual_background_fold() {
     let frame = state.compose(100, 32).unwrap();
     let header = state.hits.sections.headings[BACKGROUND];
     let line = &frame_rows(&frame.frame)[usize::from(header.y)];
-    assert!(line.contains("▸ background (1)") && !line.contains('↻'));
+    assert!(line.contains("╭─ ▸ background (1)") && line.contains('↻'));
     state.handle_raw_events(vec![mouse(MouseEventKind::Moved, header)]);
     let hovered = state.compose(100, 32).unwrap();
     let line = &frame_rows(&hovered.frame)[usize::from(header.y)];
@@ -515,18 +541,22 @@ fn sidebar_narrow_refresh_hover_preserves_title() {
         state.compose(100, 32).unwrap();
         let header = state.hits.sections.headings[BACKGROUND];
         let refresh = state.hits.sections.refresh;
-        assert_eq!(header.width, width);
+        assert_eq!(header.width, width - 2);
         state.handle_raw_events(vec![mouse(MouseEventKind::Moved, refresh)]);
         let frame = state.compose(100, 32).unwrap();
         let line = &frame_rows(&frame.frame)[usize::from(header.y)];
-        assert!(line.contains("background") && line.contains('↻'), "{line}");
-        assert!(!state.hits.sections.background_dividers[0].is_empty());
+        assert!(
+            line.contains("bg") && line.contains("(1)") && line.contains("↻╮"),
+            "{line}"
+        );
+        assert_eq!(refresh.x, header.right() - 2);
     }
 }
 
 #[test]
 fn sidebar_titles_keep_original_spacing_and_hover_position() {
     let mut state = local();
+    state.sidebar_width = 34;
     let frame = state.compose(100, 32).unwrap();
     let buffer = frame.to_ratatui_buffer().unwrap();
     let divider = state.hits.sidebar_section_divider;
@@ -596,7 +626,7 @@ fn sidebar_divider_follows_drag_and_resets_without_folding() {
 }
 
 #[test]
-fn sidebar_narrow_agent_controls_keep_separate_single_cell_targets() {
+fn sidebar_narrow_agent_controls_prioritize_sort_over_total() {
     let mut state = local();
     state.config.sidebar_min_width = 12;
     state.sidebar_width = 13;
@@ -605,27 +635,93 @@ fn sidebar_narrow_agent_controls_keep_separate_single_cell_targets() {
     let row = state.hits.sections.headings[AGENTS];
     state.handle_raw_events(vec![mouse(MouseEventKind::Moved, row)]);
     let frame = state.compose(100, 32).unwrap();
-    let buffer = frame.to_ratatui_buffer().unwrap();
     let line = &frame_rows(&frame.frame)[usize::from(row.y)];
-    assert!(line.contains("agents") && !line.contains("(1)"));
-    for (offset, glyph) in [(3, "⇩"), (1, "⇅")] {
-        assert_eq!(buffer[(row.right() - offset, row.y)].symbol(), glyph);
-    }
-    let toggle = state.hits.sections.background_toggle;
-    state.handle_raw_events(vec![mouse(MouseEventKind::Moved, toggle)]);
-    let hovered = state.compose(100, 32).unwrap();
-    let line = &frame_rows(&hovered.frame)[usize::from(row.y)];
-    assert!(line.contains("bg agents⇩ ⇅"), "{line}");
-    let between = Rect::new(row.right() - 2, row.y, 1, 1);
+    assert!(
+        line.contains("agentsgrp") && !line.contains("(1)"),
+        "{line}"
+    );
+    let button = state.hits.agent_sort_toggle;
+    assert_eq!(button, Rect::new(row.right() - 3, row.y, 3, 1));
     let order = state.config.agent_panel_sort;
-    state.handle_raw_events(click(between));
-    state.compose(100, 32).unwrap();
-    assert_eq!(state.config.agent_panel_sort, order);
+    state.handle_raw_events(click(button));
+    let frame = state.compose(100, 32).unwrap();
+    assert_ne!(state.config.agent_panel_sort, order);
+    assert!(frame_rows(&frame.frame)[usize::from(row.y)].contains("agentspri"));
     assert!(state.hits.sections.headings[BACKGROUND].is_empty());
 }
 
 #[test]
-fn sidebar_hidden_spaces_fit_content_above_fixed_add_button() {
+fn sidebar_narrow_sort_cells_and_wrapped_pool_hint_with_activity_rail() {
+    let mut state = local();
+    state.sidebar_width = 18;
+    state.set_dock_available(true, &mut ClientShellInput::default());
+    state.set_pane_surface(surface());
+    state.set_endpoint_methods(Some(vec![
+        "agent.pool.v1".into(),
+        "agent.background.v1".into(),
+    ]));
+    state.sections.receive_pool(Some(Vec::new()));
+    state.compose(80, 45).unwrap();
+    let heading = state.hits.sections.headings[AGENTS];
+    assert_eq!(heading.width, 13);
+    let button = state.hits.agent_sort_toggle;
+    assert_eq!(button, Rect::new(heading.right() - 3, heading.y, 3, 1));
+    for x in button.x..button.right() {
+        for (before, after) in [("grp", "pri"), ("pri", "grp")] {
+            state.handle_raw_events(vec![mouse(MouseEventKind::Moved, heading)]);
+            let frame = state.compose(80, 45).unwrap().to_ratatui_buffer().unwrap();
+            let label = |buffer: &Buffer| {
+                (button.x..button.right())
+                    .map(|col| buffer[(col, heading.y)].symbol())
+                    .collect::<String>()
+            };
+            assert_eq!(label(&frame), before);
+            let mut events = click(Rect::new(x, heading.y, 1, 1));
+            events.push(mouse(MouseEventKind::Moved, Rect::new(59, 3, 1, 1)));
+            assert!(state.handle_raw_events(events).repaint);
+            state.compose(80, 45).unwrap();
+            state.handle_raw_events(vec![mouse(MouseEventKind::Moved, heading)]);
+            let frame = state.compose(80, 45).unwrap().to_ratatui_buffer().unwrap();
+            assert_eq!(label(&frame), after);
+        }
+    }
+    open_pool(&mut state);
+    let frame = state.compose(80, 45).unwrap().to_ratatui_buffer().unwrap();
+    let body = state.hits.sections.lists[BACKGROUND];
+    assert_eq!(body.width, 9);
+    assert!(body.height >= 3);
+    for (y, hint) in (body.y..body.bottom()).zip(["Drag an", "agent", "here"]) {
+        let line = (body.x..body.right())
+            .map(|x| frame[(x, y)].symbol())
+            .collect::<String>();
+        assert_eq!(line.trim(), hint);
+        assert_eq!(frame[(body.right(), y)].symbol(), "│");
+    }
+}
+
+#[test]
+fn sidebar_three_row_hidden_frame_keeps_bottom_on_first_folding_frame() {
+    let mut state = local();
+    state
+        .sections
+        .prefs
+        .set_hidden(&ClientEndpointId::Local, SPACES, "ws_1", true);
+    state.compose(100, 7).unwrap();
+    let folded = state.hits.sections.hidden[SPACES];
+    state.handle_raw_events(click(folded));
+    state.compose(100, 7).unwrap();
+    let open = state.hits.sections.hidden[SPACES];
+    assert_eq!(open.y + 2, folded.y);
+    state.config.reduced_motion = false;
+    state.handle_raw_events(click(open));
+    let frame = state.compose(100, 7).unwrap().to_ratatui_buffer().unwrap();
+    assert_eq!(state.hits.sections.hidden[SPACES], open);
+    assert_eq!(frame[(open.x, folded.y)].symbol(), "╰");
+    assert_eq!(frame[(open.right() - 1, folded.y)].symbol(), "╯");
+}
+
+#[test]
+fn sidebar_hidden_spaces_stay_anchored_while_add_follows_visible_content() {
     for height in [8, 32] {
         let mut state = local();
         let mut s = snapshot();
@@ -639,24 +735,30 @@ fn sidebar_hidden_spaces_fit_content_above_fixed_add_button() {
         let add = state.hits.new_workspace;
         let source = state.hits.workspaces[0].rect;
         let zone = state.hits.hide_zone(SPACES);
-        assert!(zone.bottom() <= add.y);
+        assert!(zone.bottom() <= add.y || add.bottom() <= zone.y);
+        assert_eq!(add.y, state.hits.workspaces.last().unwrap().rect.bottom());
         let mut events = drag(source, zone);
         let release = events.pop().unwrap();
         state.handle_raw_events(events);
         let frame = state.compose(100, height).unwrap();
         let buffer = frame.to_ratatui_buffer().unwrap();
-        assert_eq!(buffer[(add.x + add.width / 2, add.y)].symbol(), "+");
+        assert!((add.x..add.right()).any(|x| buffer[(x, add.y)].symbol() == "+"));
         state.handle_raw_events(vec![release]);
         state.compose(100, height).unwrap();
-        assert_eq!(state.hits.new_workspace, add);
         let header = state.hits.sections.hidden[SPACES];
-        assert_eq!(header.bottom() + 1, add.y);
+        let moved = state.hits.new_workspace;
+        assert_eq!(moved.y, state.hits.workspaces.last().unwrap().rect.bottom());
+        assert!(moved.bottom() <= header.y);
+        if height == 32 {
+            assert!(moved.y < add.y);
+            assert_eq!(header.bottom() + 1, state.hits.sidebar_section_divider.y);
+        }
         state.handle_raw_events(click(header));
         state.compose(100, height).unwrap();
-        assert_eq!(state.hits.new_workspace, add);
         let row = state.hits.sections.rows[0].0;
         assert_eq!(row.height, 1);
-        assert_eq!(row.bottom() + 2, add.y);
+        assert_eq!(row.bottom() + 1, header.bottom());
+        assert!(state.hits.new_workspace.bottom() <= state.hits.sections.hidden[SPACES].y);
         let title = state.hits.sections.headings[SPACES];
         state.handle_raw_events(drag(row, title));
         state.compose(100, height).unwrap();
@@ -679,19 +781,17 @@ fn sidebar_empty_background_stays_open_across_refresh_resize_and_reset() {
     let body = state.hits.agent_body;
     assert_eq!(body.bottom(), state.hits.sidebar_divider.bottom());
     let agents = state.hits.sections.headings[AGENTS];
-    let toggle = state.hits.sections.background_toggle;
-    assert_eq!(toggle, Rect::new(agents.right() - 3, agents.y, 1, 1));
-    state.handle_raw_events(vec![mouse(MouseEventKind::Moved, toggle)]);
+    state.handle_raw_events(vec![mouse(MouseEventKind::Moved, agents)]);
     let frame = state.compose(100, 32).unwrap();
     let line = &frame_rows(&frame.frame)[usize::from(agents.y)];
-    assert!(line.contains("agents (1)") && line.contains("⇩ ⇅"));
-    assert!(frame_rows(&frame.frame).join("\n").contains("background"));
-    state.handle_raw_events(click(toggle));
+    assert!(line.contains("agents") && line.contains("grouped"));
+    assert!(!line.contains('⇩') && !line.contains('⇅'));
+    open_pool(&mut state);
     state.sections.receive_pool(Some(Vec::new()));
     let frame = state.compose(100, 32).unwrap();
     let rows = frame_rows(&frame.frame);
     let divider = state.hits.sections.background_dividers[1];
-    assert!(rows[usize::from(divider.y)].contains("── background ─"));
+    assert!(rows[usize::from(divider.y)].contains("╭─ ▾ background ─"));
     assert!(rows[usize::from(divider.y + 1)].contains("Drag an agent here"));
     assert!(rows[usize::from(divider.y + 2)].contains("Right-click a pane"));
     let target = Rect::new(divider.x, divider.y - 4, divider.width, 1);
@@ -717,10 +817,11 @@ fn sidebar_empty_background_only_suggests_advertised_actions() {
         state.set_endpoint_methods(methods);
         state.sections.receive_pool(Some(Vec::new()));
         state.compose(100, 32).unwrap();
-        let toggle = state.hits.sections.background_toggle;
-        assert_eq!(!toggle.is_empty(), supported);
         if supported {
-            state.handle_raw_events(click(toggle));
+            open_pool(&mut state);
+        } else {
+            pool_menu(&mut state);
+            assert!(state.overlay.is_none());
         }
         let frame = state.compose(100, 32).unwrap();
         let text = frame_rows(&frame.frame).join("\n");
@@ -781,8 +882,7 @@ fn sidebar_compact_headings_share_a_row_without_folding_either_list() {
         assert_eq!(state.hits.agents.len(), 1);
         let line = &frame_rows(&frame.frame)[usize::from(spaces.y)];
         assert!(line.contains("spaces") && line.contains("agents"));
-        assert_eq!(state.hits.sections.background_toggle.x, agents.right() - 3);
-        assert_eq!(state.hits.agent_sort_toggle.x, agents.right() - 1);
+        assert_eq!(state.hits.agent_sort_toggle.right(), agents.right());
     }
 }
 
@@ -801,7 +901,10 @@ fn sidebar_background_both_visible_rules_resize_and_reset() {
         let lines = hits.background_dividers;
         if width == 30 {
             let line = &frame_rows(&frame.frame)[usize::from(row.y)];
-            assert!(line.contains("── ▾ background (1) ─────────↻"), "{line}");
+            assert!(
+                line.contains("╭─ ▾ background (1) ─") && line.contains("↻╮"),
+                "{line}"
+            );
             let title = hits.headings[AGENTS];
             state.handle_raw_events(vec![mouse(MouseEventKind::Moved, title)]);
             let hovered = state.compose(100, 32).unwrap();
@@ -874,27 +977,45 @@ fn sidebar_failed_refresh_blocks_stale_rows_until_retry() {
 
 #[test]
 fn sidebar_short_open_background_leaves_room_to_restore_hidden_space() {
-    let mut state = local();
-    state.set_endpoint_methods(Some(vec!["agent.pool.v1".into()]));
-    state.sections.receive_pool(Some(Vec::new()));
-    state
-        .sections
-        .prefs
-        .set_hidden(&ClientEndpointId::Local, SPACES, "ws_1", true);
-    state.compose(100, 9).unwrap();
-    state.handle_raw_events(click(state.hits.sections.background_toggle));
-    state.compose(100, 9).unwrap();
-    let add = state.hits.new_workspace;
-    assert!(!add.is_empty());
-    state.handle_raw_events(click(state.hits.sections.hidden[SPACES]));
-    state.compose(100, 9).unwrap();
-    assert_eq!(state.hits.new_workspace, add);
-    assert!(!state.hits.sections.lists[BACKGROUND].is_empty());
-    let row = state.hits.sections.rows[0].0;
-    assert!(row.bottom() <= add.y);
-    state.handle_raw_events(drag(row, state.hits.sections.headings[SPACES]));
-    state.compose(100, 9).unwrap();
-    assert_eq!(state.hits.workspaces[0].workspace_id, "ws_1");
+    for height in [7, 9] {
+        let mut state = local();
+        state.config.prompt_new_workspace_name = false;
+        state.set_endpoint_methods(Some(vec![
+            "agent.pool.v1".into(),
+            "workspace.create".into(),
+        ]));
+        state.sections.receive_pool(Some(Vec::new()));
+        state
+            .sections
+            .prefs
+            .set_hidden(&ClientEndpointId::Local, SPACES, "ws_1", true);
+        state.compose(100, height).unwrap();
+        open_pool(&mut state);
+        state.compose(100, height).unwrap();
+        let add_y = state.hits.new_workspace.y;
+        state.handle_raw_events(click(state.hits.sections.hidden[SPACES]));
+        state.compose(100, height).unwrap();
+        let add = state.hits.new_workspace;
+        let launcher = state.hits.global_launcher;
+        assert_eq!(add.y, add_y);
+        assert!(!add.is_empty() && !launcher.is_empty());
+        assert_eq!(add.y, launcher.y);
+        assert!(add.right() <= launcher.x);
+        assert!(add.bottom() <= state.hits.sections.hidden[SPACES].y);
+        assert!(!state.hits.sections.lists[BACKGROUND].is_empty());
+        let row = state.hits.sections.rows[0].0;
+        assert!(add.bottom() <= row.y);
+        let input = state.handle_raw_events(click(Rect::new(add.right() - 1, add.y, 1, 1)));
+        assert!(matches!(input.actions.as_slice(),
+            [ClientShellAction::Endpoint { request, .. }]
+            if matches!(request.method, Method::WorkspaceCreate(_))));
+        state.handle_raw_events(drag(row, state.hits.sections.headings[SPACES]));
+        state.compose(100, height).unwrap();
+        assert_eq!(state.hits.workspaces[0].workspace_id, "ws_1");
+        if height == 7 {
+            assert_eq!(state.hits.agent_body.height, 2);
+        }
+    }
 }
 
 #[test]
@@ -906,17 +1027,214 @@ fn sidebar_compact_minimum_width_keeps_pool_and_refresh_clickable() {
     state.sections.receive_pool(Some(Vec::new()));
     state.compose(100, 8).unwrap();
     let agents = state.hits.sections.headings[AGENTS];
-    let toggle = state.hits.sections.background_toggle;
-    assert_eq!(toggle, Rect::new(agents.right() - 3, agents.y, 1, 1));
-    assert_eq!(state.hits.agent_sort_toggle.x, agents.right() - 1);
-    state.handle_raw_events(click(toggle));
+    assert_eq!(state.hits.agent_sort_toggle.right(), agents.right());
+    open_pool(&mut state);
     let frame = state.compose(100, 8).unwrap();
     let header = state.hits.sections.headings[BACKGROUND];
-    assert_eq!(header.width, 11);
-    assert!(frame_rows(&frame.frame)[usize::from(header.y)].contains("background↻"));
+    assert_eq!(header.width, 9);
+    assert!(frame_rows(&frame.frame)[usize::from(header.y)].contains("▾ bg"));
     let input = state.handle_raw_events(click(state.hits.sections.refresh));
     assert!(
         matches!(input.actions.as_slice(), [ClientShellAction::Endpoint { request, .. }]
         if matches!(request.method, Method::AgentPool(_)))
     );
+}
+
+#[test]
+fn sidebar_drawers_slide_between_anchored_frames_and_stop_ticking() {
+    use std::time::Duration;
+    let ms = Duration::from_millis;
+    for index in [SPACES, AGENTS, BACKGROUND] {
+        let mut state = local();
+        if index == BACKGROUND {
+            state.set_endpoint_methods(Some(vec!["agent.pool.v1".into()]));
+            state.sections.receive_pool(Some(pool()));
+            state.compose(100, 32).unwrap();
+            state.handle_raw_events(click(background_title(&state)));
+            assert!(state.sections.slide_deadline().is_none());
+        } else {
+            let id = if index == SPACES { "ws_1" } else { "pane_1" };
+            state
+                .sections
+                .prefs
+                .set_hidden(&ClientEndpointId::Local, index, id, true);
+        }
+        state.config.reduced_motion = false;
+        let header = |s: &ClientShellState| {
+            if index == BACKGROUND {
+                s.hits.sections.headings[index]
+            } else {
+                s.hits.sections.hidden[index]
+            }
+        };
+        let frame = state.compose(100, 32).unwrap();
+        let folded = header(&state);
+        let add = state.hits.new_workspace;
+        assert!(frame_rows(&frame.frame)[usize::from(folded.y)].contains("╭─ ▸ "));
+        state.handle_raw_events(click(drawer_label(folded)));
+        let first = state.sections.slide_deadline().unwrap();
+        assert_eq!(state.timer_delay(first - ms(10)), ms(10));
+        state.compose(100, 32).unwrap();
+        assert_eq!(header(&state), folded);
+        assert!(state.tick_sidebar_slides(first + ms(40)));
+        state.compose(100, 32).unwrap();
+        let middle = header(&state);
+        assert_eq!(state.hits.new_workspace, add);
+        assert!(state.tick_sidebar_slides(first + ms(100)));
+        let expanded = state.compose(100, 32).unwrap();
+        let open = header(&state);
+        assert!(open.y < middle.y && middle.y < folded.y);
+        assert_eq!((open.x, open.width), (folded.x, folded.width));
+        assert_eq!(state.hits.new_workspace, add);
+        assert_eq!(state.hits.sections.lists[index].bottom(), folded.y);
+        assert!(frame_rows(&expanded.frame)[usize::from(open.y)].contains("╭─ ▾ "));
+        assert!(!state.tick_sidebar_slides(first + ms(120)));
+        assert_eq!(state.timer_delay(first + ms(120)), ms(100));
+
+        let before = expanded.to_ratatui_buffer().unwrap();
+        state.handle_raw_events(vec![mouse(MouseEventKind::Moved, open)]);
+        let hovered = state.compose(100, 32).unwrap().to_ratatui_buffer().unwrap();
+        for (x, y) in [
+            (open.x + 3, open.y),
+            (open.x, open.y + 1),
+            (open.right() - 1, folded.y),
+        ] {
+            assert_eq!(hovered[(x, y)].fg, state.config.palette.accent);
+        }
+        let list = state.hits.sections.lists[index];
+        for x in list.x..list.right() {
+            assert_eq!(hovered[(x, list.y)], before[(x, list.y)]);
+        }
+        state.handle_raw_events(click(drawer_label(open)));
+        let first = state.sections.slide_deadline().unwrap();
+        assert!(state.tick_sidebar_slides(first + ms(40)));
+        state.compose(100, 32).unwrap();
+        assert_eq!(header(&state), middle);
+        assert!(state.tick_sidebar_slides(first + ms(100)));
+        state.compose(100, 32).unwrap();
+        assert_eq!(header(&state), folded);
+        assert!(state.hits.sections.lists[index].is_empty());
+        assert!(state.sections.slide_deadline().is_none());
+    }
+}
+
+fn drawer_label(header: Rect) -> Rect {
+    Rect::new(header.x + 4, header.y, 1, 1)
+}
+
+#[test]
+fn sidebar_empty_drawer_reverses_in_place_and_reduced_motion_finishes_immediately() {
+    use std::time::Duration;
+    let mut state = local();
+    state.config.reduced_motion = false;
+    state.set_endpoint_methods(Some(vec!["agent.pool.v1".into()]));
+    state.sections.receive_pool(Some(Vec::new()));
+    state.compose(100, 32).unwrap();
+    let body = state.hits.agent_body;
+    open_pool(&mut state);
+    let first = state.sections.slide_deadline().unwrap();
+    assert!(state.tick_sidebar_slides(first + Duration::from_millis(40)));
+    state.compose(100, 32).unwrap();
+    let middle = state.hits.sections.headings[BACKGROUND];
+    assert_eq!(middle.y + 3, body.bottom());
+    state.handle_raw_events(click(background_title(&state)));
+    state.compose(100, 32).unwrap();
+    assert_eq!(state.hits.sections.headings[BACKGROUND], middle);
+    state.config.reduced_motion = true;
+    state.compose(100, 32).unwrap();
+    assert_eq!(state.hits.agent_body, body);
+    assert!(state.sections.slide_deadline().is_none());
+    open_pool(&mut state);
+    state.compose(100, 32).unwrap();
+    assert_eq!(
+        state.hits.sections.headings[BACKGROUND].y + 6,
+        body.bottom()
+    );
+    assert!(state.sections.slide_deadline().is_none());
+}
+
+#[test]
+fn sidebar_agents_menu_rechecks_generation_and_opens_populated_drawer_idempotently() {
+    let mut state = local();
+    state.set_endpoint_methods(Some(vec!["agent.pool.v1".into()]));
+    state.sections.receive_pool(Some(pool()));
+    state.compose(100, 32).unwrap();
+    state.handle_raw_events(click(background_title(&state)));
+    state.compose(100, 32).unwrap();
+    pool_menu(&mut state);
+    let generation = state.active_snapshot_generation;
+    state.active_snapshot_generation = Some(generation.unwrap_or_default() + 1);
+    assert!(choose(&mut state, ClientContextMenuAction::ShowPool)
+        .actions
+        .is_empty());
+    state.active_snapshot_generation = generation;
+    state.compose(100, 32).unwrap();
+    assert!(state.hits.sections.lists[BACKGROUND].is_empty());
+    for _ in 0..2 {
+        open_pool(&mut state);
+        state.compose(100, 32).unwrap();
+        assert_eq!(state.hits.sections.lists[BACKGROUND].height, 2);
+    }
+}
+
+#[test]
+fn sidebar_add_follows_machine_and_branch_rows_and_survives_a_full_viewport() {
+    let (mut state, remote) = state_with_remote();
+    state.compose(100, 40).unwrap();
+    let last = state.hits.workspaces.last().unwrap();
+    assert_eq!(last.endpoint_id, remote);
+    assert!(last.rect.height > 1);
+    assert_eq!(state.hits.new_workspace.y, last.rect.bottom());
+    state.collapsed_endpoints.insert(remote);
+    state.compose(100, 40).unwrap();
+    let machine = state.hits.machines.last().unwrap();
+    assert_eq!(state.hits.new_workspace.y, machine.rect.bottom());
+
+    let mut state = local();
+    let mut s = snapshot();
+    s.workspaces[0].branch = None;
+    for n in 2..=18 {
+        let mut ws = s.workspaces[0].clone();
+        ws.workspace_id = format!("ws_{n}");
+        ws.focused = false;
+        s.workspaces.push(ws);
+    }
+    state.set_snapshot(Box::new(s));
+    state.config.spaces.row_gap = 0;
+    state
+        .sections
+        .prefs
+        .set_hidden(&ClientEndpointId::Local, SPACES, "ws_18", true);
+    state.compose(100, 32).unwrap();
+    for expanded in [false, true] {
+        let last = state.hits.workspaces.last().unwrap();
+        let add = state.hits.new_workspace;
+        assert!(state.hits.workspace_max_scroll > 0);
+        assert_eq!(last.rect.bottom(), add.y);
+        assert!(add.bottom() <= state.hits.sections.hidden[SPACES].y);
+        let zone = state.hits.hide_zone(SPACES);
+        assert!(add.bottom() <= zone.y);
+        if expanded {
+            assert_eq!(zone.height, 3);
+            let id = last.workspace_id.clone();
+            let mut events = drag(last.rect, zone);
+            let release = events.pop().unwrap();
+            state.handle_raw_events(events);
+            let frame = state.compose(100, 32).unwrap();
+            let rows = frame_rows(&frame.frame);
+            assert!(rows[usize::from(add.y)].contains('+'));
+            assert!(rows[usize::from(zone.y + 1)].contains("Release to hide"));
+            assert!(rows[usize::from(zone.bottom() - 1)].contains("╯"));
+            assert_eq!(state.hits.new_workspace, add);
+            assert_eq!(state.sections.press.as_ref().unwrap().over, Some(zone));
+            state.handle_raw_events(vec![release]);
+            assert!(state
+                .sections
+                .prefs
+                .hidden(&ClientEndpointId::Local, SPACES, &id));
+        } else {
+            state.handle_raw_events(click(state.hits.sections.hidden[SPACES]));
+            state.compose(100, 32).unwrap();
+        }
+    }
 }

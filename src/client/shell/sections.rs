@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod drag;
 mod input;
 mod layout;
+mod motion;
 mod movement;
 pub(super) use movement::DropTarget;
 mod pool;
@@ -87,6 +88,7 @@ pub(super) struct Sections {
     pool_failed: bool,
     pool_was_empty: bool,
     empty_open: bool,
+    slides: [Option<motion::Slide>; 3],
     hidden_click: Option<(Item, std::time::Instant)>,
     scroll: [usize; 3],
     last_click: Option<(usize, std::time::Instant)>,
@@ -116,9 +118,7 @@ pub(super) struct Press {
 
 #[derive(Default)]
 pub(super) struct Hits {
-    pub(super) background_toggle: Rect,
-    pool_capable: bool,
-    agent_hint: Rect,
+    sort_label: &'static str,
     background_anchor: Rect,
     totals: [usize; 3],
     title_bounds: [Rect; 3],
@@ -129,5 +129,5 @@ pub(super) struct Hits {
     pub(super) rows: Vec<(Rect, Item)>,
     max_scroll: [usize; 3],
     pub(super) refresh: Rect,
-    drawers: [Rect; 2],
+    drawers: [Rect; 3],
 }
