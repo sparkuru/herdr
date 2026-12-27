@@ -1,6 +1,7 @@
 //! Server side of the private supervisor protocol. No credentials in session
 //! JSON, logs, environment or argv. Each API socket has its own recovery file.
 use super::control::{self, Action, Connection, Instance, Reply, Request, Status, CHUNK};
+use super::stream::queued;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -438,7 +439,7 @@ impl Controller {
         }
     }
 
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<Option<usize>> {
         let offset = self.written;
         let len = buf.len().min(CHUNK);
         match self.call(Action::Write {
@@ -447,8 +448,9 @@ impl Controller {
         })? {
             Reply::Written(end) if end > offset && end - offset <= len as u64 => {
                 self.written = end;
-                Ok((end - offset) as usize)
+                Ok(Some((end - offset) as usize))
             }
+            Reply::Closed => Ok(None),
             Reply::Blocked => Err(io::ErrorKind::WouldBlock.into()),
             _ => Err(io::ErrorKind::BrokenPipe.into()),
         }
@@ -522,6 +524,7 @@ pub(super) fn pane_launch(path: &std::path::Path) -> io::Result<control::Launch>
 // barrier. A socketpair lets it retain those semantics without ever giving
 // it a reference to the master. Only this pump talks to the controller.
 struct Pump {
+    delivery: Delivery,
     peer: UnixStream,
     actor: UnixStream,
     input: Vec<u8>,
@@ -531,19 +534,61 @@ struct Pump {
     waiting: bool,
     finished: bool,
     host_eof: bool,
+    input_closed: bool,
     resize: Arc<Mutex<Option<Resize>>>,
 }
 
-fn queued(stream: &UnixStream) -> io::Result<usize> {
-    let mut n: libc::c_int = 0;
-    if unsafe { libc::ioctl(stream.as_raw_fd(), libc::FIONREAD, &mut n) } < 0 {
-        return Err(io::Error::last_os_error());
+#[derive(PartialEq, Eq)]
+enum Delivery {
+    Probe,
+    Legacy,
+    Streaming,
+    Frozen,
+}
+
+impl Controller {
+    fn start_stream(&mut self, peer: &UnixStream, actor: &UnixStream) -> io::Result<bool> {
+        // Unknown request tags close the peer on older helpers. Never probe
+        // on the owner socket or infer support from a persisted ticket.
+        let supported = self.ticket.connect().is_ok_and(|mut probe| {
+            matches!(
+                probe.call(Request::StreamStatus),
+                Ok(Reply::State(s)) if s.owner == Some(self.connection)
+                    && s.generation == self.ticket.generation && s.pid == self.ticket.pid
+            )
+        });
+        if !supported {
+            return Ok(false);
+        }
+        if !matches!(self.call(Action::StartStream)?, Reply::Ok) {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        self.conn.finish_stream(|socket| {
+            crate::server::handoff::send_fd_batch(socket, &[peer.as_raw_fd(), actor.as_raw_fd()])
+        })?;
+        Ok(true)
     }
-    Ok(n as usize)
+
+    fn stream_position(&mut self, paused: bool) -> io::Result<u64> {
+        match self.call(Action::StreamPosition { paused })? {
+            Reply::Position(cursor) if cursor >= self.ticket.cursor => {
+                self.ticket.cursor = cursor;
+                Ok(cursor)
+            }
+            _ => Err(io::ErrorKind::BrokenPipe.into()),
+        }
+    }
 }
 
 impl Pump {
     fn cursor(&self) -> io::Result<u64> {
+        if self.delivery == Delivery::Frozen {
+            return self
+                .controller
+                .as_ref()
+                .map(|c| c.ticket.cursor)
+                .ok_or(io::ErrorKind::NotConnected.into());
+        }
         let c = self
             .controller
             .as_ref()
@@ -559,6 +604,20 @@ impl Pump {
             .controller
             .as_mut()
             .ok_or(io::ErrorKind::NotConnected)?;
+        match self.delivery {
+            Delivery::Probe => {
+                self.delivery = if c.start_stream(&self.peer, &self.actor)? {
+                    Delivery::Streaming
+                } else {
+                    Delivery::Legacy
+                };
+            }
+            Delivery::Frozen => {
+                c.stream_position(false)?;
+                self.delivery = Delivery::Streaming;
+            }
+            _ => {}
+        }
         let mut busy = false;
         let resize = self.resize.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(resize) = resize {
@@ -577,6 +636,9 @@ impl Pump {
             let mut buf = [0; CHUNK];
             match self.peer.read(&mut buf) {
                 Ok(0) => return Err(io::ErrorKind::BrokenPipe.into()),
+                // Keep accepting terminal replies while draining final output.
+                // An EPIPE here would make the actor abort its read loop.
+                Ok(_) if self.input_closed => {}
                 Ok(n) => self.input.extend_from_slice(&buf[..n]),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(e) => return Err(e),
@@ -584,7 +646,8 @@ impl Pump {
         }
         // Publish consumption before forwarding responses. A crash must
         // not feed an already answered query into the live parser again.
-        if self.output.is_empty() {
+        // Streaming helpers sample the actor queue before each Write.
+        if self.delivery == Delivery::Legacy && self.output.is_empty() {
             c.ack = c
                 .ticket
                 .cursor
@@ -595,7 +658,7 @@ impl Pump {
                 return Err(io::ErrorKind::BrokenPipe.into());
             };
             self.output = bytes;
-        } else if !self.input.is_empty() {
+        } else if self.delivery == Delivery::Legacy && !self.input.is_empty() {
             let ack = c
                 .ticket
                 .cursor
@@ -607,7 +670,13 @@ impl Pump {
         }
         if !self.input.is_empty() {
             match c.write(&self.input) {
-                Ok(n) => {
+                Ok(None) => {
+                    // Closed is a definitive rejection of input, not EOF on
+                    // the output side. Never retry these bytes.
+                    self.input_closed = true;
+                    self.input.clear();
+                }
+                Ok(Some(n)) => {
                     self.input.drain(..n);
                     busy = true;
                 }
@@ -639,6 +708,9 @@ struct Resize {
 }
 
 pub(crate) struct Link {
+    wake: UnixStream,
+    // Read independently of the pump lock, which can be held across RPCs.
+    checkpoint: Mutex<Option<Ticket>>,
     resize: Arc<Mutex<Option<Resize>>>,
     pump: Arc<Mutex<Pump>>,
     ticket: Ticket,
@@ -648,6 +720,16 @@ pub(crate) struct Link {
 }
 
 impl Link {
+    fn wake(&self) {
+        // A full nonblocking socket already contains a pending wakeup.
+        loop {
+            match (&self.wake).write(&[1]) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                _ => break,
+            }
+        }
+    }
+
     pub(crate) fn prepare_wait(&self) -> io::Result<()> {
         let p = self.pump.lock().unwrap_or_else(|e| e.into_inner());
         if !self.owned || p.finished {
@@ -693,10 +775,15 @@ impl Link {
     }
 
     fn prepare(ticket: Ticket, controller: Option<Controller>) -> io::Result<(Self, RawFd)> {
+        let (wake, mut signal) = UnixStream::pair()?;
+        wake.set_nonblocking(true)?;
+        signal.set_nonblocking(true)?;
         let (actor, peer) = UnixStream::pair()?;
         peer.set_nonblocking(true)?;
         let resize = Arc::new(Mutex::new(None));
+        let checkpoint = Mutex::new(controller.as_ref().map(|c| c.ticket.clone()));
         let pump = Arc::new(Mutex::new(Pump {
+            delivery: Delivery::Probe,
             resize: resize.clone(),
             peer,
             actor: actor.try_clone()?,
@@ -707,6 +794,7 @@ impl Link {
             waiting: false,
             finished: false,
             host_eof: false,
+            input_closed: false,
         }));
         let worker = pump.clone();
         std::thread::Builder::new()
@@ -722,7 +810,7 @@ impl Link {
                     if heartbeat.elapsed() > Duration::from_secs(5) {
                         if let Some(c) = p.controller.as_mut() {
                             if c.ticket.status(&mut c.conn).is_err() {
-                                let _ = p.peer.shutdown(std::net::Shutdown::Both);
+                                let _ = p.peer.shutdown(std::net::Shutdown::Write);
                                 p.finished = true;
                                 break;
                             }
@@ -735,7 +823,7 @@ impl Link {
                             Ok(false) => idle = (idle + 1).min(25),
                             Err(e) => {
                                 tracing::debug!(%e, "supervised PTY stream ended");
-                                let _ = p.peer.shutdown(std::net::Shutdown::Both);
+                                let _ = p.peer.shutdown(std::net::Shutdown::Write);
                                 p.finished = true;
                                 break;
                             }
@@ -743,13 +831,57 @@ impl Link {
                     } else {
                         idle = 25;
                     }
+                    let streaming = !p.paused && p.delivery == Delivery::Streaming;
+                    let input = !p.paused && p.input.is_empty();
+                    let timeout = if p.paused || (streaming && input) {
+                        Duration::from_secs(5)
+                            .saturating_sub(heartbeat.elapsed())
+                            .as_millis()
+                            .max(1) as i32
+                    } else {
+                        idle
+                    };
+                    let disabled = super::poll_fd(-1, 0);
+                    let mut fds = [disabled; 4];
+                    fds[0] = super::poll_fd(signal.as_raw_fd(), libc::POLLIN);
+                    if input {
+                        fds[1] = super::poll_fd(p.peer.as_raw_fd(), libc::POLLIN);
+                    }
+                    if streaming {
+                        fds[2] = super::poll_fd(p.actor.as_raw_fd(), libc::POLLRDHUP);
+                        if let Some(socket) =
+                            p.controller.as_ref().and_then(|c| c.conn.socket().ok())
+                        {
+                            fds[3] = super::poll_fd(socket.as_raw_fd(), 0);
+                        }
+                    }
                     drop(p);
-                    if idle != 0 {
-                        std::thread::sleep(Duration::from_millis(idle));
+                    if timeout == 0 {
+                        continue;
+                    }
+                    // Never wait under the pump lock. A concurrent release
+                    // wakes this poll and marks the controller finished.
+                    let rc = unsafe { libc::poll(fds.as_mut_ptr(), 4, timeout) };
+                    if rc < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    if fds[0].revents != 0 {
+                        let _ = signal.read(&mut [0; 256]);
+                    }
+                    if rc < 0 || fds[2].revents != 0 || fds[3].revents != 0 {
+                        let mut p = worker.lock().unwrap_or_else(|e| e.into_inner());
+                        if !p.finished {
+                            p.host_eof = fds[2].revents & libc::POLLRDHUP != 0;
+                            let _ = p.peer.shutdown(std::net::Shutdown::Write);
+                            p.finished = true;
+                        }
+                        break;
                     }
                 }
             })?;
         let link = Self {
+            checkpoint,
+            wake,
             resize,
             pump,
             ticket,
@@ -766,8 +898,11 @@ impl Link {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let cursor = p.cursor()?;
+        // The frozen ticket records consumption. The helper may also have
+        // submitted an unread suffix to the old actor.
+        let frozen = p.delivery == Delivery::Frozen;
         let c = p.controller.as_mut().ok_or(io::ErrorKind::NotConnected)?;
-        let action = if cursor == c.ticket.cursor {
+        let action = if !frozen && cursor == c.ticket.cursor {
             Action::Transfer { target, cursor }
         } else {
             Action::TransferBuffered { target, cursor }
@@ -783,6 +918,8 @@ impl Link {
         }
         let controller = self.claim_controller()?;
         controller.ticket.refresh_owner();
+        *self.checkpoint.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(controller.ticket.clone());
         p.controller = Some(controller);
         Ok(())
     }
@@ -806,13 +943,14 @@ impl Link {
 
     pub(crate) fn resume(&self) {
         self.pump.lock().unwrap_or_else(|e| e.into_inner()).paused = false;
+        self.wake();
     }
 
     pub(crate) fn pause(&self) -> io::Result<()> {
         let start = Instant::now();
         loop {
             let mut p = self.pump.lock().unwrap_or_else(|e| e.into_inner());
-            if p.finished || start.elapsed() >= Duration::from_secs(2) {
+            if p.finished || p.input_closed || start.elapsed() >= Duration::from_secs(2) {
                 return Err(io::Error::other("supervisor could not drain input"));
             }
             if p.input.is_empty()
@@ -823,7 +961,20 @@ impl Link {
                     .unwrap_or_else(|e| e.into_inner())
                     .is_none()
             {
+                if p.delivery == Delivery::Streaming {
+                    p.controller
+                        .as_mut()
+                        .ok_or(io::ErrorKind::NotConnected)?
+                        .stream_position(true)?;
+                    p.delivery = Delivery::Frozen;
+                }
+                let mut checkpoint = self.checkpoint.lock().unwrap_or_else(|e| e.into_inner());
+                checkpoint
+                    .as_mut()
+                    .ok_or(io::ErrorKind::NotConnected)?
+                    .cursor = p.cursor()?;
                 p.paused = true;
+                self.wake();
                 return Ok(());
             }
             drop(p);
@@ -832,15 +983,13 @@ impl Link {
     }
 
     pub(crate) fn ticket(&self) -> io::Result<Ticket> {
-        let p = self.pump.lock().unwrap_or_else(|e| e.into_inner());
-        let mut ticket = p
-            .controller
-            .as_ref()
-            .ok_or(io::ErrorKind::NotConnected)?
-            .ticket
-            .clone();
-        ticket.cursor = p.cursor()?;
-        Ok(ticket)
+        // Crash recovery reclaims the helper's retained floor. Only a
+        // quiesced transfer needs the exact cursor published by pause().
+        self.checkpoint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or(io::ErrorKind::NotConnected.into())
     }
 
     // Layout never waits for socket I/O or for an outstanding control call.
@@ -857,6 +1006,7 @@ impl Link {
             nudge,
             done,
         });
+        self.wake();
     }
 
     pub(crate) fn stop_pending(&self) -> bool {
@@ -867,7 +1017,14 @@ impl Link {
         // The actor also reports EOF when a control exchange fails. Only
         // the host's own EOF or a vanished child proves the PTY is gone.
         let p = self.pump.lock().unwrap_or_else(|e| e.into_inner());
-        !self.stop_accepted && (p.host_eof || !crate::platform::process_exists(self.ticket.pid))
+        // The actor may observe the helper's half-close before poll wakes.
+        let mut fd = super::poll_fd(p.actor.as_raw_fd(), libc::POLLRDHUP);
+        let half_closed = !p.finished
+            && p.delivery == Delivery::Streaming
+            && unsafe { libc::poll(&mut fd, 1, 0) } > 0
+            && fd.revents & libc::POLLRDHUP != 0;
+        !self.stop_accepted
+            && (p.host_eof || half_closed || !crate::platform::process_exists(self.ticket.pid))
     }
 
     pub(crate) fn stop(&mut self) -> io::Result<()> {
@@ -902,7 +1059,12 @@ impl Link {
         self.owned = false;
         let mut p = self.pump.lock().unwrap_or_else(|e| e.into_inner());
         p.finished = true;
+        self.checkpoint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         p.controller.take();
+        self.wake();
     }
 }
 

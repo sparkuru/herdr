@@ -475,6 +475,95 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn pty_supervisor_pump_drains_output_after_input_closes() {
+        drain_pump_tail(false);
+        drain_pump_tail(true);
+    }
+
+    #[cfg(unix)]
+    fn drain_pump_tail(disconnect: bool) {
+        use crate::platform::pty_supervisor::control::{packet, receive, Action, Request, FRAME};
+        use std::io::Write;
+        use std::os::fd::FromRawFd;
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        let dir = std::env::temp_dir().join(format!("pty-{:032x}", super::super::nonce().unwrap()));
+        crate::platform::create_remote_private_dir(&dir).unwrap();
+        let mut ticket = legacy_ticket();
+        ticket.use_directory(&dir);
+        let path = ticket.path().unwrap();
+        let listener = UnixListener::bind(&path).unwrap();
+        let controller = Controller {
+            conn: ticket.connect().unwrap(),
+            connection: 11,
+            written: 0,
+            ack: ticket.cursor,
+            provisional: false,
+            ticket: ticket.clone(),
+        };
+        let (mut socket, _) = listener.accept().unwrap();
+        let (mut link, fd) = Link::prepare(ticket, Some(controller)).unwrap();
+        // SAFETY: prepare returned the unique actor descriptor to this test.
+        let mut actor = unsafe { UnixStream::from_raw_fd(fd) };
+        let timeout = Some(Duration::from_secs(2));
+        socket.set_read_timeout(timeout).unwrap();
+        actor.set_read_timeout(timeout).unwrap();
+        let mut peer = {
+            let mut pump = link.pump.lock().unwrap();
+            pump.delivery = super::super::Delivery::Streaming;
+            pump.peer.try_clone().unwrap()
+        };
+        let block = [42; 8192];
+        let mut sent = 0;
+        loop {
+            match peer.write(&block) {
+                Ok(0) => panic!("unexpected write zero"),
+                Ok(n) => sent += n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => panic!("{e}"),
+            }
+        }
+        actor.write_all(b"reply").unwrap();
+        link.resume();
+        let (_, request): (Instance, Request) = receive::<FRAME, _>(&socket).unwrap();
+        assert!(matches!(
+            request,
+            Request::Control {
+                action: Action::Write { offset: 0, bytes },
+                ..
+            } if bytes == b"reply"
+        ));
+        // The worker holds the pump lock waiting for this receipt. Queries
+        // and recovery checkpoints must not acquire that lock or issue RPCs.
+        assert_eq!(link.ticket().unwrap().generation, 3);
+        socket
+            .write_all(&packet::<FRAME>(Reply::Closed).unwrap())
+            .unwrap();
+        assert!(link.pump.lock().unwrap().input_closed);
+        let mut received = vec![0; sent];
+        actor.read_exact(&mut received).unwrap();
+        assert!(received.iter().all(|byte| *byte == 42));
+        peer.write_all(b"last").unwrap();
+        if disconnect {
+            drop(socket);
+        } else {
+            peer.shutdown(std::net::Shutdown::Write).unwrap();
+        }
+        // Mirror the actor's write-before-read ordering with unread output.
+        actor.write_all(b"late reply").unwrap();
+        let mut tail = Vec::new();
+        actor.read_to_end(&mut tail).unwrap();
+        assert_eq!(tail, b"last");
+        if disconnect {
+            assert!(!link.pump.lock().unwrap().host_eof);
+        }
+        link.release();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn agent_pool_stop_rejection_keeps_the_same_controller_for_retry() {
         use crate::platform::pty_supervisor::control::{packet, receive, Action, Request, FRAME};
         use std::io::Write;

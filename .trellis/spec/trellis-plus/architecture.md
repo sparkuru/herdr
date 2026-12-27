@@ -304,6 +304,16 @@ For example, run `herdr --session review agent takeover "$terminal" --from defau
 
 Use `tests/pty_supervisor.rs`, `tests/live_handoff.rs`, `tests/windows_supervisor.rs` and the native probes in `scripts/server-lab/handoff_acceptance.*`. Verify single ownership across crashes, PID and TTY continuity where available, detached progress, resize, callbacks, one-time input and a new boot with only the destination conversation restored.
 
+### Linux x86_64 supervised output
+
+1. **Scope.** Use the private supervisor connection for an ordinary supervised terminal. The helper owns the PTY master. UI visibility never controls whether the terminal consumes output.
+2. **Negotiation.** Probe `Request::StreamStatus` over a disposable connection. Check owner, generation and PID before `Action::StartStream`. An old helper may close an unknown request. Keep the authenticated controller available for the legacy read path.
+3. **Delivery.** The authenticated owner passes the two actor socket endpoints in one descriptor batch. Wait for the final receipt. Only the helper writes output. The server retains ordered input, resize and control. Acknowledge bytes submitted minus unread actor bytes before handling terminal replies.
+4. **Failures.** Reject malformed descriptor batches and close received descriptors. Never retry an ambiguous stream start on the live connection. After input closes, drain remaining output before EOF. Do not advance consumption on a frozen stream.
+5. **Recovery.** Pause with `Action::StreamPosition { paused: true }` before a buffered transfer. Resume a rolled-back owner without skipping queued bytes. On crash, reclaim from the helper's retained floor. A status query must remain independent of a blocked pump.
+6. **Evidence.** Run the `pty_supervisor` and `live_handoff` tests, including partial consumption, backpressure, malformed descriptors and exit with pending input. Compare hidden and visible release output in reverse order. Report helper CPU separately alongside server and client CPU.
+7. **Example.** If a helper is suspended, discovery can return `unreachable`. Read the cached ticket and preserve the existing control connection. Sending a synchronous cursor query on that connection can time out and revoke a healthy controller.
+
 ## Recovery across connections
 
 - Require both endpoints to advertise `files.transfer.resume.v1`. Gate it to Linux. Keep ordinary no-overwrite transfers usable on other supported platforms. Never reuse a browser token on a new connection. Bind the pending plan to its SSH target, session, original runtime, root, pin and ordered work.

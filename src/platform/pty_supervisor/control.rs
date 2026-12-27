@@ -39,6 +39,8 @@ pub enum Request {
     // unknown tags, so probing must never use the live controller socket.
     WaitStatus,
     ClaimRetained { expected: u64 },
+    // Probe only on a disposable connection, as with WaitStatus.
+    StreamStatus,
 }
 
 #[derive(Debug, Encode, Decode)]
@@ -56,6 +58,8 @@ pub enum Action {
     EnterWait,
     CancelWait,
     BindCallbacks { home: String, socket: String },
+    StartStream,
+    StreamPosition { paused: bool },
 }
 
 #[derive(Clone, Debug, Encode, Decode)]
@@ -84,6 +88,7 @@ pub enum Reply {
     Blocked,
     Closed,
     HistoryTruncated,
+    Position(u64),
 }
 
 // Anchor all filesystem operations to the checked directory, including cleanup.
@@ -227,6 +232,27 @@ pub struct Connection {
 }
 
 impl Connection {
+    pub(super) fn socket(&self) -> io::Result<&UnixStream> {
+        self.socket
+            .as_ref()
+            .ok_or(io::ErrorKind::NotConnected.into())
+    }
+
+    // The second half of StartStream has a separate receipt. Poison the
+    // controller on any ambiguous send or reply, just like call().
+    pub(super) fn finish_stream(
+        &mut self,
+        send: impl FnOnce(&UnixStream) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let socket = self.socket.take().ok_or(io::ErrorKind::NotConnected)?;
+        send(&socket)?;
+        if !matches!(receive::<FRAME, Reply>(&socket)?, Reply::Ok) {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        self.socket = Some(socket);
+        Ok(())
+    }
+
     pub fn connect(path: &Path, instance: Instance) -> io::Result<Self> {
         let (_directory, path) = private_socket(path)?;
         let socket = UnixStream::connect(path)?;

@@ -20,6 +20,7 @@ use portable_pty::CommandBuilder;
 #[allow(dead_code)]
 pub(crate) mod control;
 pub(crate) mod runtime;
+mod stream;
 mod tail;
 use control::{Action, Instance, Reply, Request, Status, CHUNK, FRAME, WINDOW};
 
@@ -161,6 +162,7 @@ pub(crate) fn run(path: &Path, pane: bool) -> io::Result<()> {
             exit: None,
         },
         output: VecDeque::new(),
+        stream: None,
         history: VecDeque::new(),
         waiting: false,
         truncated: false,
@@ -179,6 +181,7 @@ struct Session {
     master: File,
     state: Status,
     output: VecDeque<u8>,
+    stream: Option<stream::Stream>,
     history: VecDeque<u8>,
     waiting: bool,
     truncated: bool,
@@ -209,6 +212,7 @@ impl Session {
             }
         }
         self.waiting = false;
+        self.stream = None;
         self.callbacks.clear();
         self.state.generation += 1;
         self.state.owner = Some(id);
@@ -220,7 +224,9 @@ impl Session {
         self.state.connection = id;
         match request {
             Request::WaitStatus if self.eof || self.stopping.is_some() => Reply::Closed,
-            Request::Status | Request::WaitStatus => Reply::State(self.state.clone()),
+            Request::Status | Request::WaitStatus | Request::StreamStatus => {
+                Reply::State(self.state.clone())
+            }
             Request::ClaimRetained { expected } | Request::Claim { expected, .. } => {
                 if expected != self.state.generation {
                     Reply::Stale
@@ -237,6 +243,24 @@ impl Session {
                     return Reply::Stale;
                 }
                 match action {
+                    Action::StartStream if self.stream.is_none() => Reply::Ok,
+                    Action::StartStream => Reply::Invalid,
+                    Action::StreamPosition { paused } => match self.stream_ack() {
+                        Ok(ack) => {
+                            if let Some(stream) = &mut self.stream {
+                                stream.paused = paused;
+                            }
+                            Reply::Position(ack)
+                        }
+                        Err(_) => Reply::Invalid,
+                    },
+                    Action::Read { .. } | Action::Acknowledge { .. } if self.stream.is_some() => {
+                        Reply::Invalid
+                    }
+                    // Publish consumption before submitting terminal responses.
+                    Action::Write { .. } if self.stream.is_some() && self.stream_ack().is_err() => {
+                        Reply::Invalid
+                    }
                     Action::BindCallbacks { home, socket } => {
                         if self.state.exit.is_none()
                             && self.callbacks.bind(self.state.generation, &home, socket)
@@ -433,7 +457,18 @@ impl Session {
         while !shutdown.load(Ordering::Relaxed) {
             self.reap()?;
             if self.state.exit.is_some() {
-                let since = exited.get_or_insert_with(Instant::now);
+                // Give a slow actor time to drain the bounded exit backlog.
+                // Descendants producing fresh output must not extend the
+                // grace period indefinitely. At PTY EOF the end is final.
+                let (since, previous, limit) =
+                    exited.get_or_insert_with(|| (Instant::now(), self.cursor, self.state.end));
+                if self.stream.is_some()
+                    && self.cursor > *previous
+                    && (self.eof || *previous < *limit)
+                {
+                    *since = Instant::now();
+                }
+                *previous = self.cursor;
                 if since.elapsed() >= EXIT_GRACE {
                     break;
                 }
@@ -458,7 +493,16 @@ impl Session {
 
             // Only explicit detached wait may evict unacknowledged output. Continue to
             // service control sockets, even when the slave or a client is blocked.
-            let mut fds = [poll_fd(-1, 0); MAX_PEERS + 2];
+            if self.flush_stream().is_err() {
+                // A broken output channel revokes only this controller.
+                if let Some(id) = self.state.owner.take() {
+                    peers.retain(|peer| peer.id != id);
+                    self.callbacks.clear();
+                    self.detached = Instant::now();
+                }
+                self.stream = None;
+            }
+            let mut fds = [poll_fd(-1, 0); MAX_PEERS + 3];
             fds[0] = poll_fd(listener.as_raw_fd(), libc::POLLIN);
             if !self.eof && (self.draining() || self.output.len() < WINDOW) {
                 fds[1] = poll_fd(self.master.as_raw_fd(), libc::POLLIN);
@@ -471,7 +515,10 @@ impl Session {
                 };
                 *slot = poll_fd(peer.socket.as_raw_fd(), event);
             }
-            let count = (2 + peers.len()) as libc::nfds_t;
+            if let Some(fd) = self.stream_writable() {
+                fds[2 + peers.len()] = poll_fd(fd, libc::POLLOUT);
+            }
+            let count = (3 + peers.len()) as libc::nfds_t;
             if unsafe { libc::poll(fds.as_mut_ptr(), count, 250) } < 0 {
                 let err = io::Error::last_os_error();
                 if retryable(&err) {
@@ -495,6 +542,13 @@ impl Session {
                 if alive {
                     peers.push(peer);
                 } else if self.state.owner == Some(peer.id) {
+                    // The helper still holds both socket ends after a server
+                    // crash. Sample consumption before dropping them. A
+                    // frozen handoff must retain its exact checkpoint.
+                    if self.stream.as_ref().is_some_and(|stream| !stream.paused) {
+                        let _ = self.stream_ack();
+                    }
+                    self.stream = None;
                     self.callbacks.clear();
                     self.state.owner = None;
                     self.detached = Instant::now();
@@ -538,6 +592,7 @@ struct Peer {
     socket: UnixStream,
     last: Instant,
     authenticated: bool,
+    stream_generation: Option<u64>,
     want: usize,
     rx: Vec<u8>,
     tx: Vec<u8>,
@@ -550,6 +605,7 @@ impl Peer {
             socket,
             last: Instant::now(),
             authenticated: false,
+            stream_generation: None,
             want: 4,
             rx: Vec::new(),
             tx: Vec::new(),
@@ -564,7 +620,20 @@ impl Peer {
         peers: &[Peer],
         instance: Instance,
     ) -> io::Result<()> {
-        if self.tx.is_empty() {
+        if self.tx.is_empty() && self.stream_generation.is_some() {
+            if session.state.owner != Some(self.id)
+                || self.stream_generation != Some(session.state.generation)
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            match stream::Stream::receive(&self.socket) {
+                Ok(stream) => session.stream = Some(stream),
+                Err(e) if retryable(&e) => return Ok(()),
+                Err(e) => return Err(e),
+            }
+            self.stream_generation = None;
+            self.tx = control::packet::<FRAME>(Reply::Ok)?;
+        } else if self.tx.is_empty() {
             let mut buf = [0; FRAME + 4];
             match self.socket.read(&mut buf[..self.want - self.rx.len()]) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
@@ -593,7 +662,18 @@ impl Peer {
             self.rx.clear();
             self.authenticated = true;
             self.last = Instant::now();
-            self.tx = control::packet::<FRAME>(session.handle(self.id, request, peers))?;
+            let offer = matches!(
+                request,
+                Request::Control {
+                    action: Action::StartStream,
+                    ..
+                }
+            );
+            let reply = session.handle(self.id, request, peers);
+            if offer && matches!(reply, Reply::Ok) {
+                self.stream_generation = Some(session.state.generation);
+            }
+            self.tx = control::packet::<FRAME>(reply)?;
         }
         match self.socket.write(&self.tx) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
