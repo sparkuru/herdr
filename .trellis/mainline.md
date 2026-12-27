@@ -71,3 +71,7 @@
 
 - `7ea9a0b1` adds local file copy, Unix permission-aware editing, remote image links and GIFs, Windows paste recovery and SSH diagnostics. All five tasks are archived with the [acceptance report](tasks/archive/2026-12/12-21-remote-terminal-image-preview/report.md). The report links individual verification records, known limitations and distribution follow-ups.
 - Final remote `just check` passed. Windows status passed 9/9 and the CoW check passed separately on Btrfs. See [focused acceptance](../scripts/server-lab/README.md#选择最短的有效验收路径). No release or installation change was part of this acceptance.
+
+## 2026-12-27 Workspace organization
+
+- `dcd686ae` adds collapsible sections, hidden entries, background management and moving live terminals, Tabs and Spaces. See [acceptance](tasks/archive/2026-12/12-27-workspace-organization/verification.md) for the 13 desktop scenarios, six-terminal CLI run, transaction recovery, remote checks, performance and preview boundaries.

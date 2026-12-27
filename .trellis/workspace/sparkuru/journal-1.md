@@ -860,3 +860,30 @@ M1–M6 completed. Explicit backgrounding preserves agents across workspace dele
 ### Status
 
 [OK] **Completed**
+
+
+## Session 30: Organize running workspaces and terminals
+<!-- trellis-session: v=2 fp=52f5a2e2859eccd2 -->
+
+**Date**: 2026-12-27
+**Task**: Organize running workspaces and terminals
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Added collapsible and hidden entries, background selection and live moves. Native Files and Git follow the focused terminal. Acceptance evidence lives in the workspace-organization archive.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `dcd686ae` | feat: organize agents and move tabs and workspaces across sessions |
+
+### Testing
+
+- [OK] lab-aio just check passed, 4727 passed and 21 skipped. All 13 interaction cases, six-terminal CLI and Btrfs retention passed.
+
+### Status
+
+[OK] **Completed**
