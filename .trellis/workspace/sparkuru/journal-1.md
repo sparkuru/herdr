@@ -968,3 +968,30 @@ Restored centered section titles, nested hidden entries and Transfers-style drop
 ### Status
 
 [OK] **Completed**
+
+
+## Session 34: 统一侧栏边框与展开过渡
+<!-- trellis-session: v=2 fp=f27c22e9fe1412b6 -->
+
+**Date**: 2026-12-27
+**Task**: 统一侧栏边框与展开过渡
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+统一抽屉与拖动提示，恢复文字排序，新增按钮跟随可见工作区。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `eb90f1b0` | feat: unify sidebar drawers and place the add button after visible workspaces |
+
+### Testing
+
+- [OK] 远端 just check 通过，4757 项通过，19 组交互通过，CoW 基准在独立 Btrfs 补测通过。
+
+### Status
+
+[OK] **Completed**

@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 33
+- **Total Sessions**: 34
 - **Last Active**: 2026-12-27
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~970 | Active |
+| `journal-1.md` | ~997 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 34 | 2026-12-27 | 统一侧栏边框与展开过渡 | `eb90f1b0` | `master` |
 | 33 | 2026-12-27 | 常驻主列表与按需后台抽屉 | `25a2e6de` | `master` |
 | 32 | 2026-12-27 | 桌面侧栏组件与空后台验收 | `c1c8ab96` | `master` |
 | 31 | 2026-12-27 | Desktop sidebar hierarchy and drag feedback | `8bee4e28` | `master` |
