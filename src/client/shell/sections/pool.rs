@@ -13,6 +13,7 @@ impl Sections {
     pub(in crate::client::shell) fn reset_pool(&mut self) {
         self.refresh = true;
         self.pool_failed = false;
+        self.pool_was_empty = false;
         self.pool.clear();
         self.scroll[BACKGROUND] = 0;
     }
@@ -22,7 +23,15 @@ impl Sections {
         members: Option<Vec<PoolMember>>,
     ) -> bool {
         self.pool_failed = members.is_none();
-        self.pool = members.unwrap_or_default();
+        if let Some(members) = members {
+            if self.pool_was_empty && !members.is_empty() {
+                self.prefs.folded[BACKGROUND] = false;
+            }
+            self.pool_was_empty = members.is_empty();
+            self.pool = members;
+        } else {
+            self.pool.clear();
+        }
         true
     }
 
@@ -38,17 +47,6 @@ impl Sections {
             return;
         }
         let muted = Style::default().fg(palette.overlay1);
-        if self.pool.is_empty() {
-            let hint = if self.pool_failed {
-                " Unavailable"
-            } else if self.refresh {
-                " Loading…"
-            } else {
-                " Empty"
-            };
-            render::put_text(buffer, area.x, area.y, area.width, hint, muted);
-            return;
-        }
         let height = area.height.min(2);
         let count = usize::from(area.height / height);
         hits.max_scroll[BACKGROUND] = self.pool.len().saturating_sub(count);
@@ -57,16 +55,13 @@ impl Sections {
             let row = Rect::new(area.x, area.y + i as u16 * height, area.width, height);
             let id = TerminalId::short(&member.terminal_id);
             let name = member.agent.as_deref().unwrap_or("Terminal");
-            let source = member
-                .origin_workspace
-                .as_deref()
-                .unwrap_or(&endpoint.label);
+            let source = member.origin_workspace.as_deref().unwrap_or("—");
             let tab = member.origin_tab.as_deref().unwrap_or("?");
             let status = status_text(member.agent_status);
             let label = if height == 1 {
-                format!(" {status} {name} · {source}")
+                format!(" {name} · {status} · {source}")
             } else {
-                format!(" {id} {name}")
+                format!(" {name}")
             };
             render::put_text(
                 buffer,
@@ -77,6 +72,15 @@ impl Sections {
                 Style::default().fg(status_color(member.agent_status, palette)),
             );
             if height > 1 {
+                let offset = render::display_width(&label);
+                render::put_text(
+                    buffer,
+                    row.x.saturating_add(offset),
+                    row.y,
+                    row.width.saturating_sub(offset),
+                    &format!(" · {id}"),
+                    muted,
+                );
                 render::put_text(
                     buffer,
                     row.x,
@@ -98,9 +102,7 @@ impl ClientShellState {
     pub(crate) fn request_sidebar_pool(&mut self, outcome: &mut ClientShellInput) {
         if !self.sections.refresh
             || self.sidebar_collapsed
-            || self.sections.prefs.folded[BACKGROUND]
             || self.hits.sections.headings[BACKGROUND].is_empty()
-            || (self.hits.sections.compact && self.sections.compact != BACKGROUND)
             || !self.endpoint_is_online(&self.active_endpoint_id)
             || self
                 .pending_requests
@@ -132,9 +134,9 @@ impl ClientShellState {
             .as_ref()
             .and_then(|s| s.focused_workspace_id.clone());
         let name = format!(
-            "{}  {}",
-            TerminalId::short(&item.id),
-            member.agent.as_deref().unwrap_or("Terminal")
+            "{} · {}",
+            member.agent.as_deref().unwrap_or("Terminal"),
+            TerminalId::short(&item.id)
         );
         let status = format!(
             "{} · {}",

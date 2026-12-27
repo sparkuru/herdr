@@ -534,6 +534,16 @@ impl ClientShellState {
             return None;
         }
         let snapshot = self.snapshot.as_deref()?;
+        let last_hit = self
+            .hits
+            .workspaces
+            .iter()
+            .rev()
+            .find(|hit| hit.endpoint_id == self.active_endpoint_id)?;
+        // Only the first row after the last workspace is an insertion slot.
+        if point.1 > last_hit.rect.bottom() {
+            return None;
+        }
         let mut slots = self
             .hits
             .workspaces
@@ -555,12 +565,6 @@ impl ClientShellState {
             .map(|hit| (Some(hit.workspace_id.clone()), hit.rect.y.saturating_sub(1)))
             .collect::<Vec<_>>();
         let entries = self.navigation_workspace_entries(snapshot);
-        let last_hit = self
-            .hits
-            .workspaces
-            .iter()
-            .rev()
-            .find(|hit| hit.endpoint_id == self.active_endpoint_id)?;
         let last_position = entries.iter().position(|entry| {
             snapshot
                 .workspaces
@@ -727,10 +731,6 @@ impl ClientShellState {
         }
         if matches!(mouse.kind, MouseEventKind::Down(_)) {
             self.cancel_movement(outcome);
-        }
-        if matches!(mouse.kind, MouseEventKind::Down(_)) && self.sections.press.take().is_some() {
-            self.workspace_press = None;
-            self.chrome_drag = None;
         }
         if self.sections.pane_press.is_some() && self.pane_move_gesture(mouse, outcome) {
             return;
@@ -1422,7 +1422,10 @@ impl ClientShellState {
                         source_workspace_id,
                         target,
                     } => {
-                        if let Some((before_workspace_id, _)) = target {
+                        let current = self.workspace_drop_target_at(point);
+                        if let Some((before_workspace_id, _)) =
+                            target.filter(|t| Some(t) == current.as_ref())
+                        {
                             if let Some(method) = self.workspace_move_method(
                                 &source_workspace_id,
                                 before_workspace_id.as_deref(),

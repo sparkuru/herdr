@@ -584,23 +584,23 @@ pub(super) fn render_expanded(
         super::sidebar::render_new_workspace_button(buffer, workspace_area, hits, palette);
     } else if config.mouse_capture && !workspace_area.is_empty() {
         let footer_y = workspace_area.bottom().saturating_sub(1);
-        let label = format!(" new · {}", active_endpoint_label(state));
+        let label = format!(" + · {}", active_endpoint_label(state));
+        let attention = active_snapshot.is_some_and(super::global_menu::global_menu_attention);
+        let width = if attention { 8 } else { 6 }.min(workspace_area.width);
         hits.new_workspace = Rect::new(
             workspace_area.x,
             footer_y,
-            display_width(&label).min(workspace_area.width),
+            display_width(&label).min(workspace_area.width - width),
             u16::from(workspace_area.height > 0),
         );
         put_text(
             buffer,
             workspace_area.x,
             footer_y,
-            workspace_area.width,
+            hits.new_workspace.width,
             &label,
             Style::default().fg(palette.overlay0),
         );
-        let attention = active_snapshot.is_some_and(super::global_menu::global_menu_attention);
-        let width = if attention { 8 } else { 6 }.min(workspace_area.width);
         hits.global_launcher = Rect::new(
             workspace_area.right().saturating_sub(width),
             footer_y,

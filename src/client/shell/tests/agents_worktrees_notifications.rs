@@ -8,19 +8,20 @@ fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
     state.set_pane_surface(surface());
     state.compose(106, 20).expect("composed frame");
 
+    let hit = state.hits.workspaces[0].rect;
     let workspace_down =
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: 2,
-            row: 2,
+            column: hit.x + 1,
+            row: hit.y,
             modifiers: KeyModifiers::empty(),
         })]);
     assert!(workspace_down.actions.is_empty());
     let workspace =
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Up(MouseButton::Left),
-            column: 2,
-            row: 2,
+            column: hit.x + 1,
+            row: hit.y,
             modifiers: KeyModifiers::empty(),
         })]);
     assert!(workspace.requests.is_empty());
@@ -519,7 +520,7 @@ fn workspace_drag_moves_parent_worktree_as_one_block_and_rejects_child() {
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state
-        .compose(106, 24)
+        .compose(106, 30)
         .expect("repository block with duplicate root");
     let duplicate = state.hits.workspaces[1].rect;
     let other = state.hits.workspaces[3].rect;
@@ -1006,7 +1007,15 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
             .collect::<String>()
     };
     let baseline = title(&frame.frame);
-    assert!(baseline.starts_with("▾ 1") && baseline.contains("agents"));
+    assert_eq!(baseline.trim(), "agents (1)");
+    let title_column = |row: &str| {
+        row.split_once("agents")
+            .map(|(prefix, _)| prefix.chars().count())
+    };
+    assert_eq!(
+        title_column(&baseline),
+        Some((usize::from(heading.width) - "agents (1)".chars().count()) / 2)
+    );
     let moved = |column, row| {
         RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Moved,
@@ -1018,7 +1027,10 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     let hovered = state.handle_raw_events(vec![moved(toggle.x, toggle.y)]);
     assert!(hovered.repaint);
     let header = title(&state.compose(106, 30).expect("sort hover").frame);
-    assert_eq!(header.find("agents"), baseline.find("agents"));
+    assert!(header.starts_with("▾"));
+    if heading.width >= 24 {
+        assert_eq!(title_column(&header), title_column(&baseline));
+    }
     assert!(header.ends_with("grouped"));
 
     let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {

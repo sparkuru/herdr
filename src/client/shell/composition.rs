@@ -21,7 +21,11 @@ fn restore_mode_bar(
 
 impl ClientShellState {
     fn render_control_hover(&self, buffer: &mut Buffer) {
+        self.draw_sidebar_drag(buffer);
         if let Some(row) = self.movement_highlight() {
+            if self.sections.press.is_some() && row == self.hits.background_zone() {
+                return;
+            }
             buffer.set_style(
                 row,
                 Style::default()
@@ -33,6 +37,7 @@ impl ClientShellState {
         if let Some(press) = self.sections.press.as_ref() {
             if let Some(row) = press
                 .over
+                .filter(|_| press.item.hidden)
                 .filter(|_| self.overlay.is_none() && self.hits.sidebar_divider == press.bounds)
             {
                 buffer.set_style(
@@ -52,7 +57,13 @@ impl ClientShellState {
             return;
         };
         let rect = match control {
-            HoverControl::Section(rect) => rect,
+            HoverControl::Section(rect) => {
+                if render::control_at(&self.hits, point) != Some(control) {
+                    return;
+                }
+                self.draw_section_hover(buffer, rect);
+                return;
+            }
             HoverControl::Divider(rect) => {
                 if render::control_at(&self.hits, point) == Some(control) {
                     buffer.set_style(rect, Style::default().fg(self.config.palette.accent));
@@ -62,15 +73,18 @@ impl ClientShellState {
             HoverControl::AgentSort => {
                 let row = self.hits.sections.headings[sections::AGENTS];
                 if super::contains(row, point) && !self.hits.agent_sort_toggle.is_empty() {
+                    self.draw_heading_hover(buffer, sections::AGENTS);
                     let label = match self.config.agent_panel_sort {
                         crate::config::AgentPanelSortConfig::Spaces => "grouped",
                         crate::config::AgentPanelSortConfig::Priority => "priority",
                     };
                     let width = render::display_width(label).min(row.width);
                     // On narrow sidebars temporarily replace the title instead of clipping the mode.
-                    if row.width < 6 + 2 * (width + 1) {
-                        for x in row.x..row.right() {
-                            buffer[(x, row.y)].set_char(' ');
+                    if row.width < 10 + 2 * width {
+                        for x in row.x + 1..row.right() {
+                            buffer[(x, row.y)]
+                                .set_char(' ')
+                                .set_style(Style::default().remove_modifier(Modifier::DIM));
                         }
                     }
                     render::put_text(

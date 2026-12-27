@@ -63,18 +63,13 @@ pub(super) fn render_agent_panel(
     hits: &mut ShellHitMap,
 ) {
     let label = snapshot.agent_view_label.as_deref();
+    let count = if label.is_some() {
+        snapshot.agent_order.len()
+    } else {
+        snapshot.agents.len()
+    };
+    sections::agent_title(buffer, label, count, sections, config, hits);
     if area.is_empty() {
-        let count = snapshot
-            .agents
-            .iter()
-            .filter(|a| {
-                sections
-                    .prefs
-                    .visible_agent(endpoint, &a.workspace_id, &a.pane_id)
-                    && (label.is_none() || snapshot.agent_order.contains(&a.pane_id))
-            })
-            .count();
-        sections::agent_title(buffer, label, count, sections, config, hits);
         return;
     }
     let rows = agent_rows(
@@ -85,7 +80,6 @@ pub(super) fn render_agent_panel(
         presentation,
         &sections.prefs,
     );
-    sections::agent_title(buffer, label, rows.len(), sections, config, hits);
     render_agent_list(
         buffer,
         area,
@@ -224,6 +218,26 @@ pub(super) fn agent_row(
     if !prefs.visible_agent(endpoint, &agent.workspace_id, pane_id) {
         return None;
     }
+    projected_agent_row(snapshot, agent, config, machine, endpoint, pending_question)
+}
+
+pub(super) fn display_name(agent: &crate::protocol::ClientShellAgent) -> Option<&str> {
+    agent
+        .display_agent
+        .as_deref()
+        .or(agent.name.as_deref())
+        .or(agent.agent.as_deref())
+        .or(agent.title.as_deref())
+}
+
+pub(super) fn projected_agent_row(
+    snapshot: &ClientShellSnapshot,
+    agent: &crate::protocol::ClientShellAgent,
+    config: &ClientShellConfig,
+    machine: Option<&str>,
+    endpoint: &ClientEndpointId,
+    pending_question: bool,
+) -> Option<AgentRow> {
     let workspace = snapshot
         .workspaces
         .iter()
@@ -241,12 +255,7 @@ pub(super) fn agent_row(
     let tab_label = tab
         .filter(|tab| tab_count > 1 || tab.custom_label)
         .map(|tab| tab.label.as_str());
-    let agent_label = agent
-        .display_agent
-        .as_deref()
-        .or(agent.name.as_deref())
-        .or(agent.agent.as_deref())
-        .or(agent.title.as_deref());
+    let agent_label = display_name(agent);
     let labels = agent
         .state_labels
         .iter()

@@ -116,7 +116,10 @@ fn movement_background_refreshes_after_success_and_attach_uses_full_id() {
     let agent = state.hits.agents[0].0;
     let background = state.hits.sections.headings[sections::BACKGROUND];
     begin(&mut state, agent, background);
-    assert_eq!(state.movement_highlight(), Some(background));
+    assert_eq!(
+        state.movement_highlight(),
+        Some(state.hits.background_zone())
+    );
     let actions = release(&mut state, background);
     let [ClientShellAction::Endpoint { request, .. }] = actions.as_slice() else {
         panic!()
@@ -240,11 +243,18 @@ fn movement_never_routes_a_foreign_agent_to_a_same_named_local_pane() {
     assert_eq!(source.endpoint, remote);
     assert_eq!(source.id, "pane_1");
     assert!(state.movement_highlight().is_none());
+    let frame = state.compose(110, 36).unwrap();
+    let text = frame_rows(&frame.frame).join("\n");
+    assert!(text.contains("Release to hide"));
+    assert!(!text.contains("Release to background"));
     assert!(release(&mut state, background).is_empty());
 
     // The same drop must be actionable for the local pane with the identical ID.
     begin(&mut state, local_row, background);
-    assert_eq!(state.movement_highlight(), Some(background));
+    assert_eq!(
+        state.movement_highlight(),
+        Some(state.hits.background_zone())
+    );
     assert!(matches!(release(&mut state, background).as_slice(),
         [ClientShellAction::Endpoint { endpoint_id: ClientEndpointId::Local, request, .. }]
         if matches!(&request.method, Method::AgentBackground(p) if p.pane_id == "pane_1")));
@@ -430,4 +440,104 @@ fn movement_alt_drag_respects_background_only_capability() {
     assert!(matches!(release(&mut state, background).as_slice(),
         [ClientShellAction::Endpoint { request, .. }]
         if matches!(&request.method, Method::AgentBackground(p) if p.pane_id == "pane_2")));
+}
+
+#[test]
+fn movement_drag_zones_follow_pointer_without_shifting_existing_destinations() {
+    let mut state = setup();
+    state.sections.receive_pool(Some(Vec::new()));
+    state.compose(110, 45).unwrap();
+    let source = state.hits.agents[0].0;
+    let workspace = state.hits.workspaces[1].rect;
+    let new_workspace = state.hits.new_workspace;
+    let hide = state.hits.hide_zone(sections::AGENTS);
+    let pool = state.hits.background_zone();
+    assert!(hide.bottom() < pool.y && hide.y >= source.bottom());
+    assert!((5..=7).contains(&hide.height));
+    assert!((5..=7).contains(&pool.height));
+    state.handle_raw_events(vec![mouse(MouseEventKind::Down(MouseButton::Left), source)]);
+    let frame = state.compose(110, 45).unwrap();
+    assert!(!frame_rows(&frame.frame).join("\n").contains("Release to"));
+    for target in [hide, pool, workspace, new_workspace] {
+        state.handle_raw_events(vec![mouse(MouseEventKind::Drag(MouseButton::Left), target)]);
+        let frame = state.compose(110, 45).unwrap();
+        let rows = frame_rows(&frame.frame);
+        let buffer = frame.to_ratatui_buffer().unwrap();
+        assert_eq!(state.hits.agents[0].0, source);
+        assert_eq!(state.hits.workspaces[1].rect, workspace);
+        assert_eq!(state.hits.new_workspace, new_workspace);
+        for (zone, hint) in [(hide, "Release to hide"), (pool, "Release to background")] {
+            let title = if zone == hide {
+                " hidden "
+            } else {
+                " background "
+            };
+            assert!(rows[usize::from(zone.y)].contains(title));
+            let y = (zone.y..zone.bottom())
+                .find(|y| rows[usize::from(*y)].contains(hint))
+                .expect("visible release prompt");
+            assert!(rows[usize::from(y + 1)].contains("↓ review"));
+            assert_eq!(
+                buffer[(zone.x + zone.width / 2, y)].bg == state.config.palette.accent,
+                target == zone
+            );
+        }
+    }
+    assert!(release(&mut state, pool).is_empty());
+    assert!(state.sections.prefs.hidden.is_empty());
+}
+
+#[test]
+fn movement_escape_cancels_space_hide_and_reorder_together() {
+    let mut state = setup();
+    state.compose(110, 45).unwrap();
+    let source = state.hits.workspaces[0].rect;
+    let target = state.hits.hide_zone(sections::SPACES);
+    begin(&mut state, source, target);
+    let frame = state.compose(110, 45).unwrap();
+    let rows = frame_rows(&frame.frame);
+    assert!((5..=7).contains(&target.height));
+    let y = (target.y..target.bottom())
+        .find(|y| rows[usize::from(*y)].contains("Release to hide"))
+        .expect("space hide prompt");
+    assert!(rows[usize::from(y + 1)].contains("↓ client-shell"));
+    assert!(!rows.join("\n").contains("Release to background"));
+    let input = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    ))]);
+    assert!(input.requests.is_empty() && input.actions.is_empty());
+    assert!(state.workspace_press.is_none() && state.chrome_drag.is_none());
+    assert!(release(&mut state, target).is_empty());
+    assert!(state.sections.prefs.hidden.is_empty());
+}
+
+#[test]
+fn movement_blank_below_append_slot_cancels_workspace_reorder() {
+    let mut state = setup();
+    let first = state.hits.workspaces[0].rect;
+    let last = state.hits.workspaces[1].rect;
+    let zone = state.hits.hide_zone(sections::SPACES);
+    let blank = Rect::new(first.x, zone.y - 1, first.width, 1);
+    assert!(blank.y > last.bottom());
+    begin(&mut state, first, blank);
+    assert!(release(&mut state, blank).is_empty());
+    assert!(state.sections.prefs.hidden.is_empty());
+}
+
+#[test]
+fn movement_existing_folded_hidden_keeps_dragged_name() {
+    let mut state = setup();
+    state
+        .sections
+        .prefs
+        .set_hidden(&ClientEndpointId::Local, sections::SPACES, "ws_2", true);
+    state.compose(110, 45).unwrap();
+    let first = state.hits.workspaces[0].rect;
+    let hidden = state.hits.sections.hidden[sections::SPACES];
+    begin(&mut state, first, hidden);
+    let frame = state.compose(110, 45).unwrap();
+    let text = frame_rows(&frame.frame).join("\n");
+    assert!(text.contains("Release to hide") && text.contains("↓ client-shell"));
+    assert_eq!(state.hits.workspaces[0].rect, first);
 }

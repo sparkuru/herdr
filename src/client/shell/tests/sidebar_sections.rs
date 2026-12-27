@@ -41,6 +41,19 @@ fn choose(state: &mut ClientShellState, action: ClientContextMenuAction) -> Clie
     input
 }
 
+fn pool() -> Vec<PoolMember> {
+    vec![PoolMember {
+        terminal_id: "term_123456789abcdef0".into(),
+        origin_workspace: Some("review".into()),
+        origin_tab: Some("work".into()),
+        cwd: None,
+        agent: Some("helper".into()),
+        agent_status: AgentStatus::Working,
+        status_source: "hook".into(),
+        observed_at_ms: None,
+    }]
+}
+
 fn local() -> ClientShellState {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let mut s = snapshot();
@@ -55,13 +68,15 @@ fn local() -> ClientShellState {
 fn sidebar_hidden_drag_round_trip_does_not_focus_or_move_agent() {
     let mut state = local();
     let row = state.hits.agents[0].0;
-    let hidden = state.hits.sections.hidden[AGENTS];
-    let input = state.handle_raw_events(drag(row, hidden));
+    let zone = state.hits.hide_zone(AGENTS);
+    let input = state.handle_raw_events(drag(row, zone));
     assert!(input.actions.is_empty() && input.requests.is_empty());
     let frame = state.compose(100, 32).unwrap();
     assert!(state.hits.agents.is_empty());
     assert_eq!(state.hits.workspaces.len(), 1);
-    assert!(frame_rows(&frame.frame)[hidden.y as usize].contains("Hidden 1 ●"));
+    let hidden = state.hits.sections.hidden[AGENTS];
+    assert!(frame_rows(&frame.frame)[hidden.y as usize].contains("hidden (1) ●"));
+    assert!(frame_rows(&frame.frame).join("\n").contains("agents (1)"));
     state.handle_raw_events(click(hidden));
     state.compose(100, 32).unwrap();
     let row = state.hits.sections.rows[0].0;
@@ -127,8 +142,8 @@ fn sidebar_hidden_current_workspace_prefers_recent_visible_and_rejects_stale_men
     }
     state.compose(100, 32).unwrap();
     let ws = state.hits.workspaces[0].rect;
-    let hidden = state.hits.sections.hidden[SPACES];
-    let input = state.handle_raw_events(drag(ws, hidden));
+    let zone = state.hits.hide_zone(SPACES);
+    let input = state.handle_raw_events(drag(ws, zone));
     assert!(
         matches!(input.actions.as_slice(), [ClientShellAction::Endpoint { request, .. }]
         if matches!(&request.method, Method::WorkspaceFocus(target) if target.workspace_id == "ws_3"))
@@ -154,6 +169,7 @@ fn sidebar_sections_persist_independently_and_double_click_restores_default() {
         );
         state.set_snapshot(Box::new(snapshot()));
         state.set_endpoint_methods(Some(vec!["agent.pool.v1".into()]));
+        state.sections.receive_pool(Some(pool()));
         state.set_pane_surface(surface());
         state.compose(100, 32).unwrap();
         state
@@ -170,8 +186,11 @@ fn sidebar_sections_persist_independently_and_double_click_restores_default() {
     let mut restored = make();
     assert_eq!(restored.hits.sections.background_divider, line);
     let space = restored.hits.workspaces[0].rect;
+    let zone = restored.hits.hide_zone(SPACES);
+    restored.handle_raw_events(drag(space, zone));
+    restored.compose(100, 32).unwrap();
     let hidden = restored.hits.sections.hidden[SPACES];
-    restored.handle_raw_events(drag(space, hidden));
+    assert!(hidden.y > restored.hits.new_workspace.y);
     restored.handle_raw_events(click(hidden));
     let mut restored = make();
     assert!(restored.hits.workspaces.is_empty());
@@ -207,17 +226,8 @@ fn sidebar_pool_requires_advertisement_and_does_not_poll_or_open_a_menu() {
         panic!()
     };
     assert!(matches!(request.method, Method::AgentPool(_)));
-    let terminal_id = "term_123456789abcdef0";
-    let terminals = vec![PoolMember {
-        terminal_id: terminal_id.into(),
-        origin_workspace: Some("review".into()),
-        origin_tab: Some("work".into()),
-        cwd: None,
-        agent: Some("helper".into()),
-        agent_status: AgentStatus::Working,
-        status_source: "hook".into(),
-        observed_at_ms: None,
-    }];
+    let terminals = pool();
+    let terminal_id = terminals[0].terminal_id.clone();
     state.handle_endpoint_result(
         "boot-1",
         &request.id,
@@ -225,7 +235,7 @@ fn sidebar_pool_requires_advertisement_and_does_not_poll_or_open_a_menu() {
     );
     let frame = state.compose(100, 32).unwrap();
     let text = frame_rows(&frame.frame).join("\n");
-    assert!(text.contains("12345678 helper") && text.contains("working · review"));
+    assert!(text.contains("helper · 12345678") && text.contains("working · review"));
     assert!(state.overlay.is_none());
     let (row, item) = state.hits.sections.rows[0].clone();
     assert_eq!(item.section, BACKGROUND);
@@ -268,16 +278,17 @@ fn sidebar_hidden_workspace_signals_pending_question_without_changing_working_st
         .find(|w| w.endpoint_id == remote)
         .unwrap()
         .rect;
-    let hidden = state.hits.sections.hidden[SPACES];
-    let input = state.handle_raw_events(drag(ws, hidden));
+    let zone = state.hits.hide_zone(SPACES);
+    let input = state.handle_raw_events(drag(ws, zone));
     assert!(input.actions.is_empty());
     let frame = state.compose(100, 32).unwrap();
     assert!(state.hits.endpoint_agents.is_empty());
-    assert!(frame_rows(&frame.frame)[hidden.y as usize].contains("Hidden 1 ● ?"));
+    let hidden = state.hits.sections.hidden[SPACES];
+    assert!(frame_rows(&frame.frame)[hidden.y as usize].contains("hidden (1) ● ?"));
     state.mark_endpoint_disconnected(&remote);
     let frame = state.compose(100, 32).unwrap();
-    let line = &frame_rows(&frame.frame)[hidden.y as usize];
-    assert!(line.contains("Hidden 1 ●") && !line.contains("● ?"));
+    let line = &frame_rows(&frame.frame)[state.hits.sections.hidden[SPACES].y as usize];
+    assert!(line.contains("hidden (1) ●") && !line.contains("● ?"));
 }
 
 #[test]
@@ -299,9 +310,171 @@ fn sidebar_hiding_collapsed_worktree_parent_leaves_child_accessible() {
     state.compose(100, 32).unwrap();
     assert_eq!(state.hits.workspaces.len(), 1);
     let ws = state.hits.workspaces[0].rect;
-    let hidden = state.hits.sections.hidden[SPACES];
-    state.handle_raw_events(drag(ws, hidden));
+    let zone = state.hits.hide_zone(SPACES);
+    state.handle_raw_events(drag(ws, zone));
     state.compose(100, 32).unwrap();
     assert_eq!(state.hits.workspaces[0].workspace_id, "ws_2");
     assert!(!state.hits.workspaces[0].indented);
+}
+
+#[test]
+fn sidebar_hidden_click_waits_for_double_click_to_restore_and_focus() {
+    for section in [AGENTS, SPACES] {
+        let mut state = local();
+        let source = if section == AGENTS {
+            state.hits.agents[0].0
+        } else {
+            state.hits.workspaces[0].rect
+        };
+        let target = state.hits.hide_zone(section);
+        assert!(state.hits.sections.hidden[section].is_empty());
+        state.handle_raw_events(drag(source, target));
+        state.compose(100, 32).unwrap();
+        let hidden = state.hits.sections.hidden[section];
+        assert!(state.hits.sections.lists[section].is_empty());
+        state.handle_raw_events(click(hidden));
+        let frame = state.compose(100, 32).unwrap();
+        let row = state.hits.sections.rows[0].0;
+        let text = &frame_rows(&frame.frame)[usize::from(row.y)];
+        assert!(!text.contains("Local"));
+        assert!(state.handle_raw_events(click(row)).actions.is_empty());
+        state.compose(100, 32).unwrap();
+        assert_eq!(state.hits.sections.rows[0].0, row);
+        let result = state.handle_raw_events(click(row));
+        let [ClientShellAction::Endpoint { request, .. }] = result.actions.as_slice() else {
+            panic!("double click should restore and focus");
+        };
+        match &request.method {
+            Method::WorkspaceFocus(w) if section == SPACES => assert_eq!(w.workspace_id, "ws_1"),
+            Method::PaneFocus(p) if section == AGENTS => assert_eq!(p.pane_id, "pane_1"),
+            _ => panic!("wrong focus target"),
+        }
+        state.compose(100, 32).unwrap();
+        assert!(state.hits.sections.hidden[section].is_empty());
+    }
+}
+
+#[test]
+fn sidebar_empty_background_can_refresh_while_folded_and_grows_on_first_member() {
+    let mut state = local();
+    state.set_endpoint_methods(Some(vec!["agent.pool.v1".into()]));
+    state.sections.receive_pool(Some(Vec::new()));
+    let frame = state.compose(100, 32).unwrap();
+    let header = state.hits.sections.headings[BACKGROUND];
+    assert!(frame_rows(&frame.frame)[usize::from(header.y)].contains("background (0)"));
+    assert!(state.hits.sections.lists[BACKGROUND].is_empty());
+    assert!(state.hits.sections.background_divider.is_empty());
+    state.handle_raw_events(click(header));
+    state.compose(100, 32).unwrap();
+    let refresh = state.hits.sections.refresh;
+    let input = state.handle_raw_events(click(refresh));
+    let [ClientShellAction::Endpoint { request, .. }] = input.actions.as_slice() else {
+        panic!("missing refresh");
+    };
+    state.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Ok(ResponseResult::AgentPool { terminals: pool() }),
+    );
+    state.compose(100, 32).unwrap();
+    assert_eq!(state.hits.sections.lists[BACKGROUND].height, 2);
+    let mut members = pool();
+    members.push(PoolMember {
+        terminal_id: "term_123456789abcdef1".into(),
+        ..pool().remove(0)
+    });
+    state.sections.receive_pool(Some(members));
+    state.compose(100, 32).unwrap();
+    assert_eq!(state.hits.sections.lists[BACKGROUND].height, 4);
+}
+
+#[test]
+fn sidebar_hidden_list_scroll_keeps_branch_and_normal_entries_separate() {
+    let mut state = local();
+    let mut s = snapshot();
+    for i in 2..=12 {
+        let mut workspace = s.workspaces[0].clone();
+        workspace.workspace_id = format!("ws_{i}");
+        workspace.label = format!("project-{i}");
+        workspace.branch = Some(format!("topic-{i}"));
+        workspace.focused = false;
+        state.sections.prefs.set_hidden(
+            &ClientEndpointId::Local,
+            SPACES,
+            &workspace.workspace_id,
+            true,
+        );
+        s.workspaces.push(workspace);
+    }
+    state.set_snapshot(Box::new(s));
+    let frame = state.compose(100, 40).unwrap();
+    let title = state.hits.sections.headings[SPACES];
+    assert!(frame_rows(&frame.frame)[usize::from(title.y)].contains("spaces (12)"));
+    let header = state.hits.sections.hidden[SPACES];
+    state.handle_raw_events(click(header));
+    let frame = state.compose(100, 40).unwrap();
+    let list = state.hits.sections.lists[SPACES];
+    let parent_height = state.hits.sidebar_section_divider.y - state.hits.sidebar_divider.y;
+    assert!(list.height > 0 && list.height < parent_height / 2);
+    assert!(state.hits.workspace_body.bottom() <= state.hits.new_workspace.y);
+    assert!(state.hits.new_workspace.y < state.hits.sections.hidden[SPACES].y);
+    assert!(frame_rows(&frame.frame)[usize::from(list.y + 1)].contains("topic-2"));
+    state.handle_raw_events(vec![mouse(MouseEventKind::ScrollDown, list)]);
+    let frame = state.compose(100, 40).unwrap();
+    assert_eq!(state.hits.sections.rows[0].1.id, "ws_3");
+    assert!(frame_rows(&frame.frame)[usize::from(list.y + 1)].contains("topic-3"));
+    assert_eq!(state.hits.workspaces[0].workspace_id, "ws_1");
+}
+
+#[test]
+fn sidebar_short_agent_section_can_restore_hidden_row() {
+    let mut state = local();
+    state
+        .sections
+        .prefs
+        .set_hidden(&ClientEndpointId::Local, AGENTS, "pane_1", true);
+    state.compose(100, 9).unwrap();
+    let hidden = state.hits.sections.hidden[AGENTS];
+    state.handle_raw_events(click(hidden));
+    state.compose(100, 9).unwrap();
+    let row = state.hits.sections.rows[0].0;
+    state.handle_raw_events(click(row));
+    state.handle_raw_events(click(row));
+    state.compose(100, 9).unwrap();
+    assert_eq!(state.hits.agents[0].1, "pane_1");
+}
+
+#[test]
+fn sidebar_retry_after_error_preserves_manual_background_fold() {
+    let mut state = local();
+    state.set_endpoint_methods(Some(vec!["agent.pool.v1".into()]));
+    state.sections.receive_pool(Some(pool()));
+    state.compose(100, 32).unwrap();
+    let header = state.hits.sections.headings[BACKGROUND];
+    state.handle_raw_events(click(header));
+    state.sections.receive_pool(None);
+    state.sections.receive_pool(Some(pool()));
+    let frame = state.compose(100, 32).unwrap();
+    let header = state.hits.sections.headings[BACKGROUND];
+    assert!(frame_rows(&frame.frame)[usize::from(header.y)].contains("background (1)"));
+    assert!(state.hits.sections.lists[BACKGROUND].is_empty());
+}
+
+#[test]
+fn sidebar_narrow_refresh_hover_preserves_count() {
+    let mut state = local();
+    state.config.sidebar_min_width = 12;
+    state.set_endpoint_methods(Some(vec!["agent.pool.v1".into()]));
+    state.sections.receive_pool(Some(pool()));
+    for width in 12..=17 {
+        state.sidebar_width = width + 1;
+        state.compose(100, 32).unwrap();
+        let header = state.hits.sections.headings[BACKGROUND];
+        let refresh = state.hits.sections.refresh;
+        assert_eq!(header.width, width);
+        state.handle_raw_events(vec![mouse(MouseEventKind::Moved, refresh)]);
+        let frame = state.compose(100, 32).unwrap();
+        let line = &frame_rows(&frame.frame)[usize::from(header.y)];
+        assert!(line.contains("(1)") && line.contains('↻'), "{line}");
+    }
 }

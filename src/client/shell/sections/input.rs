@@ -326,6 +326,21 @@ impl ClientShellState {
     ) -> bool {
         let point = (mouse.column, mouse.row);
         let hits = &self.hits.sections;
+        if matches!(mouse.kind, MouseEventKind::Down(_))
+            && self
+                .sections
+                .hidden_click
+                .as_ref()
+                .is_some_and(|(item, _)| {
+                    mouse.kind != MouseEventKind::Down(MouseButton::Left)
+                        || !hits
+                            .rows
+                            .iter()
+                            .any(|(rect, row)| row == item && contains(*rect, point))
+                })
+        {
+            self.sections.hidden_click = None;
+        }
         if matches!(
             mouse.kind,
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
@@ -378,12 +393,16 @@ impl ClientShellState {
                 },
             ]
         } else {
-            [hits.hidden[item.section], hits.lists[item.section]]
+            [self.hits.hide_zone(item.section), Rect::default()]
         };
         let over = targets.into_iter().find(|r| contains(*r, point));
         let movement = self.sidebar_drop_target(item, point);
         if !release {
-            press.dragged |= point != press.start;
+            if !press.dragged && point != press.start {
+                press.dragged = true;
+                self.sections.hidden_click = None;
+                outcome.repaint = true;
+            }
             outcome.repaint |= press.movement != movement;
             press.movement = movement;
             outcome.repaint |= press.over != over;
@@ -416,7 +435,26 @@ impl ClientShellState {
             }
         } else if self.sidebar_item_at(point).as_ref() == Some(item) {
             if item.hidden {
-                self.set_sidebar_hidden(item, false, outcome);
+                let now = std::time::Instant::now();
+                if self
+                    .sections
+                    .hidden_click
+                    .take()
+                    .is_some_and(|(last, time)| {
+                        last == *item
+                            && now.duration_since(time) <= std::time::Duration::from_millis(350)
+                    })
+                {
+                    self.set_sidebar_hidden(item, false, outcome);
+                    let target = if item.section == SPACES {
+                        ClientEndpointFocusTarget::Workspace(item.id.clone())
+                    } else {
+                        ClientEndpointFocusTarget::Pane(item.id.clone())
+                    };
+                    self.focus_or_activate(item.endpoint.clone(), target, outcome);
+                } else {
+                    self.sections.hidden_click = Some((item.clone(), now));
+                }
             } else if item.section == BACKGROUND {
                 self.pool_details(item, point);
             } else if item.section == AGENTS {

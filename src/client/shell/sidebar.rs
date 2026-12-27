@@ -477,14 +477,7 @@ pub(crate) fn render_sidebar(
             5.min(workspace_area.width),
             u16::from(workspace_area.height > 0),
         );
-        put_text(
-            buffer,
-            workspace_area.x,
-            footer_y,
-            workspace_area.width,
-            " new",
-            Style::default().fg(palette.overlay0),
-        );
+        super::render_add_button(buffer, hits.new_workspace, palette);
         let attention = super::super::global_menu::global_menu_attention(snapshot);
         let launcher_width = if attention { 8 } else { 6 }.min(workspace_area.width);
         hits.global_launcher = Rect::new(

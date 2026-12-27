@@ -4,6 +4,7 @@ use crate::api::schema::{AgentStatus, PoolMember};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod drag;
 mod input;
 mod layout;
 mod movement;
@@ -84,6 +85,8 @@ pub(super) struct Sections {
     pub(super) pool: Vec<PoolMember>,
     pub(super) refresh: bool,
     pool_failed: bool,
+    pool_was_empty: bool,
+    hidden_click: Option<(Item, std::time::Instant)>,
     compact: usize,
     scroll: [usize; 3],
     last_click: Option<(usize, std::time::Instant)>,
@@ -121,4 +124,5 @@ pub(super) struct Hits {
     pub(super) rows: Vec<(Rect, Item)>,
     max_scroll: [usize; 3],
     pub(super) refresh: Rect,
+    hidden_arrow: [Rect; 2],
 }

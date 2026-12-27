@@ -94,6 +94,15 @@ impl ClientShellState {
         }) {
             return None;
         }
+        if contains(self.hits.background_zone(), point)
+            && self.advertises_pool_method("agent.background.v1")
+            && self.advertises_pool_method("agent.pool.v1")
+        {
+            return Some(DropTarget {
+                rect: self.hits.background_zone(),
+                destination: Destination::Background,
+            });
+        }
         self.pane_destination(point, &agent.workspace_id)
     }
 
@@ -333,7 +342,12 @@ impl ClientShellState {
         let visible = match &target.destination {
             Destination::Background => {
                 let hits = &self.hits.sections;
-                target.rect == hits.headings[BACKGROUND] || target.rect == hits.lists[BACKGROUND]
+                if self.sections.press.is_some() {
+                    target.rect == self.hits.background_zone()
+                } else {
+                    target.rect == hits.headings[BACKGROUND]
+                        || target.rect == hits.lists[BACKGROUND]
+                }
             }
             Destination::Workspace(id) if id == "new" => target.rect == self.hits.new_workspace,
             Destination::Workspace(id) => self.hits.workspaces.iter().any(|hit| {
@@ -351,17 +365,14 @@ impl ClientShellState {
     ) -> bool {
         if self.sections.pane_press.is_none()
             && self.tab_press.is_none()
-            && self
-                .sections
-                .press
-                .as_ref()
-                .is_none_or(|p| p.item.section == SPACES)
+            && self.sections.press.is_none()
         {
             return false;
         }
         self.sections.pane_press = None;
         self.tab_press = None;
         self.sections.press = None;
+        self.workspace_press = None;
         self.chrome_drag = None;
         outcome.repaint = true;
         true

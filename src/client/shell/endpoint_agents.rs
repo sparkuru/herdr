@@ -10,7 +10,7 @@ pub(super) fn render_collapsed(
     prefs: &sections::Preferences,
     hits: &mut ShellHitMap,
 ) {
-    let rows = agent_rows(endpoints, active_endpoint_id, config, prefs);
+    let (rows, _) = agent_rows(endpoints, active_endpoint_id, config, prefs);
     for (index, row) in rows.into_iter().take(area.height as usize).enumerate() {
         let rect = Rect::new(area.x, area.y + index as u16, area.width, 1);
         let automatic_background = row.agent.space_color_index.and_then(|index| {
@@ -94,20 +94,12 @@ pub(super) fn render_expanded(
             active_endpoint_id,
             config.agent_panel_sort,
         )
-        .iter()
-        .filter(|row| {
-            sections.prefs.visible_agent(
-                row.endpoint.endpoint_id,
-                &row.agent.workspace_id,
-                &row.agent.pane_id,
-            )
-        })
-        .count();
+        .len();
         sections::agent_title(buffer, agent_view_label, count, sections, config, hits);
         return;
     }
-    let rows = agent_rows(endpoints, active_endpoint_id, config, &sections.prefs);
-    sections::agent_title(buffer, agent_view_label, rows.len(), sections, config, hits);
+    let (rows, count) = agent_rows(endpoints, active_endpoint_id, config, &sections.prefs);
+    sections::agent_title(buffer, agent_view_label, count, sections, config, hits);
     super::agent_sidebar::render_agent_list(
         buffer,
         area,
@@ -146,7 +138,7 @@ impl ClientShellState {
         if body_height == 0 {
             return;
         }
-        let rows = agent_rows(
+        let (rows, _) = agent_rows(
             &self.endpoints,
             &self.active_endpoint_id,
             &self.config,
@@ -188,7 +180,7 @@ fn agent_rows(
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
     prefs: &sections::Preferences,
-) -> Vec<EndpointAgentRow> {
+) -> (Vec<EndpointAgentRow>, usize) {
     let mut rendered_rows = endpoints
         .iter()
         .filter_map(|endpoint| {
@@ -216,22 +208,25 @@ fn agent_rows(
         .flatten()
         .collect::<HashMap<_, _>>();
 
-    super::aggregate_navigation::aggregate_agent_rows(
+    let ordered = super::aggregate_navigation::aggregate_agent_rows(
         endpoints,
         active_endpoint_id,
         config.agent_panel_sort,
-    )
-    .into_iter()
-    .filter_map(|row| {
-        let key = (row.endpoint.endpoint_id.clone(), row.agent.pane_id.clone());
-        let mut agent = rendered_rows.remove(&key)?;
-        agent.focused &= row.endpoint.endpoint_id == active_endpoint_id;
-        Some(EndpointAgentRow {
-            endpoint_id: row.endpoint.endpoint_id.clone(),
-            machine_label: row.endpoint.label.to_owned(),
-            stale: row.endpoint.stale(),
-            agent,
+    );
+    let count = ordered.len();
+    let rows = ordered
+        .into_iter()
+        .filter_map(|row| {
+            let key = (row.endpoint.endpoint_id.clone(), row.agent.pane_id.clone());
+            let mut agent = rendered_rows.remove(&key)?;
+            agent.focused &= row.endpoint.endpoint_id == active_endpoint_id;
+            Some(EndpointAgentRow {
+                endpoint_id: row.endpoint.endpoint_id.clone(),
+                machine_label: row.endpoint.label.to_owned(),
+                stale: row.endpoint.stale(),
+                agent,
+            })
         })
-    })
-    .collect()
+        .collect();
+    (rows, count)
 }

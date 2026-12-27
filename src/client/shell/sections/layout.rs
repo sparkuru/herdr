@@ -1,10 +1,10 @@
 use super::*;
-use render::{display_width, put_right_text, put_text, ShellRenderState};
+use render::{display_width, put_text, ShellRenderState};
 
 struct HiddenRow<'a> {
     endpoint: &'a ClientShellEndpoint,
     id: &'a str,
-    label: &'a str,
+    index: usize,
     working: bool,
     ask: bool,
 }
@@ -25,19 +25,19 @@ fn hidden_rows<'a>(
             continue;
         };
         let mut spaces = HashMap::new();
-        for w in &s.workspaces {
+        for (index, w) in s.workspaces.iter().enumerate() {
             if sets[SPACES].contains(&w.workspace_id) {
                 spaces.insert(w.workspace_id.as_str(), rows[SPACES].len());
                 rows[SPACES].push(HiddenRow {
                     endpoint,
                     id: &w.workspace_id,
-                    label: &w.label,
+                    index,
                     working: w.agent_status == AgentStatus::Working,
                     ask: w.agent_status == AgentStatus::Blocked,
                 });
             }
         }
-        for a in &s.agents {
+        for (index, a) in s.agents.iter().enumerate() {
             let working = a.agent_status == AgentStatus::Working;
             let ask = a.agent_status == AgentStatus::Blocked
                 || (working && endpoint.agent_presentation.has_pending_question(&a.pane_id));
@@ -48,12 +48,7 @@ fn hidden_rows<'a>(
                 rows[AGENTS].push(HiddenRow {
                     endpoint,
                     id: &a.pane_id,
-                    label: a
-                        .display_agent
-                        .as_deref()
-                        .or(a.name.as_deref())
-                        .or(a.agent.as_deref())
-                        .unwrap_or(&a.pane_id),
+                    index,
                     working,
                     ask,
                 });
@@ -82,27 +77,51 @@ fn heading(
     if row.is_empty() {
         return;
     }
-    let marker = if folded { "▸" } else { "▾" };
-    let prefix = format!("{marker} {count}");
-    let width = display_width(&prefix).min(row.width);
+    let suffix = format!(" ({count})");
+    let title_width = display_width(title);
+    let suffix_width = display_width(&suffix);
+    let start = row.x
+        + row
+            .width
+            .saturating_sub(title_width.saturating_add(suffix_width))
+            / 2;
+    let x = start.max(row.x + u16::from(folded));
+    let width = title_width.min(row.right().saturating_sub(x).saturating_sub(suffix_width));
+    render::section_title(buffer, Rect::new(x, row.y, width, 1), title, palette);
     put_text(
         buffer,
-        row.x,
+        x + width,
         row.y,
-        width,
-        &prefix,
-        Style::default().fg(palette.text),
+        row.right().saturating_sub(x + width),
+        &suffix,
+        Style::default()
+            .fg(palette.overlay0)
+            .add_modifier(Modifier::DIM),
     );
-    let start = ((row.width.saturating_sub(display_width(title))) / 2)
-        .max(width + 1)
-        .min(row.width);
-    let width = display_width(title).min(row.width - start);
-    render::section_title(
-        buffer,
-        Rect::new(row.x + start, row.y, width, 1),
-        title,
-        palette,
-    );
+    if folded {
+        put_text(
+            buffer,
+            row.x,
+            row.y,
+            1,
+            "▸",
+            Style::default().fg(palette.overlay1),
+        );
+    }
+}
+
+fn heading_row(area: &mut Rect, minimum_body: u16) -> Rect {
+    let padded = area.height >= minimum_body + 3;
+    take(area, u16::from(padded));
+    let title = take(area, 1);
+    take(area, u16::from(padded));
+    title
+}
+
+fn bottom(area: &mut Rect, n: u16) -> Rect {
+    let count = n.min(area.height);
+    area.height -= count;
+    Rect::new(area.x, area.bottom(), area.width, count)
 }
 
 fn divider(buffer: &mut Buffer, area: &mut Rect, palette: &Palette) -> Rect {
@@ -113,11 +132,101 @@ fn divider(buffer: &mut Buffer, area: &mut Rect, palette: &Palette) -> Rect {
             row.x,
             row.y,
             row.width,
-            &"━".repeat(row.width.into()),
-            Style::default().fg(palette.overlay1),
+            &"─".repeat(row.width.into()),
+            Style::default().fg(palette.overlay0),
         );
     }
     row
+}
+
+impl HiddenRow<'_> {
+    fn draw(
+        &self,
+        buffer: &mut Buffer,
+        rect: Rect,
+        section: usize,
+        config: &ClientShellConfig,
+        multi: bool,
+    ) {
+        let Some(snapshot) = self.endpoint.snapshot.as_deref() else {
+            return;
+        };
+        let endpoint = &self.endpoint.endpoint_id;
+        let palette = &config.palette;
+        let machine = multi.then_some(self.endpoint.label.as_str());
+        if section == SPACES {
+            let workspace = &snapshot.workspaces[self.index];
+            let status = workspace.agent_status;
+            let background = config
+                .auto_space_colors
+                .then(|| {
+                    space_colors::background_for_index(
+                        config.space_accent(endpoint, self.id),
+                        palette,
+                        config.space_color_host,
+                        false,
+                    )
+                })
+                .flatten();
+            let mut content = rect;
+            if let Some(name) = machine {
+                let width = display_width(name).min(rect.width / 3);
+                content.width -= width;
+                put_text(
+                    buffer,
+                    content.right(),
+                    rect.y,
+                    width,
+                    name,
+                    Style::default().fg(palette.overlay1),
+                );
+                if let Some(bg) = background {
+                    buffer.set_style(rect, Style::default().bg(bg));
+                }
+            }
+            sidebar::render_workspace_rows(
+                buffer,
+                content,
+                status,
+                config.status_indicators,
+                &WorkspaceEntry {
+                    index: self.index,
+                    indented: false,
+                    last_child: false,
+                },
+                sidebar::workspace_rows(workspace, status, false, &config.spaces),
+                sidebar::WorkspaceRowState {
+                    focused: false,
+                    selected: false,
+                    navigating: false,
+                    dragged: false,
+                    automatic_background: background,
+                },
+                palette,
+            );
+        } else if let Some(mut row) = agent_sidebar::projected_agent_row(
+            snapshot,
+            &snapshot.agents[self.index],
+            config,
+            machine,
+            endpoint,
+            self.ask,
+        ) {
+            row.focused = false;
+            agent_sidebar::render_agent_row(buffer, rect, &row, config);
+        }
+        let mut style = Style::default().add_modifier(Modifier::DIM);
+        if self.endpoint.status != ClientEndpointStatus::Online {
+            style = style.fg(palette.overlay0);
+        }
+        buffer.set_style(rect, style);
+        if self.ask {
+            let ask = Style::default()
+                .fg(palette.red)
+                .remove_modifier(Modifier::DIM);
+            put_text(buffer, rect.x, rect.y, 1, "?", ask);
+        }
+    }
 }
 
 fn draw_hidden(
@@ -125,24 +234,44 @@ fn draw_hidden(
     area: &mut Rect,
     index: usize,
     rows: &[HiddenRow<'_>],
-    sections: &Sections,
+    state: &ShellRenderState<'_>,
     hits: &mut Hits,
-    palette: &Palette,
+    config: &ClientShellConfig,
 ) {
+    if rows.is_empty() || area.is_empty() {
+        return;
+    }
+    let palette = &config.palette;
+    let sections = state.sections;
     let open = sections.prefs.expanded_hidden[index];
-    if area.height < 2 && rows.is_empty() {
-        return;
-    }
-    let header = take(area, 1);
-    if header.is_empty() {
-        return;
-    }
+    let limit = if hits.compact {
+        (area.height / 2).max(1)
+    } else {
+        area.height.div_ceil(2)
+    };
+    // In a two-line body the expanded list must still expose a restore target.
+    let limit = if open && area.height >= 2 {
+        limit.max(2)
+    } else {
+        limit
+    };
+    let height = if limit >= 3 { 2 } else { 1 };
+    let n = if open {
+        ((limit - 1) / height).min(rows.len().min(u16::MAX as usize) as u16)
+    } else {
+        0
+    };
+    let mut list = bottom(area, 1 + n * height);
+    let header = take(&mut list, 1);
     hits.hidden[index] = header;
-    let arrow = if open { "▾" } else { "▸" };
+    if index == AGENTS && list.is_empty() && area.height >= 2 {
+        area.height -= 1;
+    }
+    let arrow = if open { " " } else { "▸" };
     let working = rows.iter().any(|r| r.working);
     let ask = rows.iter().any(|r| r.ask);
     let text = format!(
-        " {arrow} Hidden {}{}{}",
+        " {arrow} hidden ({}){}{} ",
         rows.len(),
         if working { " ●" } else { "" },
         if ask { " ?" } else { "" }
@@ -152,52 +281,51 @@ fn draw_hidden(
     } else if working {
         palette.yellow
     } else {
-        palette.overlay1
+        palette.accent
     };
     put_text(
         buffer,
         header.x,
         header.y,
         header.width,
-        &text,
-        Style::default().fg(ink),
+        &"─".repeat(header.width.into()),
+        Style::default().fg(palette.overlay0),
     );
-    if !open || rows.is_empty() {
+    let offset = if header.width >= display_width(&text) + 2 {
+        2
+    } else {
+        0
+    };
+    if open && header.width > offset + 1 {
+        hits.hidden_arrow[index] = Rect::new(header.x + offset + 1, header.y, 1, 1);
+    }
+    put_text(
+        buffer,
+        header.x + offset,
+        header.y,
+        header.width - offset,
+        &text,
+        Style::default().fg(ink).add_modifier(Modifier::BOLD),
+    );
+    if ask && header.width < display_width(&text).saturating_sub(1) {
+        put_text(
+            buffer,
+            header.right() - 1,
+            header.y,
+            1,
+            "?",
+            Style::default().fg(palette.red),
+        );
+    }
+    if list.is_empty() {
         return;
     }
-    let n = area
-        .height
-        .div_ceil(2)
-        .min(rows.len().min(u16::MAX as usize) as u16);
-    let list = take(area, n);
     hits.lists[index] = list;
     hits.max_scroll[index] = rows.len().saturating_sub(n as usize);
     let skip = sections.scroll[index].min(hits.max_scroll[index]);
-    for (offset, r) in rows.iter().skip(skip).take(n as usize).enumerate() {
-        let rect = Rect::new(list.x, list.y + offset as u16, list.width, 1);
-        let icon = if r.ask {
-            "?"
-        } else if r.working {
-            "●"
-        } else {
-            "·"
-        };
-        let label = format!(" {icon} {} · {}", r.label, r.endpoint.label);
-        let color = if r.ask {
-            palette.red
-        } else if r.working {
-            palette.yellow
-        } else {
-            palette.text
-        };
-        put_text(
-            buffer,
-            rect.x,
-            rect.y,
-            rect.width,
-            &label,
-            Style::default().fg(color),
-        );
+    for r in rows.iter().skip(skip).take(n as usize) {
+        let rect = take(&mut list, height);
+        r.draw(buffer, rect, index, config, state.endpoints.len() > 1);
         if let Some(item) = Item::new(r.endpoint, index, r.id, true) {
             hits.rows.push((rect, item));
         }
@@ -268,7 +396,6 @@ pub(in crate::client::shell) fn draw(
         .filter_map(|e| e.snapshot.as_ref())
         .map(|s| s.workspaces.len())
         .sum();
-    let spaces_count = ws_total.saturating_sub(hidden[SPACES].len());
     if h < 9 {
         let hits = &mut hits.sections;
         hits.compact = true;
@@ -286,7 +413,7 @@ pub(in crate::client::shell) fn draw(
             buffer,
             hits.headings[SPACES],
             SPACES,
-            spaces_count,
+            ws_total,
             sections,
             palette,
         );
@@ -299,9 +426,8 @@ pub(in crate::client::shell) fn draw(
             palette,
         );
         let mut bodies = [Rect::default(); 2];
-        let footer = if rest.height >= 2 {
-            rest.height -= 1;
-            Rect::new(rest.x, rest.bottom(), rest.width, 1)
+        let mut footer = if rest.height >= 2 {
+            bottom(&mut rest, 1)
         } else {
             rest.height = 0;
             Rect::default()
@@ -323,43 +449,46 @@ pub(in crate::client::shell) fn draw(
                     );
                 }
             } else {
+                if index == SPACES {
+                    rest.height += footer.height;
+                }
                 draw_hidden(
                     buffer,
                     &mut rest,
                     index,
                     &hidden[index],
-                    sections,
+                    state,
                     hits,
-                    palette,
+                    config,
                 );
+                if index == SPACES {
+                    footer = bottom(&mut rest, 1);
+                }
                 bodies[index] = rest;
             }
         }
         return (bodies[SPACES], bodies[AGENTS], footer);
     }
-    let lower = capable && !folded[BACKGROUND];
+    let lower = capable && !folded[BACKGROUND] && !sections.pool.is_empty();
     let separators = h >= 11 || !lower;
     let bottom_min = if lower { 2 + u16::from(separators) } else { 1 };
     let agent_min = if folded[AGENTS] { 1 } else { 3 };
     let top_min = if folded[SPACES] { 2 } else { 4 };
     let top_line = separators && !folded[SPACES] && !folded[AGENTS];
+    let minimum = top_min + agent_min + u16::from(top_line);
     let desired = if let Some(ratio) = prefs.background_split.filter(|r| r.is_finite()) {
         (h as f32 * ratio.clamp(0.1, 0.9)).round() as u16
-    } else if sections.pool.is_empty() {
-        h.saturating_sub(bottom_min)
     } else {
-        h.saturating_sub((h / 4).max(bottom_min))
+        let rows = sections.pool.len().min(usize::from(h)) as u16;
+        let padding = if h >= 20 { 2 } else { 0 };
+        let height = rows.saturating_mul(2).saturating_add(2 + padding);
+        h.saturating_sub(height.min((h / 3).max(bottom_min)))
     };
-    let bottom_start = if lower && folded[AGENTS] && folded[SPACES] {
-        top_min + agent_min + u16::from(top_line)
-    } else if lower {
-        desired
-            .max(top_min + agent_min + u16::from(top_line))
-            .min(h.saturating_sub(bottom_min))
+    let bottom_start = if lower {
+        desired.max(minimum).min(h.saturating_sub(bottom_min))
     } else {
-        h.saturating_sub(1)
-    }
-    .min(h.saturating_sub(1));
+        h - 1
+    };
     let available = bottom_start.saturating_sub(agent_min + u16::from(top_line));
     let (normal, _) = crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
     let split = if folded[SPACES] {
@@ -376,78 +505,67 @@ pub(in crate::client::shell) fn draw(
         .min(h.saturating_sub(2));
     let mut spaces = take(&mut rest, split);
     let mut agents = take(&mut rest, bottom_start.saturating_sub(split));
+    // Above an empty pool the header has no divider. Keep a line of breathing
+    // room for the drop label even when the agent list is full.
+    if !lower && agents.height >= 11 {
+        agents.height -= 1;
+    }
     if top_line {
         let line = divider(buffer, &mut agents, palette);
         hits.sidebar_section_divider = line;
     }
     let hits = &mut hits.sections;
-    if lower && separators && (!folded[SPACES] || !folded[AGENTS]) {
+    if lower && separators {
         hits.background_divider = divider(buffer, &mut rest, palette);
     }
-    let title = if state.endpoints.len() > 1 {
-        "machines"
-    } else {
-        "spaces"
-    };
-    hits.headings[SPACES] = take(&mut spaces, 1);
+    for (index, body) in [(SPACES, &mut spaces), (AGENTS, &mut agents)] {
+        let footer = u16::from(index == SPACES);
+        let minimum_body = footer + if index == SPACES || h < 22 { 7 } else { 4 };
+        hits.headings[index] = if folded[index] {
+            take(body, 1)
+        } else {
+            heading_row(body, minimum_body)
+        };
+        if folded[index] {
+            body.height = footer.min(body.height);
+        } else {
+            draw_hidden(buffer, body, index, &hidden[index], state, hits, config);
+        }
+    }
     heading(
         buffer,
         hits.headings[SPACES],
-        title,
+        "spaces",
         folded[SPACES],
-        spaces_count,
+        ws_total,
         palette,
     );
-    let footer = if spaces.height > 1 || folded[SPACES] {
-        let footer = Rect::new(
-            spaces.x,
-            spaces.bottom().saturating_sub(1),
-            spaces.width,
-            spaces.height.min(1),
-        );
-        spaces.height -= footer.height;
-        footer
-    } else {
-        Rect::default()
-    };
-    hits.headings[AGENTS] = take(&mut agents, 1);
-    for (index, body) in [(SPACES, &mut spaces), (AGENTS, &mut agents)] {
-        if folded[index] {
-            body.height = 0;
-        } else {
-            draw_hidden(buffer, body, index, &hidden[index], sections, hits, palette);
-        }
+    let footer = bottom(&mut spaces, 1);
+    let header = heading_row(&mut rest, 2);
+    hits.headings[BACKGROUND] = header;
+    if capable && header.width >= 12 {
+        hits.refresh = Rect::new(header.right() - 3, header.y, 2, header.height);
     }
-    hits.headings[BACKGROUND] = take(&mut rest, 1);
-    let mut header = hits.headings[BACKGROUND];
-    if rest.is_empty() {
-        header.width = header.width.saturating_sub(1);
-    }
-    if capable && header.width >= 17 {
-        header.width -= 2;
-        hits.refresh = Rect::new(header.right(), header.y, 2, header.height);
-        if !header.is_empty() {
+    heading(
+        buffer,
+        header,
+        "background",
+        folded[BACKGROUND],
+        sections.pool.len(),
+        palette,
+    );
+    if !capable || sections.pool_failed {
+        buffer.set_style(header, Style::default().add_modifier(Modifier::DIM));
+        if sections.pool_failed && header.width >= 20 {
             put_text(
                 buffer,
-                header.right(),
+                header.x + 1,
                 header.y,
-                2,
-                " ↻",
-                Style::default().fg(palette.accent),
+                1,
+                "!",
+                Style::default().fg(palette.red),
             );
         }
-    }
-    if capable {
-        heading(
-            buffer,
-            header,
-            "Background",
-            folded[BACKGROUND],
-            sections.pool.len(),
-            palette,
-        );
-    } else if !header.is_empty() {
-        render::section_title(buffer, header, "Background –", palette);
     }
     if lower {
         hits.lists[BACKGROUND] = rest;
@@ -482,12 +600,69 @@ pub(in crate::client::shell) fn agent_title(
     if label.is_none() && config.mouse_capture && row.width >= 12 && !row.is_empty() {
         let width = (row.width.saturating_sub(6) / 2).min(8);
         hits.agent_sort_toggle = Rect::new(row.right() - width, row.y, width, row.height);
-        put_right_text(
-            buffer,
-            hits.agent_sort_toggle,
-            row.y,
-            "⇅ ",
-            Style::default().fg(config.palette.overlay1),
-        );
+    }
+}
+
+impl ClientShellState {
+    pub(in crate::client::shell) fn draw_section_hover(&self, buffer: &mut Buffer, rect: Rect) {
+        let hits = &self.hits.sections;
+        if let Some(index) = hits.headings.iter().position(|r| *r == rect) {
+            self.draw_heading_hover(buffer, index);
+            return;
+        }
+        let palette = &self.config.palette;
+        if let Some(index) = hits.hidden.iter().position(|r| *r == rect) {
+            let arrow = hits.hidden_arrow[index];
+            if !arrow.is_empty() {
+                put_text(
+                    buffer,
+                    arrow.x,
+                    arrow.y,
+                    1,
+                    "▾",
+                    Style::default().fg(palette.accent),
+                );
+            }
+        }
+        buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
+    }
+
+    pub(in crate::client::shell) fn draw_heading_hover(&self, buffer: &mut Buffer, index: usize) {
+        let hits = &self.hits.sections;
+        let row = hits.headings[index];
+        let palette = &self.config.palette;
+        buffer.set_style(row, Style::default().bg(palette.active_row_bg));
+        if hits.compact || row.is_empty() {
+            return;
+        }
+        let style = Style::default().fg(palette.accent);
+        if !self.sections.prefs.folded[index] && buffer[(row.x, row.y)].symbol() == " " {
+            put_text(buffer, row.x, row.y, 1, "▾", style);
+        }
+        if index == BACKGROUND && !hits.refresh.is_empty() {
+            if row.width < 21 {
+                for x in row.x + 1..hits.refresh.x {
+                    buffer[(x, row.y)]
+                        .set_char(' ')
+                        .set_style(Style::default().remove_modifier(Modifier::DIM));
+                }
+                heading(
+                    buffer,
+                    Rect::new(row.x + 1, row.y, row.width - 4, 1),
+                    if row.width >= 18 { "background" } else { "bg" },
+                    false,
+                    self.sections.pool.len(),
+                    palette,
+                );
+            }
+            put_text(
+                buffer,
+                hits.refresh.x,
+                row.y,
+                2,
+                " ↻",
+                style.remove_modifier(Modifier::DIM),
+            );
+        }
     }
 }
