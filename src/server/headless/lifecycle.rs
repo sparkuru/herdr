@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(all(unix, herdr_pty_supervisor))]
+mod mixed;
+
 const LIVE_HANDOFF_RESPONSE_WRITE_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub(super) fn wait_for_live_handoff_response_write(
@@ -329,6 +332,36 @@ impl HeadlessServer {
         _params: crate::api::schema::ServerLiveHandoffParams,
     ) -> io::Result<()> {
         Err(io::Error::other("live handoff is only supported on Unix"))
+    }
+
+    #[cfg(all(unix, herdr_pty_supervisor))]
+    pub(super) fn perform_mixed_live_handoff(
+        &mut self,
+        params: crate::api::schema::ServerLiveHandoffParams,
+    ) -> io::Result<()> {
+        self.perform_mixed_live_handoff_impl(params)
+    }
+
+    #[cfg(not(all(unix, herdr_pty_supervisor)))]
+    pub(super) fn perform_mixed_live_handoff(
+        &mut self,
+        _params: crate::api::schema::ServerLiveHandoffParams,
+    ) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            Err(io::Error::other(
+                "mixed PTY handoff requires supervisor support",
+            ))
+        }
+        #[cfg(not(unix))]
+        {
+            Err(io::Error::other("live handoff is only supported on Unix"))
+        }
+    }
+
+    #[cfg(not(all(unix, herdr_pty_supervisor)))]
+    pub(super) fn poll_mixed_handoff_isolation(&mut self) -> bool {
+        false
     }
 
     #[cfg(unix)]

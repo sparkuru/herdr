@@ -78,6 +78,13 @@ mod tests {
                 reason: Some("query_failed".into()),
             }
         );
+        assert_eq!(
+            parse(serde_json::json!({"state": "unknown", "reason": "target_unconfirmed"})),
+            LiveHandoffReadiness {
+                state: LiveHandoffReadinessState::Unknown,
+                reason: Some("target_unconfirmed".into()),
+            }
+        );
     }
 
     #[test]

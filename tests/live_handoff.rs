@@ -2424,3 +2424,7 @@ mod supervised {
 #[cfg(herdr_pty_supervisor)]
 #[path = "live_handoff/deferred.rs"]
 mod deferred;
+
+#[cfg(all(target_os = "linux", herdr_pty_supervisor))]
+#[path = "live_handoff/mixed.rs"]
+mod mixed;

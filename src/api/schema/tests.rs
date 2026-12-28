@@ -725,6 +725,7 @@ fn success_response_round_trips() {
                 deferred_handoff_v1: false,
                 live_handoff: true,
                 live_handoff_preflight_v1: true,
+                live_handoff_mixed_v1: true,
                 detached_server_daemon: true,
                 endpoint_protocol_generation: Some(1),
                 surface_interest: true,
@@ -1490,13 +1491,24 @@ fn live_handoff_preflight_methods_round_trip_and_capability_defaults_false() {
     assert_eq!(json["method"], "server.live_handoff_checked");
     assert_eq!(serde_json::from_value::<Request>(json).unwrap(), checked);
 
+    let mixed = Request {
+        id: "mixed".into(),
+        method: Method::ServerLiveHandoffMixed(ServerLiveHandoffParams::default()),
+    };
+    let json = serde_json::to_value(&mixed).unwrap();
+    assert_eq!(json["method"], "server.live_handoff_mixed");
+    assert_eq!(json["params"], serde_json::json!({}));
+    assert_eq!(serde_json::from_value::<Request>(json).unwrap(), mixed);
+
     let capabilities: ServerCapabilities = serde_json::from_value(serde_json::json!({
         "live_handoff": true
     }))
     .unwrap();
     assert!(!capabilities.live_handoff_preflight_v1);
+    assert!(!capabilities.live_handoff_mixed_v1);
     let encoded = serde_json::to_value(&capabilities).unwrap();
     assert!(encoded.get("live_handoff_preflight_v1").is_none());
+    assert!(encoded.get("live_handoff_mixed_v1").is_none());
 
     let readiness = LiveHandoffReadiness::blocked("background_pool");
     assert_eq!(

@@ -5,6 +5,9 @@ use crate::platform::pty_supervisor::runtime;
 use crate::server::handoff::HandoffManifest;
 
 pub(in crate::server) const VERSION: u32 = 2;
+/// Mixed direct and supervisor panes use a separate private manifest version.
+#[cfg(unix)]
+pub(in crate::server) const MIXED_VERSION: u32 = 3;
 
 pub(in crate::server) fn validate(manifest: &HandoffManifest) -> io::Result<()> {
     if !runtime::enabled() {
@@ -140,14 +143,152 @@ pub(in crate::server) fn validate_mapping(manifest: &HandoffManifest) -> io::Res
     Ok(())
 }
 
-// Like staged PTY imports, recovery and the server loop run on the same
-// thread. A background session may have no active shell until much later.
-thread_local! {
-    static TRUNCATED_PANES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+#[cfg(unix)]
+fn validate_mixed_mapping(manifest: &HandoffManifest) -> io::Result<()> {
+    if manifest.version != MIXED_VERSION
+        || manifest.panes.is_empty()
+        || manifest.supervisors.is_empty()
+        || manifest.supervisors.len() >= manifest.panes.len()
+    {
+        return Err(io::Error::other("invalid mixed handoff manifest"));
+    }
+    let stored = manifest
+        .snapshot
+        .workspaces
+        .iter()
+        .flat_map(|ws| &ws.tabs)
+        .flat_map(|tab| tab.panes.keys().copied())
+        .collect::<HashSet<_>>();
+    let mut dormant = HashSet::new();
+    if let Some(identity) = &manifest.recovery {
+        if !identity.detached.is_empty() {
+            return Err(io::Error::other(
+                "mixed handoff does not support detached terminals",
+            ));
+        }
+        for id in identity.dormant.keys() {
+            if manifest.supervisors.contains_key(id) {
+                return Err(io::Error::other("dormant pane has a supervisor"));
+            }
+            if !stored.contains(id) {
+                return Err(io::Error::other("invalid dormant terminal slot"));
+            }
+            dormant.insert(*id);
+        }
+    }
+    let mut aliases = HashSet::new();
+    for (id, saved) in &manifest.snapshot.pool {
+        if saved.terminal.terminal_id.as_ref() != Some(id)
+            || manifest.recovery.as_ref().and_then(|r| r.bindings.get(id)) != Some(&None)
+        {
+            return Err(io::Error::other("invalid background terminal binding"));
+        }
+        for alias in &saved.aliases {
+            if !aliases.insert(alias.as_str()) || !alias.contains(":p") {
+                return Err(io::Error::other("invalid background terminal alias"));
+            }
+        }
+    }
+    if !aliases.is_empty() {
+        for ws in &manifest.snapshot.workspaces {
+            let Some(id) = &ws.id else { continue };
+            for number in ws.public_pane_numbers.values() {
+                let public = crate::workspace::public_pane_id_for_number(id, *number);
+                if aliases.contains(public.as_str()) {
+                    return Err(io::Error::other("background alias shadows a live pane"));
+                }
+            }
+        }
+    }
+    let mut ids = HashSet::new();
+    let mut panes = HashSet::new();
+    let mut hosts = HashSet::new();
+    for state in &manifest.panes {
+        if !panes.insert(state.pane_id) {
+            return Err(io::Error::other("duplicate mixed pane mapping"));
+        }
+        if state.child_pid == 0 || !ids.insert(state.child_pid) {
+            return Err(io::Error::other("mixed pane identity mismatch"));
+        }
+        if let Some(ticket) = manifest.supervisors.get(&state.pane_id) {
+            if ticket.pid != state.child_pid {
+                return Err(io::Error::other("supervisor pane identity mismatch"));
+            }
+            if ticket.host_key().len() != 32
+                || !ticket.host_key().bytes().all(|b| b.is_ascii_hexdigit())
+                || !hosts.insert(ticket.host_key())
+            {
+                return Err(io::Error::other("duplicate supervisor binding"));
+            }
+        }
+    }
+    if manifest
+        .supervisors
+        .keys()
+        .any(|pane_id| !panes.contains(pane_id))
+    {
+        return Err(io::Error::other("unmapped supervisor ticket"));
+    }
+    if panes.iter().any(|pane_id| dormant.contains(pane_id)) {
+        return Err(io::Error::other("dormant pane in handoff mapping"));
+    }
+    let mut expected = stored.clone();
+    for pane_id in &dormant {
+        expected.remove(pane_id);
+    }
+    if panes != expected {
+        return Err(io::Error::other("incomplete mixed handoff mapping"));
+    }
+    let mut layout = Vec::new();
+    let mut saved_count = 0;
+    for tab in manifest.snapshot.workspaces.iter().flat_map(|ws| &ws.tabs) {
+        saved_count += tab.panes.len();
+        let mut stack = vec![&tab.layout];
+        while let Some(node) = stack.pop() {
+            match node {
+                crate::persist::LayoutSnapshot::Pane(id) => layout.push(*id),
+                crate::persist::LayoutSnapshot::Split { first, second, .. } => {
+                    stack.push(first);
+                    stack.push(second);
+                }
+            }
+        }
+    }
+    if saved_count != stored.len()
+        || layout.len() != stored.len()
+        || layout.into_iter().collect::<HashSet<_>>() != stored
+    {
+        return Err(io::Error::other("mismatched supervised layout"));
+    }
+    if let Some(identity) = &manifest.recovery {
+        for tab in manifest.snapshot.workspaces.iter().flat_map(|ws| &ws.tabs) {
+            for (raw, pane) in &tab.panes {
+                if let Some(id) = &pane.terminal_id {
+                    if identity.bindings.get(id) != Some(&Some(*raw)) {
+                        return Err(io::Error::other("terminal identity mismatch"));
+                    }
+                } else if identity.dormant.contains_key(raw) {
+                    return Err(io::Error::other("unknown dormant terminal"));
+                }
+            }
+        }
+        if identity.bindings.keys().any(|id| !id.valid())
+            || identity.bindings.len() != stored.len() + identity.detached.len()
+            || identity
+                .bindings
+                .values()
+                .flatten()
+                .copied()
+                .collect::<HashSet<_>>()
+                != stored
+        {
+            return Err(io::Error::other("invalid terminal binding set"));
+        }
+    }
+    Ok(())
 }
 
-pub(super) fn prepare(manifest: &mut HandoffManifest, crash: bool) -> io::Result<Vec<i32>> {
-    validate(manifest)?;
+fn rewrite_snapshot_bindings(manifest: &mut HandoffManifest) {
     if let Some(identity) = &manifest.recovery {
         let by_pane: HashMap<_, _> = identity
             .bindings
@@ -166,17 +307,72 @@ pub(super) fn prepare(manifest: &mut HandoffManifest, crash: bool) -> io::Result
             }
         }
     }
-    for ticket in manifest.supervisors.values() {
-        let status = ticket.inspect()?;
-        if status.generation != ticket.generation
-            || status.exit.is_some()
-            || ticket.cursor > status.end
-            || (!crash && (status.owner.is_none() || ticket.cursor < status.retained))
-        {
-            return Err(io::Error::other(
-                "supervisor ownership or output position changed",
-            ));
+}
+
+fn inspect_supervisor(ticket: &runtime::Ticket, crash: bool) -> io::Result<()> {
+    let status = ticket.inspect()?;
+    if status.generation != ticket.generation
+        || status.exit.is_some()
+        || ticket.cursor > status.end
+        || (!crash && (status.owner.is_none() || ticket.cursor < status.retained))
+    {
+        return Err(io::Error::other(
+            "supervisor ownership or output position changed",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+struct DirectFdGuard {
+    fds: Vec<i32>,
+    armed: bool,
+}
+
+#[cfg(unix)]
+impl DirectFdGuard {
+    fn new(fds: Vec<i32>) -> Self {
+        Self { fds, armed: true }
+    }
+
+    fn fds(&self) -> &[i32] {
+        &self.fds
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for DirectFdGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
         }
+        let mut seen = HashSet::new();
+        for &fd in &self.fds {
+            if fd >= 0 && seen.insert(fd) {
+                let _ = unsafe { libc::close(fd) };
+            }
+        }
+    }
+}
+
+// Like staged PTY imports, recovery and the server loop run on the same
+// thread. A background session may have no active shell until much later.
+thread_local! {
+    static TRUNCATED_PANES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn prepare(manifest: &mut HandoffManifest, crash: bool) -> io::Result<Vec<i32>> {
+    if manifest.version != VERSION {
+        return Err(io::Error::other("invalid supervised handoff manifest"));
+    }
+    validate(manifest)?;
+    rewrite_snapshot_bindings(manifest);
+    for ticket in manifest.supervisors.values() {
+        inspect_supervisor(ticket, crash)?;
     }
     let mut controllers = if crash {
         let ids = manifest.supervisors.keys().copied().collect();
@@ -211,6 +407,108 @@ pub(super) fn prepare(manifest: &mut HandoffManifest, crash: bool) -> io::Result
     }
     TRUNCATED_PANES.set(truncated);
     Ok(fds)
+}
+
+#[cfg(unix)]
+pub(super) fn prepare_mixed(
+    manifest: &mut HandoffManifest,
+    direct_fds: Vec<i32>,
+) -> io::Result<Vec<i32>> {
+    let direct = DirectFdGuard::new(direct_fds);
+    if !runtime::enabled() {
+        return Err(io::Error::other("supervision disabled"));
+    }
+    prepare_mixed_ready(
+        manifest,
+        direct,
+        |ticket| inspect_supervisor(ticket, false),
+        |ticket| runtime::stage(ticket.clone(), None),
+        runtime::discard_stage,
+    )
+}
+
+#[cfg(unix)]
+fn prepare_mixed_ready<I, F, D>(
+    manifest: &mut HandoffManifest,
+    direct: DirectFdGuard,
+    mut inspect: I,
+    mut stage: F,
+    mut discard: D,
+) -> io::Result<Vec<i32>>
+where
+    I: FnMut(&runtime::Ticket) -> io::Result<()>,
+    F: FnMut(&runtime::Ticket) -> io::Result<i32>,
+    D: FnMut(i32),
+{
+    validate_mixed_mapping(manifest)?;
+    {
+        let mut seen = HashSet::new();
+        for &fd in direct.fds() {
+            if fd < 0 || !seen.insert(fd) {
+                return Err(io::Error::other(
+                    "invalid or duplicate direct handoff descriptor",
+                ));
+            }
+        }
+    }
+    let direct_count = manifest
+        .panes
+        .iter()
+        .filter(|state| !manifest.supervisors.contains_key(&state.pane_id))
+        .count();
+    if direct.fds().len() != direct_count {
+        return Err(io::Error::other(
+            "direct handoff descriptor count does not match panes",
+        ));
+    }
+    rewrite_snapshot_bindings(manifest);
+    for ticket in manifest.supervisors.values() {
+        inspect(ticket)?;
+    }
+    let result = {
+        let direct_fds = direct.fds();
+        let mut next_direct = direct_fds.iter().copied();
+        let mut used: HashSet<i32> = direct_fds.iter().copied().collect();
+        let mut staged = Vec::new();
+        let prepared = (|| -> io::Result<Vec<i32>> {
+            let mut fds = Vec::with_capacity(manifest.panes.len());
+            for state in &manifest.panes {
+                if let Some(ticket) = manifest.supervisors.get(&state.pane_id) {
+                    let fd = stage(ticket)?;
+                    if fd < 0 || !used.insert(fd) {
+                        return Err(io::Error::other(
+                            "duplicate or invalid staged handoff descriptor",
+                        ));
+                    }
+                    staged.push(fd);
+                    fds.push(fd);
+                } else {
+                    let fd = next_direct
+                        .next()
+                        .ok_or_else(|| io::Error::other("missing direct handoff descriptor"))?;
+                    fds.push(fd);
+                }
+            }
+            if next_direct.next().is_some() {
+                return Err(io::Error::other("extra direct handoff descriptor"));
+            }
+            Ok(fds)
+        })();
+        if prepared.is_err() {
+            for fd in staged {
+                discard(fd);
+            }
+        }
+        prepared
+    };
+    match result {
+        Ok(fds) => {
+            TRUNCATED_PANES.set(0);
+            direct.disarm();
+            Ok(fds)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) fn restore_bindings(
@@ -403,6 +701,12 @@ impl HeadlessServer {
             self.app.preserve_pending_sizes(&mut manifest.snapshot);
             manifest.recovery = Some(recovery);
         }
+        if manifest.version == MIXED_VERSION {
+            if !runtime::enabled() {
+                return Err(io::Error::other("supervision disabled"));
+            }
+            return validate_mixed_mapping(manifest);
+        }
         validate(manifest)
     }
 
@@ -471,5 +775,470 @@ impl HeadlessServer {
         runtime::save(Some(&serde_json::to_vec(&manifest)?))?;
         crate::server::registration::checkpointed(&manifest)?;
         Ok(Some(manifest))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::platform::pty_supervisor::runtime::Ticket;
+
+    fn pane_state(pane_id: u32, child_pid: u32) -> crate::handoff_runtime::HandoffRuntimeState {
+        crate::handoff_runtime::HandoffRuntimeState {
+            pane_id,
+            child_pid,
+            rows: 24,
+            cols: 80,
+            cell_width_px: 0,
+            cell_height_px: 0,
+            keyboard_protocol_flags: 0,
+            keyboard_protocol_ansi: None,
+            input_state: None,
+            terminal_title: None,
+            initial_history_ansi: None,
+            agent_state: None,
+            program_status: None,
+        }
+    }
+
+    fn snapshot_with_panes(ids: &[u32]) -> crate::persist::SessionSnapshot {
+        let tabs = ids
+            .iter()
+            .map(|&id| crate::persist::TabSnapshot {
+                custom_name: None,
+                layout: crate::persist::LayoutSnapshot::Pane(id),
+                panes: HashMap::from([(
+                    id,
+                    crate::persist::snapshot::PaneSnapshot {
+                        dormant: None,
+                        terminal_id: None,
+                        cwd: std::path::PathBuf::from("/tmp"),
+                        label: None,
+                        agent_name: None,
+                        managed_agent_kind: None,
+                        agent_session: None,
+                        agent_resume: None,
+                        launch_argv: None,
+                        terminal_size: None,
+                        last_agent: None,
+                    },
+                )]),
+                zoomed: false,
+                focused: Some(id),
+                root_pane: Some(id),
+            })
+            .collect();
+        let workspace = crate::persist::WorkspaceSnapshot {
+            id: None,
+            state_nonce: None,
+            custom_name: None,
+            identity_cwd: std::path::PathBuf::from("/tmp"),
+            worktree_space: None,
+            public_pane_numbers: HashMap::new(),
+            next_public_pane_number: 0,
+            public_tab_numbers: Vec::new(),
+            next_public_tab_number: 0,
+            tabs,
+            active_tab: 0,
+        };
+        crate::persist::SessionSnapshot {
+            version: 3,
+            workspaces: vec![workspace],
+            pool: HashMap::new(),
+            active: None,
+            selected: 0,
+            sidebar_width: None,
+            sidebar_section_split: None,
+            collapsed_space_keys: HashSet::new(),
+        }
+    }
+
+    fn ticket(host: u32, pid: u32) -> Ticket {
+        serde_json::from_value(serde_json::json!({
+            "name": format!("{host:032x}"),
+            "instance": vec![host as u8; 16],
+            "pid": pid,
+            "generation": 3,
+            "cursor": 5,
+        }))
+        .expect("test ticket")
+    }
+
+    fn mixed_manifest(
+        snapshot_ids: &[u32],
+        panes: &[(u32, u32)],
+        supervisors: &[(u32, u32, u32)],
+    ) -> HandoffManifest {
+        let states = panes
+            .iter()
+            .map(|&(pane_id, child_pid)| pane_state(pane_id, child_pid))
+            .collect();
+        let mut manifest = crate::server::handoff::manifest_for(
+            snapshot_with_panes(snapshot_ids),
+            states,
+            None,
+            None,
+            None,
+            None,
+        );
+        manifest.version = MIXED_VERSION;
+        for &(pane_id, host, pid) in supervisors {
+            manifest.supervisors.insert(pane_id, ticket(host, pid));
+        }
+        manifest
+    }
+
+    fn attach_identity(
+        manifest: &mut HandoffManifest,
+    ) -> HashMap<u32, crate::terminal::TerminalId> {
+        let mut by_raw = HashMap::new();
+        let mut bindings = HashMap::new();
+        for ws in &mut manifest.snapshot.workspaces {
+            for tab in &mut ws.tabs {
+                for (raw, pane) in &mut tab.panes {
+                    let id = crate::terminal::TerminalId::alloc();
+                    pane.terminal_id = Some(id.clone());
+                    bindings.insert(id.clone(), Some(*raw));
+                    by_raw.insert(*raw, id);
+                }
+            }
+        }
+        manifest.recovery = Some(crate::server::batch::Recovery {
+            boot: "test-boot".into(),
+            scope: None,
+            batch: None,
+            bindings,
+            dormant: HashMap::new(),
+            detached: HashMap::new(),
+            observed_at: None,
+            observed_states: HashMap::new(),
+        });
+        by_raw
+    }
+
+    fn open_pipe() -> (i32, i32) {
+        let mut fds = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        (fds[0], fds[1])
+    }
+
+    fn assert_fd_open(fd: i32) {
+        assert!(
+            unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0,
+            "fd {fd} should be open"
+        );
+    }
+
+    fn assert_fd_closed(fd: i32) {
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_GETFD) },
+            -1,
+            "fd {fd} should be closed"
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::EBADF)
+        );
+    }
+
+    #[test]
+    fn mixed_prepare_maps_direct_descriptors_in_pane_order() {
+        let mut manifest = mixed_manifest(
+            &[10, 11, 13, 12],
+            &[(10, 100), (11, 200), (13, 400), (12, 300)],
+            &[(11, 1, 200), (13, 2, 400)],
+        );
+        let terminals = attach_identity(&mut manifest);
+        for ws in &mut manifest.snapshot.workspaces {
+            for tab in &mut ws.tabs {
+                for pane in tab.panes.values_mut() {
+                    pane.terminal_id = None;
+                }
+            }
+        }
+        let first = open_pipe();
+        let second = open_pipe();
+        let mut staged = [0x7001, 0x7002].into_iter();
+        let mut inspected = 0;
+        let fds = prepare_mixed_ready(
+            &mut manifest,
+            DirectFdGuard::new(vec![first.0, second.0]),
+            |_| {
+                inspected += 1;
+                Ok(())
+            },
+            |_| Ok(staged.next().expect("staged descriptor")),
+            |_| panic!("successful preparation must not discard a descriptor"),
+        )
+        .expect("mixed preparation should succeed");
+
+        assert_eq!(inspected, 2);
+        assert_eq!(fds, vec![first.0, 0x7001, 0x7002, second.0]);
+        assert_fd_open(first.0);
+        assert_fd_open(second.0);
+
+        let mut restored = HashMap::new();
+        for ws in &manifest.snapshot.workspaces {
+            for tab in &ws.tabs {
+                for (raw, pane) in &tab.panes {
+                    restored.insert(*raw, pane.terminal_id.clone());
+                }
+            }
+        }
+        for (raw, id) in terminals {
+            assert_eq!(restored[&raw].as_ref(), Some(&id));
+        }
+
+        unsafe {
+            libc::close(first.0);
+            libc::close(first.1);
+            libc::close(second.0);
+            libc::close(second.1);
+        }
+    }
+
+    #[test]
+    fn mixed_prepare_rolls_back_staged_and_direct_fds_on_stage_failure() {
+        let mut manifest = mixed_manifest(
+            &[10, 11, 13, 12],
+            &[(10, 100), (11, 200), (13, 400), (12, 300)],
+            &[(11, 1, 200), (13, 2, 400)],
+        );
+        let first = open_pipe();
+        let second = open_pipe();
+        let staged = open_pipe();
+        let mut calls = 0;
+        let mut discarded = Vec::new();
+        let result = prepare_mixed_ready(
+            &mut manifest,
+            DirectFdGuard::new(vec![first.0, second.0]),
+            |_| Ok(()),
+            |_| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(staged.0)
+                } else {
+                    Err(io::Error::other("stage failed"))
+                }
+            },
+            |fd| {
+                discarded.push(fd);
+                let _ = unsafe { libc::close(fd) };
+            },
+        );
+
+        assert!(result.is_err());
+        assert_eq!(discarded, vec![staged.0]);
+        assert_fd_closed(staged.0);
+        assert_fd_closed(first.0);
+        assert_fd_closed(second.0);
+        assert_fd_open(first.1);
+        assert_fd_open(second.1);
+        assert_fd_open(staged.1);
+        unsafe {
+            libc::close(first.1);
+            libc::close(second.1);
+            libc::close(staged.1);
+        }
+    }
+
+    #[test]
+    fn mixed_prepare_closes_direct_fds_when_ticket_inspection_fails() {
+        let mut manifest = mixed_manifest(&[10, 11], &[(10, 100), (11, 200)], &[(11, 1, 200)]);
+        let direct = open_pipe();
+        let result = prepare_mixed_ready(
+            &mut manifest,
+            DirectFdGuard::new(vec![direct.0]),
+            |_| Err(io::Error::other("stale ticket")),
+            |_| panic!("inspection failure must not stage"),
+            |_| panic!("inspection failure must not discard"),
+        );
+
+        assert!(result.is_err());
+        assert_fd_closed(direct.0);
+        assert_fd_open(direct.1);
+        unsafe { libc::close(direct.1) };
+    }
+
+    #[test]
+    fn mixed_prepare_rejects_descriptor_count_mismatch_and_closes_all() {
+        let mut manifest = mixed_manifest(&[10, 11], &[(10, 100), (11, 200)], &[(11, 1, 200)]);
+        let first = open_pipe();
+        let second = open_pipe();
+        let result = prepare_mixed_ready(
+            &mut manifest,
+            DirectFdGuard::new(vec![first.0, second.0]),
+            |_| panic!("count mismatch must not inspect"),
+            |_| panic!("count mismatch must not stage"),
+            |_| panic!("count mismatch must not discard"),
+        );
+
+        assert!(result.is_err());
+        assert_fd_closed(first.0);
+        assert_fd_closed(second.0);
+        assert_fd_open(first.1);
+        assert_fd_open(second.1);
+        unsafe {
+            libc::close(first.1);
+            libc::close(second.1);
+        }
+    }
+
+    #[test]
+    fn mixed_prepare_rejects_duplicate_direct_fds() {
+        let mut manifest = mixed_manifest(
+            &[10, 11, 12],
+            &[(10, 100), (11, 200), (12, 300)],
+            &[(11, 1, 200)],
+        );
+        let direct = open_pipe();
+        let result = prepare_mixed_ready(
+            &mut manifest,
+            DirectFdGuard::new(vec![direct.0, direct.0]),
+            |_| panic!("duplicate descriptors must not inspect"),
+            |_| panic!("duplicate descriptors must not stage"),
+            |_| panic!("duplicate descriptors must not discard"),
+        );
+
+        assert!(result.is_err());
+        assert_fd_closed(direct.0);
+        assert_fd_open(direct.1);
+        unsafe { libc::close(direct.1) };
+    }
+
+    #[test]
+    fn public_prepare_mixed_closes_direct_fds_when_supervision_disabled() {
+        let mut manifest = mixed_manifest(&[10, 11], &[(10, 100), (11, 200)], &[(11, 1, 200)]);
+        let direct = open_pipe();
+        let result = prepare_mixed(&mut manifest, vec![direct.0]);
+
+        assert!(result.is_err());
+        assert_fd_closed(direct.0);
+        assert_fd_open(direct.1);
+        unsafe { libc::close(direct.1) };
+    }
+
+    #[test]
+    fn mixed_prepare_rejects_v2_manifest_and_closes_direct_fds() {
+        let mut manifest = mixed_manifest(
+            &[10, 11],
+            &[(10, 100), (11, 200)],
+            &[(10, 1, 100), (11, 2, 200)],
+        );
+        manifest.version = VERSION;
+        let direct = open_pipe();
+        let result = prepare_mixed_ready(
+            &mut manifest,
+            DirectFdGuard::new(vec![direct.0]),
+            |_| panic!("v2 must not inspect"),
+            |_| panic!("v2 must not stage"),
+            |_| panic!("v2 must not discard"),
+        );
+
+        assert!(result.is_err());
+        assert_fd_closed(direct.0);
+        assert_fd_open(direct.1);
+        unsafe { libc::close(direct.1) };
+        let mut mixed = mixed_manifest(&[10, 11], &[(10, 100), (11, 200)], &[(11, 1, 200)]);
+        assert!(prepare(&mut mixed, false).is_err());
+    }
+
+    #[test]
+    fn mixed_mapping_accepts_dormant_rejects_detached_and_v2_rejects_v3() {
+        let mut manifest = mixed_manifest(&[10, 11, 12], &[(10, 100), (11, 200)], &[(11, 1, 200)]);
+        attach_identity(&mut manifest);
+        manifest
+            .recovery
+            .as_mut()
+            .expect("recovery")
+            .dormant
+            .insert(12, true);
+        validate_mixed_mapping(&manifest).expect("mixed mapping with dormant pane");
+        assert!(validate_mapping(&manifest).is_err());
+
+        let mut detached = mixed_manifest(&[10, 11, 12], &[(10, 100), (11, 200)], &[(11, 1, 200)]);
+        attach_identity(&mut detached);
+        {
+            let recovery = detached.recovery.as_mut().expect("recovery");
+            let terminal = crate::terminal::TerminalId::alloc();
+            recovery.bindings.insert(terminal.clone(), None);
+            recovery
+                .detached
+                .insert(900, (terminal, std::path::PathBuf::from("/tmp")));
+        }
+        detached.supervisors.insert(900, ticket(9, 500));
+        detached.panes.push(pane_state(900, 500));
+        assert!(validate_mixed_mapping(&detached).is_err());
+
+        let direct_only = mixed_manifest(&[10, 11], &[(10, 100), (11, 200)], &[]);
+        assert!(validate_mixed_mapping(&direct_only).is_err());
+
+        let mut supervised_only = mixed_manifest(
+            &[10, 11],
+            &[(10, 100), (11, 200)],
+            &[(10, 1, 100), (11, 2, 200)],
+        );
+        assert!(validate_mixed_mapping(&supervised_only).is_err());
+        supervised_only.version = VERSION;
+        validate_mapping(&supervised_only).expect("v2 remains valid");
+    }
+
+    #[test]
+    fn mixed_mapping_rejects_dormant_duplicate_and_misaligned_bindings() {
+        let mut dormant_supervisor = mixed_manifest(
+            &[10, 11, 12],
+            &[(10, 100), (11, 200), (12, 300)],
+            &[(11, 1, 200)],
+        );
+        attach_identity(&mut dormant_supervisor);
+        dormant_supervisor
+            .recovery
+            .as_mut()
+            .expect("recovery")
+            .dormant
+            .insert(12, true);
+        dormant_supervisor.supervisors.insert(12, ticket(3, 300));
+        assert!(validate_mixed_mapping(&dormant_supervisor).is_err());
+
+        let mut dormant_direct = mixed_manifest(
+            &[10, 11, 12],
+            &[(10, 100), (11, 200), (12, 300)],
+            &[(11, 1, 200)],
+        );
+        attach_identity(&mut dormant_direct);
+        dormant_direct
+            .recovery
+            .as_mut()
+            .expect("recovery")
+            .dormant
+            .insert(12, true);
+        assert!(validate_mixed_mapping(&dormant_direct).is_err());
+
+        let duplicate_panes = mixed_manifest(
+            &[10, 11],
+            &[(10, 100), (11, 200), (11, 201)],
+            &[(11, 1, 200)],
+        );
+        assert!(validate_mixed_mapping(&duplicate_panes).is_err());
+
+        let duplicate_pids = mixed_manifest(&[10, 11], &[(10, 200), (11, 200)], &[(11, 1, 200)]);
+        assert!(validate_mixed_mapping(&duplicate_pids).is_err());
+
+        let mismatched_pid = mixed_manifest(&[10, 11], &[(10, 100), (11, 200)], &[(11, 1, 999)]);
+        assert!(validate_mixed_mapping(&mismatched_pid).is_err());
+
+        let orphan_ticket = mixed_manifest(
+            &[10, 11, 12],
+            &[(10, 100), (11, 200), (12, 300)],
+            &[(11, 1, 200), (99, 2, 999)],
+        );
+        assert!(validate_mixed_mapping(&orphan_ticket).is_err());
+
+        let duplicate_hosts = mixed_manifest(
+            &[10, 11, 12],
+            &[(10, 100), (11, 200), (12, 300)],
+            &[(10, 1, 100), (11, 1, 200)],
+        );
+        assert!(validate_mixed_mapping(&duplicate_hosts).is_err());
     }
 }

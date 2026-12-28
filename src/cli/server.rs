@@ -1,6 +1,9 @@
 use super::projection::{self, ParseError};
 use crate::api::schema::server::ServerLiveHandoffProjection;
-use crate::api::schema::{EmptyParams, Method, PingParams, Request, ServerLiveHandoffParams};
+use crate::api::schema::{
+    parse_handoff_readiness_value, EmptyParams, LiveHandoffReadinessState, Method, PingParams,
+    Request, ServerLiveHandoffParams,
+};
 
 pub(super) fn run_server_command(args: &[String]) -> std::io::Result<Option<i32>> {
     #[cfg(windows)]
@@ -310,8 +313,8 @@ fn checked_live_handoff(
     if probe.get("error").is_some() {
         return Ok(probe);
     }
-    let supported =
-        probe["result"]["capabilities"]["live_handoff_preflight_v1"].as_bool() == Some(true);
+    let capabilities = &probe["result"]["capabilities"];
+    let supported = capabilities["live_handoff_preflight_v1"].as_bool() == Some(true);
     if !supported {
         return Ok(serde_json::json!({
             "id": "cli:server:live-handoff",
@@ -322,12 +325,94 @@ fn checked_live_handoff(
         }));
     }
 
-    // Only the checked method may execute handoff. It rechecks the running
-    // server and session after this capability probe, so a server replacement
-    // between the two requests cannot turn a check into an unchecked handoff.
+    // Servers without the independent mixed capability keep the exact P0
+    // Ping -> checked sequence. New servers are queried before execution so
+    // failures or unknown readiness cannot silently fall back to the legacy
+    // checked method. Only a ready session uses checked; only an explicitly
+    // unconfirmed mixed target uses the mixed request.
+    let mixed_supported = capabilities["live_handoff_mixed_v1"].as_bool() == Some(true);
+    let method = if mixed_supported {
+        match select_mixed_handoff_method(params, &mut send_request) {
+            Ok(Some(method)) => method,
+            Ok(None) => Method::ServerLiveHandoffChecked(params.clone()),
+            Err(error) => return Ok(error),
+        }
+    } else {
+        Method::ServerLiveHandoffChecked(params.clone())
+    };
     send_request(&Request {
         id: "cli:server:live-handoff".into(),
-        method: Method::ServerLiveHandoffChecked(params.clone()),
+        method,
+    })
+}
+
+fn select_mixed_handoff_method(
+    params: &ServerLiveHandoffParams,
+    send_request: &mut impl FnMut(&Request) -> std::io::Result<serde_json::Value>,
+) -> Result<Option<Method>, serde_json::Value> {
+    let request = Request {
+        id: "cli:server:live-handoff-preflight".into(),
+        method: Method::ServerLiveHandoffPreflight(EmptyParams::default()),
+    };
+    let response = match send_request(&request) {
+        Ok(response) => response,
+        Err(_) => {
+            return Err(live_handoff_cli_error(
+                "live_handoff_preflight_failed",
+                "could not query live handoff readiness; no handoff was attempted and the running server and terminals were left unchanged",
+            ))
+        }
+    };
+    if response.get("error").is_some() {
+        return Err(live_handoff_cli_error(
+            "live_handoff_preflight_failed",
+            "live handoff preflight failed; no handoff was attempted and the running server and terminals were left unchanged",
+        ));
+    }
+    let Some(result) = response.get("result") else {
+        return Err(live_handoff_cli_error(
+            "live_handoff_preflight_failed",
+            "live handoff preflight response was missing its result; no handoff was attempted and the running server and terminals were left unchanged",
+        ));
+    };
+    let readiness = parse_handoff_readiness_value(result);
+    if readiness.reason.as_deref() == Some("invalid_response") {
+        return Err(live_handoff_cli_error(
+            "live_handoff_preflight_failed",
+            "live handoff preflight response was invalid; no handoff was attempted and the running server and terminals were left unchanged",
+        ));
+    }
+    match readiness.state {
+        LiveHandoffReadinessState::Ready => Ok(None),
+        LiveHandoffReadinessState::Unknown
+            if readiness.reason.as_deref() == Some("target_unconfirmed") =>
+        {
+            Ok(Some(Method::ServerLiveHandoffMixed(params.clone())))
+        }
+        LiveHandoffReadinessState::Blocked => Err(live_handoff_cli_error(
+            "live_handoff_blocked",
+            &format!(
+                "live handoff is blocked ({}); no handoff was attempted and the running server and terminals were left unchanged",
+                readiness.reason.as_deref().unwrap_or("blocked")
+            ),
+        )),
+        LiveHandoffReadinessState::Unknown => Err(live_handoff_cli_error(
+            "live_handoff_readiness_unknown",
+            &format!(
+                "live handoff readiness is unknown ({}); no handoff was attempted and the running server and terminals were left unchanged",
+                readiness.reason.as_deref().unwrap_or("unknown")
+            ),
+        )),
+    }
+}
+
+fn live_handoff_cli_error(code: &str, message: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": "cli:server:live-handoff",
+        "error": {
+            "code": code,
+            "message": message,
+        }
     })
 }
 
@@ -592,5 +677,221 @@ mod tests {
         })
         .unwrap();
         assert_eq!(probe_error["error"]["code"], "unavailable");
+    }
+
+    #[test]
+    fn live_handoff_uses_mixed_method_only_for_unknown_target_unconfirmed() {
+        let params = ServerLiveHandoffParams {
+            import_exe: Some("/opt/herdr".into()),
+            expected_protocol: Some(23),
+            expected_version: Some("0.7.1".into()),
+        };
+        let mut requests = Vec::new();
+        let response = checked_live_handoff(&params, |request| {
+            requests.push(request.method.clone());
+            match &request.method {
+                Method::Ping(_) => Ok(serde_json::json!({
+                    "id": request.id,
+                    "result": {
+                        "type": "pong",
+                        "version": "0.7.1",
+                        "protocol": 22,
+                        "capabilities": {
+                            "live_handoff_preflight_v1": true,
+                            "live_handoff_mixed_v1": true
+                        }
+                    }
+                })),
+                Method::ServerLiveHandoffPreflight(_) => Ok(serde_json::json!({
+                    "id": request.id,
+                    "result": {"state": "unknown", "reason": "target_unconfirmed"}
+                })),
+                Method::ServerLiveHandoffMixed(received) => {
+                    assert_eq!(received, &params);
+                    Ok(serde_json::json!({
+                        "id": request.id,
+                        "result": {"type": "ok"}
+                    }))
+                }
+                other => panic!("unexpected live handoff request: {other:?}"),
+            }
+        })
+        .unwrap();
+
+        assert_eq!(response["result"]["type"], "ok");
+        assert_eq!(
+            requests,
+            vec![
+                Method::Ping(PingParams::default()),
+                Method::ServerLiveHandoffPreflight(EmptyParams::default()),
+                Method::ServerLiveHandoffMixed(params)
+            ]
+        );
+    }
+
+    #[test]
+    fn live_handoff_new_capability_ready_uses_checked_without_mixed() {
+        let mut requests = Vec::new();
+        let response = checked_live_handoff(&ServerLiveHandoffParams::default(), |request| {
+            requests.push(request.method.clone());
+            match &request.method {
+                Method::Ping(_) => Ok(serde_json::json!({
+                    "id": request.id,
+                    "result": {
+                        "type": "pong",
+                        "version": "0.7.1",
+                        "protocol": 22,
+                        "capabilities": {
+                            "live_handoff_preflight_v1": true,
+                            "live_handoff_mixed_v1": true
+                        }
+                    }
+                })),
+                Method::ServerLiveHandoffPreflight(_) => Ok(serde_json::json!({
+                    "id": request.id,
+                    "result": {"state": "ready", "reason": null}
+                })),
+                Method::ServerLiveHandoffChecked(_) => Ok(serde_json::json!({
+                    "id": request.id,
+                    "result": {"type": "ok"}
+                })),
+                other => panic!("unexpected live handoff request: {other:?}"),
+            }
+        })
+        .unwrap();
+        assert_eq!(response["result"]["type"], "ok");
+        assert_eq!(
+            requests,
+            vec![
+                Method::Ping(PingParams::default()),
+                Method::ServerLiveHandoffPreflight(EmptyParams::default()),
+                Method::ServerLiveHandoffChecked(ServerLiveHandoffParams::default())
+            ]
+        );
+    }
+
+    #[test]
+    fn live_handoff_new_capability_never_falls_back_on_unconfirmed_readiness() {
+        let cases = [
+            serde_json::json!({"result": {"state": "blocked", "reason": "mixed_pty_ownership"}}),
+            serde_json::json!({"result": {"state": "blocked", "reason": "background_pool"}}),
+            serde_json::json!({"result": {"state": "unknown", "reason": "query_failed"}}),
+            serde_json::json!({"result": {"state": "unknown", "reason": null}}),
+            serde_json::json!({"result": {"state": "ready"}}),
+            serde_json::json!({"result": {"state": "blocked"}}),
+            serde_json::json!({"result": {}}),
+            serde_json::json!({"result": null}),
+            serde_json::json!({}),
+            serde_json::json!({"error": {"code": "failed", "message": "busy"}}),
+        ];
+        for preflight_response in cases {
+            let mut requests = Vec::new();
+            let response = checked_live_handoff(&ServerLiveHandoffParams::default(), |request| {
+                requests.push(request.method.clone());
+                match &request.method {
+                    Method::Ping(_) => Ok(serde_json::json!({
+                        "id": request.id,
+                        "result": {
+                            "type": "pong",
+                            "version": "0.7.1",
+                            "protocol": 22,
+                            "capabilities": {
+                                "live_handoff_preflight_v1": true,
+                                "live_handoff_mixed_v1": true
+                            }
+                        }
+                    })),
+                    Method::ServerLiveHandoffPreflight(_) => {
+                        let mut value = preflight_response.clone();
+                        value["id"] = serde_json::json!(request.id);
+                        Ok(value)
+                    }
+                    other => panic!("unexpected fallback request: {other:?}"),
+                }
+            })
+            .unwrap();
+            assert!(
+                response.get("error").is_some(),
+                "{preflight_response}: {response}"
+            );
+            assert_eq!(
+                requests,
+                vec![
+                    Method::Ping(PingParams::default()),
+                    Method::ServerLiveHandoffPreflight(EmptyParams::default())
+                ],
+                "{preflight_response}"
+            );
+        }
+    }
+
+    #[test]
+    fn live_handoff_new_capability_preflight_transport_error_never_falls_back() {
+        let mut requests = Vec::new();
+        let response = checked_live_handoff(&ServerLiveHandoffParams::default(), |request| {
+            requests.push(request.method.clone());
+            match &request.method {
+                Method::Ping(_) => Ok(serde_json::json!({
+                    "id": request.id,
+                    "result": {
+                        "type": "pong",
+                        "version": "0.7.1",
+                        "protocol": 22,
+                        "capabilities": {
+                            "live_handoff_preflight_v1": true,
+                            "live_handoff_mixed_v1": true
+                        }
+                    }
+                })),
+                Method::ServerLiveHandoffPreflight(_) => {
+                    Err(std::io::Error::other("transport failed"))
+                }
+                other => panic!("unexpected fallback request: {other:?}"),
+            }
+        })
+        .unwrap();
+        assert_eq!(response["error"]["code"], "live_handoff_preflight_failed");
+        assert_eq!(
+            requests,
+            vec![
+                Method::Ping(PingParams::default()),
+                Method::ServerLiveHandoffPreflight(EmptyParams::default())
+            ]
+        );
+    }
+
+    #[test]
+    fn live_handoff_mixed_error_never_falls_back_to_checked_or_legacy() {
+        let mut requests = Vec::new();
+        let response = checked_live_handoff(&ServerLiveHandoffParams::default(), |request| {
+            requests.push(request.method.clone());
+            match &request.method {
+                Method::Ping(_) => Ok(serde_json::json!({
+                    "id": request.id,
+                    "result": {
+                        "type": "pong",
+                        "version": "0.7.1",
+                        "protocol": 22,
+                        "capabilities": {
+                            "live_handoff_preflight_v1": true,
+                            "live_handoff_mixed_v1": true
+                        }
+                    }
+                })),
+                Method::ServerLiveHandoffPreflight(_) => Ok(serde_json::json!({
+                    "id": request.id,
+                    "result": {"state": "unknown", "reason": "target_unconfirmed"}
+                })),
+                Method::ServerLiveHandoffMixed(_) => Ok(serde_json::json!({
+                    "id": request.id,
+                    "error": {"code": "handoff_failed", "message": "target unsupported"}
+                })),
+                other => panic!("unexpected fallback request: {other:?}"),
+            }
+        })
+        .unwrap();
+        assert_eq!(response["error"]["code"], "handoff_failed");
+        assert_eq!(response["error"]["message"], "target unsupported");
+        assert_eq!(requests.len(), 3);
     }
 }

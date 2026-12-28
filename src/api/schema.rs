@@ -166,6 +166,7 @@ operations::define_operations! {
     PaneRelocate(PaneRelocateParams) => "pane.relocate.v1", true, true;
     ServerLiveHandoffPreflight(EmptyParams) => "server.live_handoff_preflight", false, false;
     ServerLiveHandoffChecked(ServerLiveHandoffParams) => "server.live_handoff_checked", false, false;
+    ServerLiveHandoffMixed(ServerLiveHandoffParams) => "server.live_handoff_mixed", false, false;
 }
 
 #[cfg(test)]

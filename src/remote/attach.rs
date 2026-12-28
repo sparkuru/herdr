@@ -2524,6 +2524,7 @@ enum RemoteServerStatus {
         health_check: bool,
         live_handoff: bool,
         live_handoff_preflight_v1: bool,
+        live_handoff_mixed_v1: bool,
         live_handoff_readiness: LiveHandoffReadiness,
         detached_server_daemon: bool,
     },
@@ -2563,6 +2564,7 @@ fn ensure_remote_server_ready(
         health_check,
         live_handoff,
         live_handoff_preflight_v1,
+        live_handoff_mixed_v1,
         live_handoff_readiness,
         detached_server_daemon,
     } = status
@@ -2581,11 +2583,13 @@ fn ensure_remote_server_ready(
     };
 
     if live_handoff_enabled {
-        if let Some(unavailable) = remote_live_handoff_unavailable(
+        let handoff = RemoteLiveHandoffCapabilities {
             live_handoff,
             live_handoff_preflight_v1,
-            &live_handoff_readiness,
-        ) {
+            live_handoff_mixed_v1,
+            readiness: &live_handoff_readiness,
+        };
+        if let Some(unavailable) = remote_live_handoff_unavailable(&handoff) {
             return Err(io::Error::other(format!(
                 "cannot live-hand off the remote herdr server on {}: {}; the running server was left untouched and was not stopped",
                 ssh.target(),
@@ -2684,20 +2688,25 @@ fn confirm_remote_install_with_running_server(
         health_check,
         live_handoff,
         live_handoff_preflight_v1,
+        live_handoff_mixed_v1,
         live_handoff_readiness,
         detached_server_daemon,
     } = &status
     else {
         return Ok(false);
     };
+    let handoff = RemoteLiveHandoffCapabilities {
+        live_handoff: *live_handoff,
+        live_handoff_preflight_v1: *live_handoff_preflight_v1,
+        live_handoff_mixed_v1: *live_handoff_mixed_v1,
+        readiness: live_handoff_readiness,
+    };
     let plan = remote_install_running_server_plan(
         *endpoint_protocol_generation,
         *detached_server_daemon,
         *surface_interest,
         *health_check,
-        *live_handoff,
-        *live_handoff_preflight_v1,
-        live_handoff_readiness,
+        &handoff,
         live_handoff_enabled,
         require_surface_interest,
     );
@@ -2927,6 +2936,8 @@ struct RemoteServerCapabilitiesJson {
     #[serde(default)]
     live_handoff_preflight_v1: bool,
     #[serde(default)]
+    live_handoff_mixed_v1: bool,
+    #[serde(default)]
     detached_server_daemon: bool,
     #[serde(default)]
     endpoint_protocol_generation: Option<u32>,
@@ -2992,6 +3003,9 @@ fn parse_remote_server_status_json(status: &str) -> io::Result<RemoteServerStatu
         live_handoff_preflight_v1: capabilities
             .as_ref()
             .is_some_and(|capabilities| capabilities.live_handoff_preflight_v1),
+        live_handoff_mixed_v1: capabilities
+            .as_ref()
+            .is_some_and(|capabilities| capabilities.live_handoff_mixed_v1),
         live_handoff_readiness: parsed.live_handoff_readiness.unwrap_or_default(),
         detached_server_daemon: capabilities
             .as_ref()
@@ -6933,6 +6947,7 @@ function Get-Process {
                 health_check,
                 live_handoff,
                 live_handoff_preflight_v1,
+                live_handoff_mixed_v1,
                 live_handoff_readiness,
                 detached_server_daemon,
                 ..
@@ -6944,15 +6959,19 @@ function Get-Process {
                 panic!("captured server must be running");
             };
 
+            let handoff = RemoteLiveHandoffCapabilities {
+                live_handoff,
+                live_handoff_preflight_v1,
+                live_handoff_mixed_v1,
+                readiness: &live_handoff_readiness,
+            };
             assert_eq!(
                 remote_install_running_server_plan(
                     endpoint_protocol_generation,
                     detached_server_daemon,
                     surface_interest,
                     health_check,
-                    live_handoff,
-                    live_handoff_preflight_v1,
-                    &live_handoff_readiness,
+                    &handoff,
                     true,
                     true,
                 ),
@@ -7008,6 +7027,7 @@ function Get-Process {
                 health_check: true,
                 live_handoff: true,
                 live_handoff_preflight_v1: false,
+                live_handoff_mixed_v1: false,
                 live_handoff_readiness: LiveHandoffReadiness::default(),
                 detached_server_daemon: true
             }
@@ -7034,11 +7054,12 @@ function Get-Process {
             ),
         ] {
             let status = parse_remote_server_status_json(&format!(
-                r#"{{"status":"running","running":true,"version":"0.8.2","protocol":22,"capabilities":{{"live_handoff":true,"live_handoff_preflight_v1":true,"detached_server_daemon":true,"endpoint_protocol_generation":1,"surface_interest":true,"health_check":true}},"live_handoff_readiness":{readiness_json}}}"#
+                r#"{{"status":"running","running":true,"version":"0.8.2","protocol":22,"capabilities":{{"live_handoff":true,"live_handoff_preflight_v1":true,"live_handoff_mixed_v1":true,"detached_server_daemon":true,"endpoint_protocol_generation":1,"surface_interest":true,"health_check":true}},"live_handoff_readiness":{readiness_json}}}"#
             ))
             .unwrap();
             let RemoteServerStatus::Running {
                 live_handoff_preflight_v1,
+                live_handoff_mixed_v1,
                 live_handoff_readiness,
                 ..
             } = status
@@ -7046,6 +7067,7 @@ function Get-Process {
                 panic!("expected running server");
             };
             assert!(live_handoff_preflight_v1);
+            assert!(live_handoff_mixed_v1);
             assert_eq!(live_handoff_readiness.state, expected_state);
             assert_eq!(live_handoff_readiness.reason.as_deref(), expected_reason);
         }
@@ -7096,7 +7118,7 @@ function Get-Process {
                     "running":true,
                     "version":"0.8.1",
                     "protocol":22,
-                    "capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true},
+                    "capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true,"live_handoff_mixed_v1":true},
                     "live_handoff_readiness":{"state":"blocked","reason":"background_pool"}
                 }
             }"#,
@@ -7107,6 +7129,11 @@ function Get-Process {
             .capabilities
             .as_ref()
             .is_some_and(|capabilities| capabilities.live_handoff_preflight_v1));
+        assert!(report
+            .server
+            .capabilities
+            .as_ref()
+            .is_some_and(|capabilities| capabilities.live_handoff_mixed_v1));
         let readiness = report
             .server
             .live_handoff_readiness
@@ -7125,6 +7152,11 @@ function Get-Process {
             .capabilities
             .as_ref()
             .is_some_and(|capabilities| capabilities.live_handoff_preflight_v1));
+        assert!(!old
+            .server
+            .capabilities
+            .as_ref()
+            .is_some_and(|capabilities| capabilities.live_handoff_mixed_v1));
     }
 
     #[test]
@@ -7141,6 +7173,7 @@ function Get-Process {
                 health_check: false,
                 live_handoff: false,
                 live_handoff_preflight_v1: false,
+                live_handoff_mixed_v1: false,
                 live_handoff_readiness: LiveHandoffReadiness::default(),
                 detached_server_daemon: false
             }

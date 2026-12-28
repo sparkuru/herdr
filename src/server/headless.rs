@@ -262,6 +262,10 @@ pub struct HeadlessServer {
     shutting_down: bool,
     /// Flag set while exporting live PTYs to a replacement server.
     handoff_in_progress: bool,
+    /// Unconfirmed mixed handoff kept isolated until complete evidence confirms
+    /// that the replacement owns every pane.
+    #[cfg(all(unix, herdr_pty_supervisor))]
+    pending_mixed_handoff: Option<crate::server::handoff::MixedHandoffIsolation>,
     #[cfg(herdr_pty_supervisor)]
     recovered_batch: Option<String>,
     /// Imported panes get one app-safe resize nudge after the first client attaches.
@@ -411,6 +415,8 @@ impl HeadlessServer {
             #[cfg(test)]
             host_shutdown_probe: crate::platform::host_shutdown_in_progress,
             handoff_in_progress: false,
+            #[cfg(all(unix, herdr_pty_supervisor))]
+            pending_mixed_handoff: None,
             #[cfg(herdr_pty_supervisor)]
             recovered_batch: None,
             #[cfg(any(unix, herdr_pty_supervisor))]
@@ -457,6 +463,10 @@ impl HeadlessServer {
         loop {
             crate::render_prof::event("loop.tick");
             crate::render_prof::flush_if_due();
+            if self.poll_mixed_handoff_isolation() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
             self.app.reap_finished_detached_processes();
 
             // If shutdown has been initiated, complete it and exit.
@@ -3124,13 +3134,20 @@ impl HeadlessServer {
         };
 
         let metadata_expired = self.app.expire_due_metadata(Instant::now());
-        let live_handoff_params = match &msg.request.method {
+        let handoff_params = match &msg.request.method {
+            api::schema::Method::ServerLiveHandoffMixed(params) => Some((params.clone(), true)),
             api::schema::Method::ServerLiveHandoff(params)
-            | api::schema::Method::ServerLiveHandoffChecked(params) => Some(params.clone()),
+            | api::schema::Method::ServerLiveHandoffChecked(params) => {
+                Some((params.clone(), false))
+            }
             _ => None,
         };
-        if let Some(params) = live_handoff_params {
-            let handoff_result = self.perform_live_handoff(params);
+        if let Some((params, mixed)) = handoff_params {
+            let handoff_result = if mixed {
+                self.perform_mixed_live_handoff(params)
+            } else {
+                self.perform_live_handoff(params)
+            };
             let handoff_succeeded = handoff_result.is_ok();
             let response = match handoff_result {
                 Ok(()) => serde_json::to_string(&api::schema::SuccessResponse {
@@ -3185,6 +3202,7 @@ impl HeadlessServer {
                 api::schema::Method::ServerStop(_)
                     | api::schema::Method::ServerLiveHandoff(_)
                     | api::schema::Method::ServerLiveHandoffChecked(_)
+                    | api::schema::Method::ServerLiveHandoffMixed(_)
             );
         let internal_changed = self.drain_all_internal_events_with_forwarding();
         if internal_changed {

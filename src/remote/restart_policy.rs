@@ -34,6 +34,14 @@ impl RemoteHandoffUnavailable {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RemoteLiveHandoffCapabilities<'a> {
+    pub(super) live_handoff: bool,
+    pub(super) live_handoff_preflight_v1: bool,
+    pub(super) live_handoff_mixed_v1: bool,
+    pub(super) readiness: &'a LiveHandoffReadiness,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RemoteInstallRunningServerPlan {
     KeepRunning,
     LiveHandoff,
@@ -65,18 +73,23 @@ pub(super) fn remote_server_restart_reason(
 }
 
 pub(super) fn remote_live_handoff_unavailable(
-    live_handoff: bool,
-    live_handoff_preflight_v1: bool,
-    readiness: &LiveHandoffReadiness,
+    capabilities: &RemoteLiveHandoffCapabilities<'_>,
 ) -> Option<RemoteHandoffUnavailable> {
-    if !live_handoff {
+    if !capabilities.live_handoff {
         return Some(RemoteHandoffUnavailable::Unsupported);
     }
-    if !live_handoff_preflight_v1 {
+    if !capabilities.live_handoff_preflight_v1 {
         return Some(RemoteHandoffUnavailable::PreflightUnsupported);
     }
+    let readiness = capabilities.readiness;
     match readiness.state {
         LiveHandoffReadinessState::Ready => None,
+        LiveHandoffReadinessState::Unknown
+            if capabilities.live_handoff_mixed_v1
+                && readiness.reason.as_deref() == Some("target_unconfirmed") =>
+        {
+            None
+        }
         LiveHandoffReadinessState::Blocked => {
             Some(RemoteHandoffUnavailable::Blocked(readiness.reason.clone()))
         }
@@ -91,9 +104,7 @@ pub(super) fn remote_install_running_server_plan(
     detached_server_daemon: bool,
     surface_interest: bool,
     health_check: bool,
-    live_handoff: bool,
-    live_handoff_preflight_v1: bool,
-    live_handoff_readiness: &LiveHandoffReadiness,
+    handoff: &RemoteLiveHandoffCapabilities<'_>,
     live_handoff_enabled: bool,
     require_surface_interest: bool,
 ) -> RemoteInstallRunningServerPlan {
@@ -110,11 +121,7 @@ pub(super) fn remote_install_running_server_plan(
     if !live_handoff_enabled {
         return RemoteInstallRunningServerPlan::StopRequired(reason);
     }
-    match remote_live_handoff_unavailable(
-        live_handoff,
-        live_handoff_preflight_v1,
-        live_handoff_readiness,
-    ) {
+    match remote_live_handoff_unavailable(handoff) {
         Some(unavailable) => RemoteInstallRunningServerPlan::HandoffUnavailable(unavailable),
         None => RemoteInstallRunningServerPlan::LiveHandoff,
     }
@@ -124,11 +131,45 @@ pub(super) fn remote_install_running_server_plan(
 mod tests {
     use super::*;
 
-    fn ready() -> LiveHandoffReadiness {
+    fn readiness(state: LiveHandoffReadinessState, reason: Option<&str>) -> LiveHandoffReadiness {
         LiveHandoffReadiness {
-            state: LiveHandoffReadinessState::Ready,
-            reason: None,
+            state,
+            reason: reason.map(str::to_owned),
         }
+    }
+
+    fn ready() -> LiveHandoffReadiness {
+        readiness(LiveHandoffReadinessState::Ready, None)
+    }
+
+    fn handoff<'a>(
+        live_handoff: bool,
+        preflight: bool,
+        mixed: bool,
+        readiness: &'a LiveHandoffReadiness,
+    ) -> RemoteLiveHandoffCapabilities<'a> {
+        RemoteLiveHandoffCapabilities {
+            live_handoff,
+            live_handoff_preflight_v1: preflight,
+            live_handoff_mixed_v1: mixed,
+            readiness,
+        }
+    }
+
+    fn plan(
+        handoff: &RemoteLiveHandoffCapabilities<'_>,
+        live_handoff_enabled: bool,
+        require_surface_interest: bool,
+    ) -> RemoteInstallRunningServerPlan {
+        remote_install_running_server_plan(
+            Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
+            true,
+            false,
+            false,
+            handoff,
+            live_handoff_enabled,
+            require_surface_interest,
+        )
     }
 
     #[test]
@@ -212,36 +253,21 @@ mod tests {
     #[test]
     fn saved_endpoint_can_explicitly_live_handoff_for_surface_support() {
         assert_eq!(
-            remote_install_running_server_plan(
-                Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
-                true,
-                false,
-                false,
-                true,
-                true,
-                &ready(),
-                true,
-                true
-            ),
+            plan(&handoff(true, true, false, &ready()), true, true),
             RemoteInstallRunningServerPlan::LiveHandoff
         );
     }
 
     #[test]
     fn compatible_server_is_reused_even_when_readiness_is_blocked() {
-        let blocked = LiveHandoffReadiness {
-            state: LiveHandoffReadinessState::Blocked,
-            reason: Some("background_pool".into()),
-        };
+        let blocked = readiness(LiveHandoffReadinessState::Blocked, Some("background_pool"));
         assert_eq!(
             remote_install_running_server_plan(
                 Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
                 true,
                 true,
                 true,
-                true,
-                true,
-                &blocked,
+                &handoff(true, true, false, &blocked),
                 true,
                 true
             ),
@@ -251,31 +277,40 @@ mod tests {
 
     #[test]
     fn handoff_requires_preflight_capability_and_ready_state() {
-        let blocked = LiveHandoffReadiness {
-            state: LiveHandoffReadinessState::Blocked,
-            reason: Some("mixed_pty_ownership".into()),
-        };
-        let unknown = LiveHandoffReadiness {
-            state: LiveHandoffReadinessState::Unknown,
-            reason: Some("preflight_unavailable".into()),
-        };
+        let blocked = readiness(
+            LiveHandoffReadinessState::Blocked,
+            Some("mixed_pty_ownership"),
+        );
+        let unknown = readiness(
+            LiveHandoffReadinessState::Unknown,
+            Some("preflight_unavailable"),
+        );
         let ready = ready();
-        let unknown_without_reason = LiveHandoffReadiness::default();
+        let unknown_without_reason = readiness(LiveHandoffReadinessState::Unknown, None);
         let cases = [
             (
                 true,
                 false,
+                false,
                 &ready,
                 RemoteHandoffUnavailable::PreflightUnsupported,
             ),
-            (false, true, &ready, RemoteHandoffUnavailable::Unsupported),
+            (
+                false,
+                true,
+                false,
+                &ready,
+                RemoteHandoffUnavailable::Unsupported,
+            ),
             (
                 true,
                 true,
+                false,
                 &blocked,
                 RemoteHandoffUnavailable::Blocked(Some("mixed_pty_ownership".into())),
             ),
             (
+                true,
                 true,
                 true,
                 &unknown,
@@ -284,20 +319,15 @@ mod tests {
             (
                 true,
                 true,
+                true,
                 &unknown_without_reason,
                 RemoteHandoffUnavailable::Unknown(None),
             ),
         ];
-        for (live_handoff, preflight, readiness, expected) in cases {
+        for (live_handoff, preflight, mixed, readiness, expected) in cases {
             assert_eq!(
-                remote_install_running_server_plan(
-                    Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
-                    true,
-                    false,
-                    false,
-                    live_handoff,
-                    preflight,
-                    readiness,
+                plan(
+                    &handoff(live_handoff, preflight, mixed, readiness),
                     true,
                     true
                 ),
@@ -307,35 +337,82 @@ mod tests {
     }
 
     #[test]
-    fn explicit_handoff_never_falls_back_to_required_stop() {
+    fn mixed_handoff_requires_mixed_capability_and_target_unconfirmed_only() {
+        let target_unconfirmed = readiness(
+            LiveHandoffReadinessState::Unknown,
+            Some("target_unconfirmed"),
+        );
+        let legacy_mixed_blocked = readiness(
+            LiveHandoffReadinessState::Blocked,
+            Some("mixed_pty_ownership"),
+        );
+        let pool_blocked = readiness(LiveHandoffReadinessState::Blocked, Some("background_pool"));
+        let query_failed = readiness(LiveHandoffReadinessState::Unknown, Some("query_failed"));
+        let ready = ready();
+
+        // New capability plus the fixed unknown/target_unconfirmed gate.
         assert_eq!(
-            remote_install_running_server_plan(
-                Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
-                true,
-                false,
-                false,
-                true,
-                false,
-                &ready(),
+            plan(&handoff(true, true, true, &target_unconfirmed), true, true),
+            RemoteInstallRunningServerPlan::LiveHandoff
+        );
+        // Pure ready keeps the normal path even when the mixed capability is present.
+        assert_eq!(
+            plan(&handoff(true, true, true, &ready), true, true),
+            RemoteInstallRunningServerPlan::LiveHandoff
+        );
+        // Blocked mixed ownership is never allowed, even with the new capability.
+        assert_eq!(
+            plan(
+                &handoff(true, true, true, &legacy_mixed_blocked),
                 true,
                 true
             ),
+            RemoteInstallRunningServerPlan::HandoffUnavailable(RemoteHandoffUnavailable::Blocked(
+                Some("mixed_pty_ownership".into())
+            ))
+        );
+        assert_eq!(
+            plan(&handoff(true, true, true, &pool_blocked), true, true),
+            RemoteInstallRunningServerPlan::HandoffUnavailable(RemoteHandoffUnavailable::Blocked(
+                Some("background_pool".into())
+            ))
+        );
+        // Fault/unknown readiness must not be treated as mixed eligibility.
+        assert_eq!(
+            plan(&handoff(true, true, true, &query_failed), true, true),
+            RemoteInstallRunningServerPlan::HandoffUnavailable(RemoteHandoffUnavailable::Unknown(
+                Some("query_failed".into())
+            ))
+        );
+        // Without the new capability, old endpoint handling stays strict.
+        assert_eq!(
+            plan(&handoff(true, true, false, &target_unconfirmed), true, true),
+            RemoteInstallRunningServerPlan::HandoffUnavailable(RemoteHandoffUnavailable::Unknown(
+                Some("target_unconfirmed".into())
+            ))
+        );
+        assert_eq!(
+            plan(
+                &handoff(true, true, false, &legacy_mixed_blocked),
+                true,
+                true
+            ),
+            RemoteInstallRunningServerPlan::HandoffUnavailable(RemoteHandoffUnavailable::Blocked(
+                Some("mixed_pty_ownership".into())
+            ))
+        );
+    }
+
+    #[test]
+    fn explicit_handoff_never_falls_back_to_required_stop() {
+        assert_eq!(
+            plan(&handoff(true, false, false, &ready()), true, true),
             RemoteInstallRunningServerPlan::HandoffUnavailable(
                 RemoteHandoffUnavailable::PreflightUnsupported
             )
         );
         assert_eq!(
-            remote_install_running_server_plan(
-                Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
-                true,
-                false,
-                false,
-                true,
-                true,
-                &ready(),
-                false,
-                true
-            ),
+            plan(&handoff(true, true, false, &ready()), false, true),
             RemoteInstallRunningServerPlan::StopRequired(
                 RemoteServerRestartReason::SurfaceInterest
             )

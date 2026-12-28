@@ -141,6 +141,8 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         host_shutdown_intent: Default::default(),
         host_shutdown_probe: crate::platform::host_shutdown_in_progress,
         handoff_in_progress: false,
+        #[cfg(all(unix, herdr_pty_supervisor))]
+        pending_mixed_handoff: None,
         #[cfg(herdr_pty_supervisor)]
         recovered_batch: None,
         #[cfg(any(unix, herdr_pty_supervisor))]

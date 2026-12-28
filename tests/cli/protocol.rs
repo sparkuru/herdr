@@ -156,6 +156,243 @@ fn server_live_handoff_checks_capability_and_bypasses_protocol_guard() {
 }
 
 #[test]
+fn server_live_handoff_uses_mixed_method_only_for_unknown_target_unconfirmed() {
+    let base = unique_test_dir();
+    fs::create_dir_all(&base).unwrap();
+    let socket_path = base.join("herdr.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+
+    let server = thread::spawn(move || {
+        let (mut probe_stream, _) = listener.accept().unwrap();
+        let probe = read_fake_request(&mut probe_stream);
+        assert_eq!(probe["method"], "ping");
+        write_fake_response(
+            &mut probe_stream,
+            fake_pong(
+                &probe,
+                "0.7.1-compatible-build",
+                22,
+                serde_json::json!({
+                    "live_handoff": true,
+                    "live_handoff_preflight_v1": true,
+                    "live_handoff_mixed_v1": true
+                }),
+            ),
+        );
+
+        let (mut preflight_stream, _) = listener.accept().unwrap();
+        let preflight = read_fake_request(&mut preflight_stream);
+        assert_eq!(preflight["id"], "cli:server:live-handoff-preflight");
+        assert_eq!(preflight["method"], "server.live_handoff_preflight");
+        assert_eq!(preflight["params"], serde_json::json!({}));
+        write_fake_response(
+            &mut preflight_stream,
+            serde_json::json!({
+                "id": preflight["id"],
+                "result": {"state": "unknown", "reason": "target_unconfirmed"}
+            }),
+        );
+
+        let (mut handoff_stream, _) = listener.accept().unwrap();
+        let handoff = read_fake_request(&mut handoff_stream);
+        assert_eq!(handoff["id"], "cli:server:live-handoff");
+        assert_eq!(handoff["method"], "server.live_handoff_mixed");
+        assert_eq!(handoff["params"], serde_json::json!({}));
+        write_fake_response(
+            &mut handoff_stream,
+            serde_json::json!({
+                "id": handoff["id"],
+                "result": {"type": "ok"}
+            }),
+        );
+    });
+
+    let handoff = run_cli(&socket_path, &["server", "live-handoff"]);
+    assert!(
+        handoff.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&handoff.stderr)
+    );
+    server.join().unwrap();
+    cleanup_test_base(&base);
+}
+
+#[test]
+fn server_live_handoff_mixed_endpoint_error_never_falls_back_to_checked_or_stop() {
+    let base = unique_test_dir();
+    fs::create_dir_all(&base).unwrap();
+    let socket_path = base.join("herdr.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+
+    let server = thread::spawn(move || {
+        let (mut probe_stream, _) = listener.accept().unwrap();
+        let probe = read_fake_request(&mut probe_stream);
+        write_fake_response(
+            &mut probe_stream,
+            fake_pong(
+                &probe,
+                "0.7.1-compatible-build",
+                22,
+                serde_json::json!({
+                    "live_handoff_preflight_v1": true,
+                    "live_handoff_mixed_v1": true
+                }),
+            ),
+        );
+
+        let (mut preflight_stream, _) = listener.accept().unwrap();
+        let preflight = read_fake_request(&mut preflight_stream);
+        write_fake_response(
+            &mut preflight_stream,
+            serde_json::json!({
+                "id": preflight["id"],
+                "result": {"state": "unknown", "reason": "target_unconfirmed"}
+            }),
+        );
+
+        let (mut handoff_stream, _) = listener.accept().unwrap();
+        let handoff = read_fake_request(&mut handoff_stream);
+        assert_eq!(handoff["method"], "server.live_handoff_mixed");
+        write_fake_response(
+            &mut handoff_stream,
+            serde_json::json!({
+                "id": handoff["id"],
+                "error": {
+                    "code": "handoff_failed",
+                    "message": "mixed PTY handoff target is unsupported"
+                }
+            }),
+        );
+        wait_for_second_request(&listener)
+    });
+
+    let handoff = run_cli(&socket_path, &["server", "live-handoff"]);
+    assert_eq!(handoff.status.code(), Some(1));
+    let error: serde_json::Value = serde_json::from_slice(&handoff.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "handoff_failed");
+    assert_eq!(
+        error["error"]["message"],
+        "mixed PTY handoff target is unsupported"
+    );
+    let extra = server.join().unwrap();
+    assert!(
+        extra.is_none(),
+        "mixed failure sent a fallback request: {extra:?}"
+    );
+    cleanup_test_base(&base);
+}
+
+#[test]
+fn server_live_handoff_new_capability_ready_uses_checked_method() {
+    let base = unique_test_dir();
+    fs::create_dir_all(&base).unwrap();
+    let socket_path = base.join("herdr.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+
+    let server = thread::spawn(move || {
+        let (mut probe_stream, _) = listener.accept().unwrap();
+        let probe = read_fake_request(&mut probe_stream);
+        write_fake_response(
+            &mut probe_stream,
+            fake_pong(
+                &probe,
+                "0.7.1-compatible-build",
+                22,
+                serde_json::json!({
+                    "live_handoff_preflight_v1": true,
+                    "live_handoff_mixed_v1": true
+                }),
+            ),
+        );
+        let (mut preflight_stream, _) = listener.accept().unwrap();
+        let preflight = read_fake_request(&mut preflight_stream);
+        assert_eq!(preflight["method"], "server.live_handoff_preflight");
+        write_fake_response(
+            &mut preflight_stream,
+            serde_json::json!({
+                "id": preflight["id"],
+                "result": {"state": "ready", "reason": null}
+            }),
+        );
+        let (mut handoff_stream, _) = listener.accept().unwrap();
+        let handoff = read_fake_request(&mut handoff_stream);
+        assert_eq!(handoff["method"], "server.live_handoff_checked");
+        write_fake_response(
+            &mut handoff_stream,
+            serde_json::json!({
+                "id": handoff["id"],
+                "result": {"type": "ok"}
+            }),
+        );
+    });
+
+    let handoff = run_cli(&socket_path, &["server", "live-handoff"]);
+    assert!(
+        handoff.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&handoff.stderr)
+    );
+    server.join().unwrap();
+    cleanup_test_base(&base);
+}
+
+#[test]
+fn server_live_handoff_new_capability_preflight_failures_never_fallback() {
+    for preflight_response in [
+        serde_json::json!({"result": {"state": "blocked", "reason": "mixed_pty_ownership"}}),
+        serde_json::json!({"result": {"state": "unknown", "reason": "query_failed"}}),
+        serde_json::json!({"result": {}}),
+        serde_json::json!({"error": {"code": "failed", "message": "busy"}}),
+    ] {
+        let base = unique_test_dir();
+        fs::create_dir_all(&base).unwrap();
+        let socket_path = base.join("herdr.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+
+        let server_preflight_response = preflight_response.clone();
+        let server = thread::spawn(move || {
+            let (mut probe_stream, _) = listener.accept().unwrap();
+            let probe = read_fake_request(&mut probe_stream);
+            write_fake_response(
+                &mut probe_stream,
+                fake_pong(
+                    &probe,
+                    "0.7.1-compatible-build",
+                    22,
+                    serde_json::json!({
+                        "live_handoff_preflight_v1": true,
+                        "live_handoff_mixed_v1": true
+                    }),
+                ),
+            );
+            let (mut preflight_stream, _) = listener.accept().unwrap();
+            let preflight = read_fake_request(&mut preflight_stream);
+            assert_eq!(preflight["method"], "server.live_handoff_preflight");
+            let mut response = server_preflight_response.clone();
+            response["id"] = preflight["id"].clone();
+            write_fake_response(&mut preflight_stream, response);
+            wait_for_second_request(&listener)
+        });
+
+        let handoff = run_cli(&socket_path, &["server", "live-handoff"]);
+        assert_eq!(handoff.status.code(), Some(1), "{preflight_response}");
+        let error: serde_json::Value = serde_json::from_slice(&handoff.stderr).unwrap();
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("no handoff was attempted")),
+            "{preflight_response}: {error}"
+        );
+        let extra = server.join().unwrap();
+        assert!(
+            extra.is_none(),
+            "{preflight_response}: fallback request sent: {extra:?}"
+        );
+        cleanup_test_base(&base);
+    }
+}
+
+#[test]
 fn server_live_handoff_refuses_old_server_without_sending_unchecked_handoff() {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
@@ -225,6 +462,7 @@ fn status_json_reports_live_handoff_readiness_in_both_scopes() {
                     serde_json::json!({
                         "live_handoff": true,
                         "live_handoff_preflight_v1": true,
+                        "live_handoff_mixed_v1": true,
                         "detached_server_daemon": true
                     }),
                 ),
@@ -268,10 +506,71 @@ fn status_json_reports_live_handoff_readiness_in_both_scopes() {
         );
         assert_eq!(capabilities["live_handoff"], true);
         assert_eq!(capabilities["live_handoff_preflight_v1"], true);
+        assert_eq!(capabilities["live_handoff_mixed_v1"], true);
 
         server_thread.join().unwrap();
         cleanup_test_base(&base);
     }
+}
+
+#[test]
+fn status_reports_mixed_target_unconfirmed_without_starting_handoff() {
+    let base = unique_test_dir();
+    fs::create_dir_all(&base).unwrap();
+    let socket_path = base.join("herdr.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+
+    let server_thread = thread::spawn(move || {
+        let (mut ping_stream, _) = listener.accept().unwrap();
+        let ping = read_fake_request(&mut ping_stream);
+        write_fake_response(
+            &mut ping_stream,
+            fake_pong(
+                &ping,
+                "test",
+                CURRENT_PROTOCOL,
+                serde_json::json!({
+                    "live_handoff": true,
+                    "live_handoff_preflight_v1": true,
+                    "live_handoff_mixed_v1": true
+                }),
+            ),
+        );
+
+        let (mut preflight_stream, _) = listener.accept().unwrap();
+        let preflight = read_fake_request(&mut preflight_stream);
+        assert_eq!(preflight["method"], "server.live_handoff_preflight");
+        write_fake_response(
+            &mut preflight_stream,
+            serde_json::json!({
+                "id": preflight["id"],
+                "result": {"state": "unknown", "reason": "target_unconfirmed"}
+            }),
+        );
+        wait_for_second_request(&listener)
+    });
+
+    let output = run_cli(&socket_path, &["status", "server", "--json"]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["capabilities"]["live_handoff_mixed_v1"], true);
+    assert_eq!(
+        json["live_handoff_readiness"],
+        serde_json::json!({
+            "state": "unknown",
+            "reason": "target_unconfirmed"
+        })
+    );
+    let extra = server_thread.join().unwrap();
+    assert!(
+        extra.is_none(),
+        "status query sent an execution request: {extra:?}"
+    );
+    cleanup_test_base(&base);
 }
 
 #[test]
@@ -463,6 +762,7 @@ fn status_text_explains_live_handoff_capability_and_block_reason() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("live_handoff: yes\n"), "{text}");
     assert!(text.contains("live_handoff_preflight: yes\n"), "{text}");
+    assert!(text.contains("live_handoff_mixed: no\n"), "{text}");
     assert!(
         text.contains(
             "live_handoff_readiness: blocked (mixed_pty_ownership: live handoff cannot proceed for this session)\n"

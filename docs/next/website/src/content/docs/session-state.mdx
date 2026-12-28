@@ -196,14 +196,18 @@ herdr --remote workbox --handoff
 
 Check the current session with `herdr status` or `herdr --remote workbox status`. Add `--json` to read `server.live_handoff_readiness`. The local command `herdr status server --json` places `live_handoff_readiness` at the root. These checks do not start a server.
 
-The `live_handoff` capability describes platform support. Servers with `live_handoff_preflight_v1` also check the current session.
+The `live_handoff` capability describes platform support. Servers with `live_handoff_preflight_v1` also check the current session. The status checks are read-only: they report the current session condition and advertised capabilities without starting a replacement server or import process.
 
 | State | Meaning |
 | --- | --- |
 | `ready` | The current terminal bindings pass preflight. The server checks them again before disconnecting clients. Later steps can still fail. |
 | `blocked` | The `reason` identifies the obstacle. For example, `mixed_pty_ownership` means the session contains both directly managed and independently supervised terminals. |
-| `unknown` | The server is stopped, the server or remote CLI lacks preflight support, or the check failed or returned an invalid response. |
+| `unknown` | The server is stopped, the server or remote CLI lacks preflight support, the check failed or returned an invalid response, or a mixed session reports `target_unconfirmed` because the replacement binary is only verified at execution. |
 
-When replacement is necessary, `--handoff` proceeds only for a ready session. A refusal or failed attempt never triggers a fallback stop. If the connection drops during an attempt, check the running server again before retrying.
+On Linux x86_64, a session with both kinds of terminals can attempt live handoff if the server advertises `live_handoff_mixed_v1` and reports `unknown` with reason `target_unconfirmed`. The server checks the replacement process and all pane bindings before disconnecting clients. A legacy `mixed_pty_ownership` block still prevents handoff. Updating only the replacement binary cannot add this ability to an older running server.
+
+If completion is unconfirmed, check the running server and reconnect before retrying any work. The old server retains copies of the direct PTYs and waits for evidence that the new server controls every pane. Stopping it during this interval can end processes.
+
+When replacement is necessary, `--handoff` proceeds only for a ready session or a mixed session with this exact capability state. A refusal or failed attempt never triggers a fallback stop. If the connection drops during an attempt, check the running server again before retrying.
 
 Replacing the local executable manually does not stop a compatible running server. Plain `herdr --remote workbox` also keeps a compatible remote server running across version differences. Use `--handoff` when remote setup needs to replace a supported running server without losing its pane processes.

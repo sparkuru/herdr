@@ -1,3 +1,5 @@
+#[cfg(all(unix, herdr_pty_supervisor))]
+use std::collections::HashSet;
 #[cfg(unix)]
 use std::io::{self, Read, Write};
 #[cfg(unix)]
@@ -18,6 +20,18 @@ use tracing::{info, warn};
 
 #[cfg(any(unix, herdr_pty_supervisor))]
 const HANDOFF_VERSION: u32 = 1;
+/// Aligns with `reattach::MIXED_VERSION`; kept here for the Unix receiver.
+#[cfg(unix)]
+pub(crate) const MIXED_HANDOFF_VERSION: u32 = 3;
+#[cfg(all(unix, herdr_pty_supervisor))]
+mod mixed;
+#[cfg(all(unix, herdr_pty_supervisor))]
+pub(crate) use mixed::{
+    ack_matches_manifest, commit_record_matches, manifest_pane_identities,
+    read_mixed_commit_record, remove_mixed_commit_record, remove_mixed_pending_state,
+    report_mixed_owned, wait_mixed_owned, write_mixed_commit_record, write_mixed_pending_state,
+    MixedCommitRecord, MixedHandoffIsolation, MixedOwnedAck, MixedPendingState,
+};
 #[cfg(unix)]
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(unix)]
@@ -159,12 +173,7 @@ pub(crate) fn bind_listener(socket_path: &Path) -> io::Result<UnixListener> {
 }
 
 #[cfg(unix)]
-pub(crate) fn accept_and_validate_on(
-    listener: UnixListener,
-    socket_path: &Path,
-    token: &str,
-    manifest: &HandoffManifest,
-) -> io::Result<UnixStream> {
+fn accept_authenticated_import(listener: UnixListener, token: &str) -> io::Result<UnixStream> {
     let (mut stream, _) = accept_with_timeout(&listener, READY_TIMEOUT)?;
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(READY_TIMEOUT))?;
@@ -176,17 +185,55 @@ pub(crate) fn accept_and_validate_on(
             "handoff import token mismatch",
         ));
     }
+    Ok(stream)
+}
 
-    serde_json::to_writer(&mut stream, manifest).map_err(io::Error::other)?;
+#[cfg(unix)]
+pub(crate) fn accept_and_validate_on(
+    listener: UnixListener,
+    socket_path: &Path,
+    token: &str,
+    manifest: &HandoffManifest,
+) -> io::Result<UnixStream> {
+    let mut stream = accept_authenticated_import(listener, token)?;
+    send_manifest_and_wait_validated(&mut stream, socket_path, manifest)?;
+    Ok(stream)
+}
+
+#[cfg(unix)]
+pub(crate) fn send_manifest_and_wait_validated(
+    stream: &mut UnixStream,
+    socket_path: &Path,
+    manifest: &HandoffManifest,
+) -> io::Result<()> {
+    serde_json::to_writer(&mut *stream, manifest).map_err(io::Error::other)?;
     stream.write_all(b"\n")?;
     stream.flush()?;
 
     stream.set_read_timeout(Some(READY_TIMEOUT))?;
-    let validated = read_line_unbuffered(&mut stream)?;
+    let validated = read_line_unbuffered(&mut *stream)?;
     if validated.trim_end() != "validated" {
         return Err(io::Error::other("handoff import did not validate manifest"));
     }
     let _ = std::fs::remove_file(socket_path);
+    Ok(())
+}
+
+#[cfg(all(unix, herdr_pty_supervisor))]
+pub(crate) fn accept_mixed_import_probe(
+    listener: UnixListener,
+    socket_path: &Path,
+    token: &str,
+    expected_protocol: Option<u32>,
+    expected_version: Option<String>,
+) -> io::Result<UnixStream> {
+    let mut stream = accept_authenticated_import(listener, token)?;
+    if let Err(err) =
+        mixed::send_probe_and_read_hello(&mut stream, expected_protocol, expected_version)
+    {
+        let _ = std::fs::remove_file(socket_path);
+        return Err(err);
+    }
     Ok(stream)
 }
 
@@ -248,14 +295,37 @@ pub(crate) fn receive(socket_path: &Path, token: &str) -> io::Result<ReceivedHan
     stream.write_all(b"\n")?;
     stream.flush()?;
 
-    let manifest_line = read_line_unbuffered(&mut stream)?;
+    let first_line = read_line_unbuffered(&mut stream)?;
+    #[cfg(all(unix, herdr_pty_supervisor))]
+    let (manifest_line, probed_mixed) = if let Some(probe) = mixed::parse_probe_line(&first_line)? {
+        mixed::reply_to_probe(&mut stream, &probe)?;
+        (read_line_unbuffered(&mut stream)?, true)
+    } else {
+        (first_line, false)
+    };
+    #[cfg(not(all(unix, herdr_pty_supervisor)))]
+    let (manifest_line, probed_mixed): (String, bool) = (first_line, false);
     let manifest: HandoffManifest =
         serde_json::from_str(&manifest_line).map_err(io::Error::other)?;
     #[cfg(herdr_pty_supervisor)]
     let supervised = manifest.version == 2 && crate::platform::pty_supervisor::runtime::enabled();
     #[cfg(not(herdr_pty_supervisor))]
     let supervised = false;
-    if manifest.version != HANDOFF_VERSION && !supervised {
+    #[cfg(all(unix, herdr_pty_supervisor))]
+    let mixed_v3 = manifest.version == MIXED_HANDOFF_VERSION && mixed::mixed_v3_supported();
+    #[cfg(not(all(unix, herdr_pty_supervisor)))]
+    let mixed_v3 = false;
+    if probed_mixed && manifest.version != MIXED_HANDOFF_VERSION {
+        return Err(io::Error::other(
+            "mixed handoff probe requires a v3 manifest",
+        ));
+    }
+    if manifest.version == MIXED_HANDOFF_VERSION && !probed_mixed {
+        return Err(io::Error::other(
+            "mixed v3 handoff requires a successful target capability probe",
+        ));
+    }
+    if manifest.version != HANDOFF_VERSION && !supervised && !mixed_v3 {
         return Err(io::Error::other(format!(
             "unsupported handoff version {}",
             manifest.version
@@ -282,18 +352,66 @@ pub(crate) fn receive(socket_path: &Path, token: &str) -> io::Result<ReceivedHan
             crate::build_info::version()
         )));
     }
+    #[cfg(all(unix, herdr_pty_supervisor))]
+    if mixed_v3 {
+        validate_mixed_manifest_shape(&manifest)?;
+    }
     stream.write_all(b"validated\n")?;
     stream.flush()?;
-    let fds = if supervised {
+    #[cfg(all(unix, herdr_pty_supervisor))]
+    let direct_count = if mixed_v3 {
+        manifest.panes.len() - manifest.supervisors.len()
+    } else if supervised {
+        0
+    } else {
+        manifest.panes.len()
+    };
+    #[cfg(not(all(unix, herdr_pty_supervisor)))]
+    let direct_count = if supervised { 0 } else { manifest.panes.len() };
+    let fds = if direct_count == 0 && (supervised || mixed_v3) {
         Vec::new()
     } else {
-        recv_fds(&stream, manifest.panes.len())?
+        recv_fds(&stream, direct_count)?
     };
     Ok(ReceivedHandoff {
         manifest,
         fds,
         stream,
     })
+}
+
+#[cfg(all(unix, herdr_pty_supervisor))]
+fn validate_mixed_manifest_shape(manifest: &HandoffManifest) -> io::Result<()> {
+    let mut panes = HashSet::new();
+    for pane in &manifest.panes {
+        if !panes.insert(pane.pane_id) {
+            return Err(io::Error::other(
+                "mixed handoff manifest has duplicate pane records",
+            ));
+        }
+    }
+    if manifest.supervisors.len() > manifest.panes.len() {
+        return Err(io::Error::other(
+            "mixed handoff manifest has more tickets than panes",
+        ));
+    }
+    let mut tickets = HashSet::new();
+    for (pane_id, ticket) in &manifest.supervisors {
+        if !panes.contains(pane_id)
+            || !tickets.insert(*pane_id)
+            || ticket.pid == 0
+            || ticket.host_key().len() != 32
+            || !ticket
+                .host_key()
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(io::Error::other(
+                "mixed handoff manifest has an invalid supervisor ticket",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -608,6 +726,73 @@ mod tests {
             serde_json::from_slice(&encoded).expect("manifest should deserialize");
 
         assert_eq!(decoded.host_shutdown_intent, Some(intent));
+    }
+
+    #[cfg(all(unix, herdr_pty_supervisor))]
+    #[test]
+    fn mixed_manifest_shape_requires_unique_panes_and_mapped_tickets() {
+        let pane = |pane_id: u32, child_pid: u32| crate::handoff_runtime::HandoffRuntimeState {
+            pane_id,
+            child_pid,
+            rows: 24,
+            cols: 80,
+            cell_width_px: 0,
+            cell_height_px: 0,
+            keyboard_protocol_flags: 0,
+            keyboard_protocol_ansi: None,
+            input_state: None,
+            terminal_title: None,
+            initial_history_ansi: None,
+            agent_state: None,
+            program_status: None,
+        };
+        let ticket: crate::platform::pty_supervisor::runtime::Ticket =
+            serde_json::from_value(serde_json::json!({
+                "name": "0123456789abcdef0123456789abcdef",
+                "instance": vec![1u8; 16],
+                "pid": 11,
+                "generation": 2,
+                "cursor": 4,
+            }))
+            .expect("ticket");
+        let mut manifest = manifest_for(
+            empty_snapshot(),
+            vec![pane(1, 10), pane(2, 11)],
+            None,
+            None,
+            None,
+            None,
+        );
+        manifest.version = MIXED_HANDOFF_VERSION;
+        manifest.supervisors.insert(2, ticket);
+        validate_mixed_manifest_shape(&manifest).expect("valid mixed shape");
+
+        let mut duplicate = manifest_for(
+            empty_snapshot(),
+            vec![pane(1, 10), pane(1, 11)],
+            None,
+            None,
+            None,
+            None,
+        );
+        duplicate.version = MIXED_HANDOFF_VERSION;
+        assert!(validate_mixed_manifest_shape(&duplicate).is_err());
+
+        let mut unmapped =
+            manifest_for(empty_snapshot(), vec![pane(1, 10)], None, None, None, None);
+        unmapped.version = MIXED_HANDOFF_VERSION;
+        unmapped.supervisors.insert(
+            2,
+            serde_json::from_value(serde_json::json!({
+                "name": "0123456789abcdef0123456789abcdef",
+                "instance": vec![1u8; 16],
+                "pid": 11,
+                "generation": 2,
+                "cursor": 4,
+            }))
+            .expect("ticket"),
+        );
+        assert!(validate_mixed_manifest_shape(&unmapped).is_err());
     }
 
     #[test]

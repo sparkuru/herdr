@@ -439,6 +439,7 @@ fn remote_status_is_read_only_and_uses_the_requested_session() {
     );
     assert!(text.contains("live_handoff: no\n"), "{text}");
     assert!(text.contains("live_handoff_preflight: no\n"), "{text}");
+    assert!(text.contains("live_handoff_mixed: no\n"), "{text}");
     assert!(
         text.contains(
             "live_handoff_readiness: unknown (unsupported: live handoff readiness could not be confirmed)\n"
@@ -448,7 +449,7 @@ fn remote_status_is_read_only_and_uses_the_requested_session() {
     assert!(!text.contains('\x1b'));
     assert!(!text.contains("workspace_files:"));
 
-    let blocked_status = r#"{"client":{"version":"0.9.5","endpoint_protocol_generation":1},"server":{"running":true,"version":"test","capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true,"endpoint_protocol_generation":1,"workspace_files":{"files":true,"preview":true,"git":true,"search":false}},"live_handoff_readiness":{"state":"blocked","reason":"background_pool"}}}"#;
+    let blocked_status = r#"{"client":{"version":"0.9.5","endpoint_protocol_generation":1},"server":{"running":true,"version":"test","capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true,"live_handoff_mixed_v1":true,"endpoint_protocol_generation":1,"workspace_files":{"files":true,"preview":true,"git":true,"search":false}},"live_handoff_readiness":{"state":"blocked","reason":"background_pool"}}}"#;
     let blocked = query("new", blocked_status, &["--json"]);
     assert!(blocked.status.success(), "{blocked:?}");
     let json: serde_json::Value = serde_json::from_slice(&blocked.stdout).unwrap();
@@ -464,11 +465,16 @@ fn remote_status_is_read_only_and_uses_the_requested_session() {
         true
     );
     assert_eq!(json["server"]["capabilities"]["live_handoff"], true);
+    assert_eq!(
+        json["server"]["capabilities"]["live_handoff_mixed_v1"],
+        true
+    );
     let text = query("new", blocked_status, &[]);
     assert!(text.status.success(), "{text:?}");
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(text.contains("live_handoff: yes\n"), "{text}");
     assert!(text.contains("live_handoff_preflight: yes\n"), "{text}");
+    assert!(text.contains("live_handoff_mixed: yes\n"), "{text}");
     assert!(
         text.contains(
             "live_handoff_readiness: blocked (background_pool: live handoff cannot proceed for this session)\n"
@@ -928,6 +934,82 @@ fn machine_setup_explicit_handoff_blocked_session_reports_reason_without_stop() 
         "{}",
         result.output
     );
+}
+
+#[test]
+fn machine_setup_explicit_handoff_mixed_capability_attempts_handoff_without_stop_fallback() {
+    let server_status = r#"{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true,"live_handoff_mixed_v1":true,"detached_server_daemon":true},"live_handoff_readiness":{"state":"unknown","reason":"target_unconfirmed"}}"#;
+    let result = setup_options(
+        "new",
+        "y\ny\n",
+        true,
+        false,
+        SetupOptions {
+            server_status: Some(server_status),
+            ..Default::default()
+        },
+    );
+    assert!(!result.success, "{}", result.output);
+    assert_eq!(result.prompts, 0, "{}", result.output);
+    assert_eq!(result.actions, "handoff\n", "{}", result.output);
+    assert_eq!(result.command_order, "single\n", "{}", result.output);
+    assert!(
+        result.output.contains("remote live handoff failed"),
+        "{}",
+        result.output
+    );
+    assert!(
+        result.output.contains("no stop request was sent afterward"),
+        "{}",
+        result.output
+    );
+    assert!(
+        !result
+            .output
+            .contains("This stops active remote pane processes"),
+        "{}",
+        result.output
+    );
+}
+
+#[test]
+fn machine_setup_explicit_handoff_mixed_capability_keeps_other_blockers_and_old_endpoint_safe() {
+    for server_status in [
+        r#"{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true,"live_handoff_mixed_v1":true,"detached_server_daemon":true},"live_handoff_readiness":{"state":"blocked","reason":"mixed_pty_ownership"}}"#,
+        r#"{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true,"live_handoff_mixed_v1":true,"detached_server_daemon":true},"live_handoff_readiness":{"state":"blocked","reason":"background_pool"}}"#,
+        r#"{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true,"detached_server_daemon":true},"live_handoff_readiness":{"state":"unknown","reason":"target_unconfirmed"}}"#,
+        r#"{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true,"live_handoff_mixed_v1":true,"detached_server_daemon":true},"live_handoff_readiness":{"state":"unknown","reason":"query_failed"}}"#,
+        r#"{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true,"live_handoff_mixed_v1":true,"detached_server_daemon":true},"live_handoff_readiness":{"state":"unknown","reason":null}}"#,
+    ] {
+        let result = setup_options(
+            "new",
+            "y\n",
+            true,
+            false,
+            SetupOptions {
+                server_status: Some(server_status),
+                ..Default::default()
+            },
+        );
+        assert!(!result.success, "{}", result.output);
+        assert_eq!(result.prompts, 0, "{}", result.output);
+        assert!(result.actions.is_empty(), "{}", result.output);
+        assert_eq!(result.command_order, "single\n", "{}", result.output);
+        assert!(
+            result
+                .output
+                .contains("was left untouched and was not stopped"),
+            "{}",
+            result.output
+        );
+        assert!(
+            !result
+                .output
+                .contains("This stops active remote pane processes"),
+            "{}",
+            result.output
+        );
+    }
 }
 
 #[test]

@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(unix)]
+mod mixed;
+
 /// Run the headless server. This is the entry point called from main.rs.
 pub fn run_server() -> io::Result<()> {
     let launcher_warning = crate::platform::leave_launcher_job();
@@ -225,22 +228,31 @@ fn run_handoff_import_server(socket_path: &Path, token: &str) -> io::Result<()> 
     let (api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
     let event_hub = api::EventHub::default();
     let server_stop = crate::server::shutdown::ServerStop::default();
+    let handoff_version = received.manifest.version;
+    #[cfg(all(unix, herdr_pty_supervisor))]
+    let mixed_v3 = handoff_version == reattach::MIXED_VERSION;
+    #[cfg(not(all(unix, herdr_pty_supervisor)))]
+    let mixed_v3 = false;
+    #[cfg(not(all(unix, herdr_pty_supervisor)))]
+    let _ = (handoff_version, mixed_v3);
 
-    #[cfg(herdr_pty_supervisor)]
-    if received.manifest.version == reattach::VERSION {
+    #[cfg(all(unix, herdr_pty_supervisor))]
+    if mixed_v3 {
+        let direct_fds = std::mem::take(&mut received.fds);
+        received.fds = reattach::prepare_mixed(&mut received.manifest, direct_fds)?;
+    } else if handoff_version == reattach::VERSION {
         received.fds = reattach::prepare(&mut received.manifest, false)?;
     }
-    let mut imports = HashMap::new();
-    for (pane, fd) in received.manifest.panes.into_iter().zip(received.fds) {
-        let pane_id = pane.pane_id;
-        imports.insert(
-            pane_id,
-            crate::handoff_runtime::ImportedHandoffRuntime {
-                master_fd: fd,
-                state: pane,
-            },
-        );
-    }
+    #[cfg(all(unix, herdr_pty_supervisor))]
+    let mixed_panes = if mixed_v3 {
+        Some(crate::server::handoff::manifest_pane_identities(
+            &received.manifest,
+        ))
+    } else {
+        None
+    };
+    let received_fds = std::mem::take(&mut received.fds);
+    let mut imports = mixed::build_imports(&mut received.manifest, received_fds)?;
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -256,6 +268,7 @@ fn run_handoff_import_server(socket_path: &Path, token: &str) -> io::Result<()> 
             &received.manifest.snapshot,
             &mut imports,
         )?;
+        mixed::ensure_imports_consumed(&imports)?;
         crate::server::handoff::report_restored(&mut received.stream)?;
         if std::env::var("HERDR_TEST_HANDOFF_IMPORT_FAIL").as_deref() == Ok("after_restored") {
             return Err(io::Error::other(
@@ -285,7 +298,9 @@ fn run_handoff_import_server(socket_path: &Path, token: &str) -> io::Result<()> 
             .set(received.manifest.host_shutdown_intent);
         crate::server::handoff::report_ready(&mut received.stream)?;
         #[cfg(herdr_pty_supervisor)]
-        if received.manifest.version == reattach::VERSION {
+        let mut mixed_targets = HashMap::new();
+        #[cfg(herdr_pty_supervisor)]
+        if handoff_version == reattach::VERSION || mixed_v3 {
             use std::io::Write;
             let targets = server
                 .app
@@ -294,23 +309,88 @@ fn run_handoff_import_server(socket_path: &Path, token: &str) -> io::Result<()> 
                 .filter_map(|r| r.supervisor())
                 .map(|link| link.standby())
                 .collect::<io::Result<HashMap<_, _>>>()?;
+            if mixed_v3 {
+                mixed_targets = targets.clone();
+            }
             serde_json::to_writer(&mut received.stream, &targets).map_err(io::Error::other)?;
             received.stream.write_all(b"\n")?;
         }
         crate::server::handoff::wait_committed(&mut received.stream)?;
         #[cfg(herdr_pty_supervisor)]
-        for runtime in server.app.terminal_runtimes.values() {
-            if let Some(link) = runtime.supervisor() {
-                link.claim()?;
+        if mixed_v3 {
+            #[cfg(unix)]
+            mixed::claim_supervisors(&server, &received.manifest, &mixed_targets)?;
+        } else {
+            for runtime in server.app.terminal_runtimes.values() {
+                if let Some(link) = runtime.supervisor() {
+                    link.claim()?;
+                }
             }
         }
         server.app.assume_handoff_ownership();
         server.app.unpause_handoff_readers();
         server.pending_handoff_repaint_nudge = true;
-        if std::env::var("HERDR_TEST_HANDOFF_IMPORT_FAIL").as_deref() == Ok("lost_owned") {
+        #[cfg(all(unix, herdr_pty_supervisor))]
+        if mixed_v3 {
+            let panes = mixed_panes
+                .clone()
+                .ok_or_else(|| io::Error::other("missing mixed handoff pane identities"))?;
+            let record = crate::server::handoff::MixedCommitRecord {
+                handoff: token.to_owned(),
+                destination_pid: std::process::id(),
+                ready: true,
+                panes: panes.clone(),
+            };
+            let fault = std::env::var("HERDR_TEST_HANDOFF_IMPORT_FAIL").ok();
+            if fault.as_deref() == Some("late_owned") {
+                let _ = received.stream.shutdown(std::net::Shutdown::Both);
+                let late = record;
+                if let Err(err) = std::thread::Builder::new()
+                    .name("herdr-handoff-late-record".into())
+                    .spawn(move || {
+                        std::thread::sleep(Duration::from_secs(8));
+                        if let Err(err) =
+                            crate::server::handoff::write_mixed_commit_record(&late)
+                        {
+                            tracing::warn!(
+                                %err,
+                                "failed to write delayed mixed handoff commit evidence"
+                            );
+                        }
+                    })
+                {
+                    warn!(%err, "could not start delayed mixed handoff evidence writer");
+                }
+            } else {
+                if let Err(err) = crate::server::handoff::write_mixed_commit_record(&record) {
+                    warn!(%err, "failed to persist mixed handoff commit evidence");
+                }
+                if fault.as_deref() == Some("lost_owned") {
+                    let _ = received.stream.shutdown(std::net::Shutdown::Both);
+                } else {
+                    let ack = crate::server::handoff::MixedOwnedAck {
+                        handoff: token.to_owned(),
+                        panes,
+                    };
+                    if let Err(err) =
+                        crate::server::handoff::report_mixed_owned(&mut received.stream, &ack)
+                    {
+                        warn!(err = %err, "failed to report mixed handoff ownership; continuing as owner");
+                    }
+                }
+            }
+        } else if std::env::var("HERDR_TEST_HANDOFF_IMPORT_FAIL").as_deref() == Ok("lost_owned") {
             let _ = received.stream.shutdown(std::net::Shutdown::Both);
         } else if let Err(err) = crate::server::handoff::report_owned(&mut received.stream) {
             warn!(err = %err, "failed to report handoff ownership; continuing as owner");
+        }
+        #[cfg(not(all(unix, herdr_pty_supervisor)))]
+        {
+            if std::env::var("HERDR_TEST_HANDOFF_IMPORT_FAIL").as_deref() == Ok("lost_owned") {
+                let _ = received.stream.shutdown(std::net::Shutdown::Both);
+            } else if let Err(err) = crate::server::handoff::report_owned(&mut received.stream) {
+                warn!(err = %err, "failed to report handoff ownership; continuing as owner");
+            }
         }
         #[cfg(herdr_pty_supervisor)]
         if let Err(err) = crate::server::batch::active::register() {

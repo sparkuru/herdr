@@ -19,6 +19,8 @@ pub(super) const REASON_MISSING_MAPPING: &str = "missing_mapping";
 pub(super) const REASON_DUPLICATE_MAPPING: &str = "duplicate_mapping";
 #[cfg(unix)]
 pub(super) const REASON_HANDOFF_IN_PROGRESS: &str = "handoff_in_progress";
+#[cfg(unix)]
+pub(super) const REASON_TARGET_UNCONFIRMED: &str = "target_unconfirmed";
 
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -33,29 +35,65 @@ pub(super) struct LiveHandoffObservations {
 
 #[cfg(unix)]
 impl LiveHandoffObservations {
-    pub(super) fn readiness(&self) -> LiveHandoffReadiness {
+    fn blockers_present(&self) -> Option<LiveHandoffReadiness> {
         if self.background_pool {
-            return LiveHandoffReadiness::blocked(REASON_BACKGROUND_POOL);
+            return Some(LiveHandoffReadiness::blocked(REASON_BACKGROUND_POOL));
         }
         if self.duplicate_mapping {
-            return LiveHandoffReadiness::blocked(REASON_DUPLICATE_MAPPING);
+            return Some(LiveHandoffReadiness::blocked(REASON_DUPLICATE_MAPPING));
         }
         if self.missing_mapping {
-            return LiveHandoffReadiness::blocked(REASON_MISSING_MAPPING);
+            return Some(LiveHandoffReadiness::blocked(REASON_MISSING_MAPPING));
         }
         if self.unbound_terminal {
-            return LiveHandoffReadiness::blocked(REASON_UNBOUND_TERMINAL);
+            return Some(LiveHandoffReadiness::blocked(REASON_UNBOUND_TERMINAL));
         }
-        if self.direct_terminals > 0 && self.supervised_terminals > 0 {
+        None
+    }
+
+    fn is_mixed(&self) -> bool {
+        self.direct_terminals > 0 && self.supervised_terminals > 0
+    }
+
+    /// Legacy v1/v2 requests keep rejecting mixed ownership.
+    pub(super) fn readiness(&self) -> LiveHandoffReadiness {
+        if let Some(blocked) = self.blockers_present() {
+            return blocked;
+        }
+        if self.is_mixed() {
             return LiveHandoffReadiness::blocked(REASON_MIXED_PTY_OWNERSHIP);
+        }
+        LiveHandoffReadiness::ready()
+    }
+
+    /// Read-only preflight. Mixed session shape is eligible for v3, but the
+    /// target build and support are only proven by the actual import child
+    /// during execution, so the status stays explicitly unconfirmed here.
+    pub(super) fn session_readiness(&self) -> LiveHandoffReadiness {
+        if let Some(blocked) = self.blockers_present() {
+            return blocked;
+        }
+        if self.is_mixed() {
+            return LiveHandoffReadiness::unknown(REASON_TARGET_UNCONFIRMED);
+        }
+        LiveHandoffReadiness::ready()
+    }
+
+    /// Execution readiness for the mixed v3 path. Mixed ownership is allowed;
+    /// target support is checked separately over the private channel.
+    pub(super) fn execution_readiness(&self) -> LiveHandoffReadiness {
+        if let Some(blocked) = self.blockers_present() {
+            return blocked;
         }
         LiveHandoffReadiness::ready()
     }
 }
 
 #[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LiveHandoffPlan {
     pub(super) pane_by_terminal: HashMap<crate::terminal::TerminalId, u32>,
+    pub(super) ownership_by_terminal: HashMap<crate::terminal::TerminalId, bool>,
 }
 
 #[cfg(unix)]
@@ -70,6 +108,9 @@ pub(super) fn live_handoff_refusal_message(readiness: &LiveHandoffReadiness) -> 
         }
         Some(REASON_UNSUPPORTED_PLATFORM) => "live handoff is only supported on Unix",
         Some(REASON_HANDOFF_IN_PROGRESS) => "server is already stopping or transferring",
+        Some(REASON_TARGET_UNCONFIRMED) => {
+            "mixed PTY handoff is eligible but the target build is not confirmed"
+        }
         _ => "live handoff is blocked for this session",
     };
     match readiness.reason.as_deref() {
@@ -86,14 +127,39 @@ impl HeadlessServer {
 
     #[cfg(unix)]
     pub(super) fn live_handoff_readiness(&self) -> LiveHandoffReadiness {
-        match self.live_handoff_plan() {
-            Ok(_) => LiveHandoffReadiness::ready(),
-            Err(readiness) => readiness,
+        if self.handoff_in_progress
+            || self.shutting_down
+            || self.app.state.should_quit
+            || self.server_stop.is_requested()
+            || self.host_shutdown_requested()
+        {
+            return LiveHandoffReadiness::blocked(REASON_HANDOFF_IN_PROGRESS);
         }
+        let (observations, _, _) = self.live_handoff_observations();
+        observations.session_readiness()
     }
 
     #[cfg(unix)]
     pub(super) fn live_handoff_plan(&self) -> Result<LiveHandoffPlan, LiveHandoffReadiness> {
+        self.live_handoff_plan_with(false)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn mixed_live_handoff_plan(&self) -> Result<LiveHandoffPlan, LiveHandoffReadiness> {
+        let plan = self.live_handoff_plan_with(true)?;
+        let has_supervised = plan.ownership_by_terminal.values().any(|value| *value);
+        let has_direct = plan.ownership_by_terminal.values().any(|value| !*value);
+        if !has_supervised || !has_direct {
+            return Err(LiveHandoffReadiness::blocked(REASON_MIXED_PTY_OWNERSHIP));
+        }
+        Ok(plan)
+    }
+
+    #[cfg(unix)]
+    fn live_handoff_plan_with(
+        &self,
+        allow_mixed: bool,
+    ) -> Result<LiveHandoffPlan, LiveHandoffReadiness> {
         if self.shutting_down
             || self.app.state.should_quit
             || self.server_stop.is_requested()
@@ -102,12 +168,20 @@ impl HeadlessServer {
         {
             return Err(LiveHandoffReadiness::blocked(REASON_HANDOFF_IN_PROGRESS));
         }
-        let (observations, pane_by_terminal) = self.live_handoff_observations();
-        let readiness = observations.readiness();
+        let (observations, pane_by_terminal, ownership_by_terminal) =
+            self.live_handoff_observations();
+        let readiness = if allow_mixed {
+            observations.execution_readiness()
+        } else {
+            observations.readiness()
+        };
         if readiness.state != LiveHandoffReadinessState::Ready {
             return Err(readiness);
         }
-        Ok(LiveHandoffPlan { pane_by_terminal })
+        Ok(LiveHandoffPlan {
+            pane_by_terminal,
+            ownership_by_terminal,
+        })
     }
 
     #[cfg(unix)]
@@ -116,12 +190,14 @@ impl HeadlessServer {
     ) -> (
         LiveHandoffObservations,
         HashMap<crate::terminal::TerminalId, u32>,
+        HashMap<crate::terminal::TerminalId, bool>,
     ) {
         let mut observations = LiveHandoffObservations {
             background_pool: !self.app.state.pool_routes.is_empty(),
             ..LiveHandoffObservations::default()
         };
         let mut pane_by_terminal = HashMap::new();
+        let mut ownership_by_terminal = HashMap::new();
         for workspace in &self.app.state.workspaces {
             for tab in &workspace.tabs {
                 for (pane_id, pane) in &tab.panes {
@@ -155,16 +231,19 @@ impl HeadlessServer {
             #[cfg(herdr_pty_supervisor)]
             if runtime.supervisor().is_some() {
                 observations.supervised_terminals += 1;
+                ownership_by_terminal.insert(terminal_id.clone(), true);
             } else {
                 observations.direct_terminals += 1;
+                ownership_by_terminal.insert(terminal_id.clone(), false);
             }
             #[cfg(not(herdr_pty_supervisor))]
             {
                 let _ = runtime;
                 observations.direct_terminals += 1;
+                ownership_by_terminal.insert(terminal_id.clone(), false);
             }
         }
-        (observations, pane_by_terminal)
+        (observations, pane_by_terminal, ownership_by_terminal)
     }
 }
 
@@ -236,6 +315,26 @@ mod tests {
     }
 
     #[test]
+    fn mixed_session_reports_target_unconfirmed_and_legacy_plan_blocks_it() {
+        let mixed = LiveHandoffObservations {
+            direct_terminals: 1,
+            supervised_terminals: 1,
+            ..LiveHandoffObservations::default()
+        };
+        assert_eq!(
+            mixed.readiness(),
+            LiveHandoffReadiness::blocked(REASON_MIXED_PTY_OWNERSHIP)
+        );
+        assert_eq!(
+            mixed.session_readiness(),
+            LiveHandoffReadiness::unknown(REASON_TARGET_UNCONFIRMED)
+        );
+        assert_eq!(mixed.execution_readiness(), LiveHandoffReadiness::ready());
+        assert!(live_handoff_refusal_message(&mixed.session_readiness())
+            .contains(REASON_TARGET_UNCONFIRMED));
+    }
+
+    #[test]
     fn background_pool_takes_precedence_over_other_blockers() {
         let observations = LiveHandoffObservations {
             background_pool: true,
@@ -247,6 +346,14 @@ mod tests {
         };
         assert_eq!(
             observations.readiness().reason.as_deref(),
+            Some(REASON_BACKGROUND_POOL)
+        );
+        assert_eq!(
+            observations.session_readiness().reason.as_deref(),
+            Some(REASON_BACKGROUND_POOL)
+        );
+        assert_eq!(
+            observations.execution_readiness().reason.as_deref(),
             Some(REASON_BACKGROUND_POOL)
         );
     }

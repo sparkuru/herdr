@@ -425,6 +425,14 @@ fn print_server_status_body(server: &ServerRuntimeStatus, indent: &str, socket: 
                 )
             );
             println!(
+                "{indent}live_handoff_mixed: {}",
+                yes_no(
+                    capabilities
+                        .as_ref()
+                        .map(|capabilities| capabilities.live_handoff_mixed_v1)
+                )
+            );
+            println!(
                 "{indent}live_handoff_readiness: {}",
                 format_live_handoff_readiness(live_handoff_readiness)
             );
@@ -444,6 +452,7 @@ fn print_server_status_body(server: &ServerRuntimeStatus, indent: &str, socket: 
             println!("{indent}status: not running");
             println!("{indent}live_handoff: unknown");
             println!("{indent}live_handoff_preflight: unknown");
+            println!("{indent}live_handoff_mixed: unknown");
             println!(
                 "{indent}live_handoff_readiness: {}",
                 format_live_handoff_readiness(&readiness)
@@ -581,6 +590,7 @@ struct ServerCapabilitiesJson {
     deferred_handoff_v1: bool,
     live_handoff: bool,
     live_handoff_preflight_v1: bool,
+    live_handoff_mixed_v1: bool,
     detached_server_daemon: bool,
     endpoint_protocol_generation: Option<u32>,
     surface_interest: bool,
@@ -633,6 +643,7 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
                     deferred_handoff_v1: capabilities.deferred_handoff_v1,
                     live_handoff: capabilities.live_handoff,
                     live_handoff_preflight_v1: capabilities.live_handoff_preflight_v1,
+                    live_handoff_mixed_v1: capabilities.live_handoff_mixed_v1,
                     detached_server_daemon: capabilities.detached_server_daemon,
                     endpoint_protocol_generation: capabilities.endpoint_protocol_generation,
                     surface_interest: capabilities.surface_interest,
@@ -727,6 +738,7 @@ mod tests {
             deferred_handoff_v1: false,
             live_handoff: true,
             live_handoff_preflight_v1: preflight,
+            live_handoff_mixed_v1: false,
             detached_server_daemon: true,
             endpoint_protocol_generation: None,
             surface_interest: true,
