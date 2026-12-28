@@ -1,0 +1,1 @@
+先以五路 catrice 并行，随后单独派 sample 负责样例绘制与命中。runtime 负责 Linux helper 及替换回归，config 负责主题配置和 app，picker 负责主题设置交互，canvas 负责客户端空态，notice 负责端点错误引导。MA 核对跨层边界和兼容性、文档、远端 Linux 验证、原生验收与归档。保护 theme_mode_palette_contract、settings、space_colors、client shell geometry、PTY supervisor、handoff 和 endpoint 兼容测试。遵守远端开发、无本地构建。当前工作树含已验收未提交主题改动，须保留。

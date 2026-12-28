@@ -1532,12 +1532,22 @@ impl RemoteBrowser {
         if self.mode == Mode::Search {
             return;
         }
-        if self.mode == Mode::Files
-            && self.rows.is_empty()
-            && self.empty_folders.contains("")
-            && area.height >= 4
-        {
-            line(buffer, 2, "Empty directory", muted);
+        let mut centered_no_pane = false;
+        if self.mode == Mode::Files && self.rows.is_empty() && area.height >= 4 {
+            let text = if self.empty_folders.contains("") {
+                Some("Empty directory")
+            } else if self.root.is_empty() && self.message.as_deref() == Some("No active pane") {
+                centered_no_pane = true;
+                Some("No active pane")
+            } else {
+                None
+            };
+            if let Some(text) = text {
+                let width = UnicodeWidthStr::width(text).min(area.width as usize) as u16;
+                let x = area.x + (area.width - width) / 2;
+                let y = area.y + area.height / 2;
+                buffer.set_stringn(x, y, text, usize::from(width), muted);
+            }
         }
         let bottom = area.height - 1;
         if self.transfers.editing() {
@@ -1562,12 +1572,14 @@ impl RemoteBrowser {
                 self.draw_transfer_bar(buffer, palette, normal);
             }
             if let Some(message) = self.message.as_ref().filter(|_| !bar || area.height >= 5) {
-                line(
-                    buffer,
-                    bottom - u16::from(bar),
-                    message,
-                    normal.fg(palette.yellow),
-                );
+                if !(centered_no_pane && message == "No active pane") {
+                    line(
+                        buffer,
+                        bottom - u16::from(bar),
+                        message,
+                        normal.fg(palette.yellow),
+                    );
+                }
             }
         }
         if let Some(menu) = &self.menu {

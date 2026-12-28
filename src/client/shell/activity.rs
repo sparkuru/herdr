@@ -70,15 +70,19 @@ pub(super) fn render_activity(
     snapshot: Option<&ClientShellSnapshot>,
     hover: Option<usize>,
 ) {
+    let palette = &config.palette;
+    let chrome_bg =
+        super::space_colors::resolved_sidebar_bg_color(palette, config.space_color_host);
+    let frame_fg = super::space_colors::protect_foreground(palette.overlay0, chrome_bg, 3.0);
+    let inactive_fg = super::space_colors::protect_foreground(palette.overlay1, chrome_bg, 3.0);
     if layout.content != buffer.area {
-        render_frame(buffer, layout, Style::default().fg(config.palette.overlay0));
+        render_frame(buffer, layout, Style::default().fg(frame_fg));
     }
     let area = layout.activity;
     if area.is_empty() {
         return;
     }
     hits.activity = area;
-    let palette = &config.palette;
     render::render_sidebar_background(buffer, area, palette);
     let native = !layout.sidebar.is_empty();
     let dock = !layout.dock_surface.is_empty();
@@ -114,7 +118,7 @@ pub(super) fn render_activity(
             buffer.set_style(rect, style);
             style
         } else {
-            Style::default().fg(palette.overlay1)
+            Style::default().bg(palette.sidebar_bg).fg(inactive_fg)
         };
         let style = if hover == Some(index) && active[index] {
             style.add_modifier(Modifier::UNDERLINED)

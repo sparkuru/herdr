@@ -474,7 +474,7 @@ fn kitty_graphics_cleanup_deletes_tracked_images_not_all_images() {
 fn write_host_terminal_appearance_query_emits_mode_2031_query() {
     let mut output = Vec::new();
     write_host_terminal_appearance_query(&mut output).unwrap();
-    assert_eq!(output, b"\x1b[?996n");
+    assert_eq!(output, b"\x1b[?996n\x1b]11;?\x1b\\");
 }
 
 #[test]

@@ -207,6 +207,7 @@ pub struct ToastConfig {
 #[serde(default)]
 pub struct HerdrToastConfig {
     pub position: ToastHerdrPosition,
+    pub duration_seconds: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -1264,6 +1265,7 @@ impl Default for HerdrToastConfig {
     fn default() -> Self {
         Self {
             position: ToastHerdrPosition::BottomRight,
+            duration_seconds: 0,
         }
     }
 }
@@ -1274,6 +1276,13 @@ impl Default for ClipboardToastConfig {
             enabled: true,
             position: ToastClipboardPosition::BottomCenter,
         }
+    }
+}
+
+pub(crate) fn normalize_herdr_toast_duration_seconds(value: u64) -> u64 {
+    match value {
+        0 | 3 | 5 | 10 => value,
+        _ => 0,
     }
 }
 
@@ -1305,10 +1314,12 @@ impl<'de> Deserialize<'de> for ToastConfig {
                 "ui.toast.delay_seconds must be between 0 and {MAX_TOAST_DELAY_SECONDS}"
             )));
         }
+        let mut herdr = raw.herdr;
+        herdr.duration_seconds = normalize_herdr_toast_duration_seconds(herdr.duration_seconds);
         Ok(Self {
             delivery,
             delay_seconds,
-            herdr: raw.herdr,
+            herdr,
             clipboard: raw.clipboard,
         })
     }
@@ -1891,6 +1902,7 @@ position = "top-center"
         assert_eq!(config.ui.toast.delivery, ToastDelivery::Terminal);
         assert_eq!(config.ui.toast.delay_seconds, 2);
         assert_eq!(config.ui.toast.herdr.position, ToastHerdrPosition::TopLeft);
+        assert_eq!(config.ui.toast.herdr.duration_seconds, 0);
         assert!(!config.ui.toast.clipboard.enabled);
         assert_eq!(
             config.ui.toast.clipboard.position,
@@ -1907,6 +1919,7 @@ position = "top-center"
             config.ui.toast.herdr.position,
             ToastHerdrPosition::BottomRight
         );
+        assert_eq!(config.ui.toast.herdr.duration_seconds, 0);
         assert!(config.ui.toast.clipboard.enabled);
         assert_eq!(
             config.ui.toast.clipboard.position,
@@ -1968,6 +1981,34 @@ delay_seconds = {}
         let error = toml::from_str::<Config>(&toml).unwrap_err().to_string();
 
         assert!(error.contains("ui.toast.delay_seconds must be between 0 and 3600"));
+    }
+
+    #[test]
+    fn toast_config_parses_herdr_duration_seconds() {
+        for seconds in [0_u64, 3, 5, 10] {
+            let toml = format!(
+                r#"
+[ui.toast.herdr]
+duration_seconds = {seconds}
+"#
+            );
+            let config: Config = toml::from_str(&toml).unwrap();
+            assert_eq!(config.ui.toast.herdr.duration_seconds, seconds);
+        }
+    }
+
+    #[test]
+    fn toast_config_invalid_herdr_duration_seconds_falls_back_to_default() {
+        for seconds in [1_u64, 2, 4, 7, 60] {
+            let toml = format!(
+                r#"
+[ui.toast.herdr]
+duration_seconds = {seconds}
+"#
+            );
+            let config: Config = toml::from_str(&toml).unwrap();
+            assert_eq!(config.ui.toast.herdr.duration_seconds, 0);
+        }
     }
 
     #[test]

@@ -1,0 +1,2 @@
+高风险跨运行时、配置与客户端。Linux helper 用当前执行中同一映像的可靠入口，不能去掉 deleted 后缀执行可能已被替换的文件。旧 server 不能自更新，保留会话，评估独立恢复。旧端错误翻译在客户端完成。无 wire 变更。
+主题约定：保留 ThemeMode::Transparent 仅旧读入映射 Fixed+透明，ThemeConfig.transparent: Option<bool>，ThemeRuntimeConfig.transparent: bool 和 is_transparent()。ConfigEdit::Theme { name: &str, mode: ThemeMode, transparent: bool, light_name: &str, dark_name: &str }。保持旧 auto_switch 同步。预览临时状态独立，回退依据最新配置。逻辑与绘制由选择器作业统一负责。

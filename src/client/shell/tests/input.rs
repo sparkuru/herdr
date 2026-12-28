@@ -167,12 +167,11 @@ dark_name = "catppuccin"
     assert_eq!(state.config.palette, light);
 
     let select = |name| {
-        crate::config::THEME_NAMES
-            .iter()
-            .position(|candidate| *candidate == name)
-            .unwrap()
+        super::super::settings::THEME_NAME_START
+            + super::super::settings::theme_name_row_index(name)
     };
-    // Selecting the original manual name is still a deliberate preview under auto-switch.
+    // Preview a theme name globally (fixed preview) by switching to Fixed then picking a name.
+    state.select_settings_choice(super::super::settings::THEME_MODE_FIXED);
     state.select_settings_choice(select("catppuccin"));
     let manual = state.config.palette.clone();
     assert_ne!(manual, light);
@@ -193,9 +192,16 @@ dark_name = "catppuccin"
     assert_eq!(state.config.theme_name, "dracula");
     assert!(!state.config.sound_enabled);
     state.handle_raw_events(appearance(HostAppearance::Dark));
+    // Preview stays stable (no host-appearance flip) while settings preview is active.
     assert_eq!(state.config.palette, preview);
     state.cancel_settings_overlay();
-    assert_eq!(state.config.palette, manual);
+    // Cancel re-resolves from real config + current host appearance.
+    let expected_dark = crate::app::client_palette_for_appearance(
+        &state.config.theme_runtime,
+        Some(HostAppearance::Dark),
+        &state.host_theme,
+    );
+    assert_eq!(state.config.palette, expected_dark);
 }
 
 #[test]
@@ -212,10 +218,8 @@ fn settings_cancel_after_config_reload_keeps_rollback_name_and_palette_together(
             HostAppearance::Light,
         )]);
         state.open_settings_overlay();
-        let preview_index = crate::config::THEME_NAMES
-            .iter()
-            .position(|name| *name == "dracula")
-            .unwrap();
+        let preview_index = super::super::settings::THEME_NAME_START
+            + super::super::settings::theme_name_row_index("dracula");
         state.select_settings_choice(preview_index);
         let preview = state.config.palette.clone();
 
@@ -239,7 +243,24 @@ fn settings_cancel_after_config_reload_keeps_rollback_name_and_palette_together(
         let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
             panic!("expected Settings to reopen");
         };
-        assert_eq!(crate::config::THEME_NAMES[settings.selected], "nord");
+        let expected_mode = if auto_switch {
+            crate::config::ThemeMode::Auto
+        } else {
+            crate::config::ThemeMode::Fixed
+        };
+        // Selection lands on active theme name row (auto => dark slot/name by default).
+        // config.theme.name was reloaded to nord; dark_name falls back to nord's dark sibling.
+        let expected_name = "nord";
+        assert_eq!(
+            settings.selected,
+            super::super::settings::THEME_NAME_START
+                + super::super::settings::theme_name_row_index(expected_name)
+        );
+        assert_eq!(settings.original_theme_name, "nord");
+        assert_eq!(
+            settings.original_theme_mode == crate::config::ThemeMode::Auto,
+            expected_mode == crate::config::ThemeMode::Auto
+        );
     }
 }
 
@@ -1217,4 +1238,437 @@ fn committed_text_still_reaches_a_report_all_pane_as_text() {
     assert_eq!(state.mode, ClientShellMode::Terminal);
     let after = state.handle_input_bytes("\u{3042}".as_bytes());
     assert_eq!(pane_text_commits(&after).concat(), "\u{3042}");
+}
+
+#[test]
+fn settings_theme_preview_respects_mode_name_rules_and_cancel() {
+    use ratatui::style::Color;
+
+    let mut config = Config::default();
+    config.theme.name = Some("catppuccin".into());
+    config.theme.auto_switch = false;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let original_palette = state.config.palette.clone();
+    state.open_settings_overlay();
+
+    // Click transparent toggle: turns transparent on.
+    state.select_settings_choice(super::super::settings::THEME_TRANSPARENT_TOGGLE);
+    assert_eq!(state.config.preview_transparent, Some(true));
+    assert_eq!(state.config.palette.sidebar_bg, Color::Reset);
+    // Toggle back off (independent toggle).
+    state.select_settings_choice(super::super::settings::THEME_TRANSPARENT_TOGGLE);
+    assert_eq!(state.config.preview_transparent, Some(false));
+
+    // Picking a theme name after transparent was toggled off must not stay transparent (saved was Fixed).
+    let dracula = super::super::settings::THEME_NAME_START
+        + super::super::settings::theme_name_row_index("dracula");
+    state.select_settings_choice(dracula);
+    assert_eq!(state.config.preview_transparent, Some(false));
+    assert_eq!(
+        state.config.theme_runtime.mode,
+        crate::config::ThemeMode::Fixed
+    );
+    assert_eq!(state.config.theme_name, "dracula");
+    assert_ne!(state.config.palette.sidebar_bg, Color::Reset);
+    let fixed_dracula = state.config.palette.clone();
+
+    // Selecting Auto mode previews Auto base mode (transparent remains off).
+    state.select_settings_choice(super::super::settings::THEME_MODE_AUTO);
+    assert_eq!(state.config.preview_transparent, Some(false));
+    // Runtime config is unchanged until save/reload.
+    assert_eq!(
+        state.config.theme_runtime.mode,
+        crate::config::ThemeMode::Fixed
+    );
+
+    // Cancel restores real config and re-resolves.
+    state.cancel_settings_overlay();
+    assert_eq!(state.config.preview_transparent, None);
+    assert_eq!(
+        state.config.theme_runtime.mode,
+        crate::config::ThemeMode::Fixed
+    );
+    assert_eq!(state.config.theme_name, "catppuccin");
+    assert_eq!(state.config.palette, original_palette);
+    assert_ne!(fixed_dracula, original_palette);
+}
+
+#[test]
+fn settings_transparent_theme_name_keeps_transparent_and_reload_updates_rollback() {
+    use crate::terminal_theme::HostAppearance;
+
+    let mut config = Config::default();
+    config.theme.name = Some("catppuccin".into());
+    config.theme.mode = Some(crate::config::ThemeMode::Transparent);
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.handle_raw_events(vec![RawInputEvent::HostColorSchemeChanged(
+        HostAppearance::Dark,
+    )]);
+    state.open_settings_overlay();
+
+    let dracula = super::super::settings::THEME_NAME_START
+        + super::super::settings::theme_name_row_index("dracula");
+    state.select_settings_choice(dracula);
+    // Saved mode was legacy Transparent, so picking a theme name keeps transparent on.
+    assert_eq!(state.config.preview_transparent, Some(true));
+    assert_eq!(
+        state.config.theme_runtime.mode,
+        crate::config::ThemeMode::Fixed
+    );
+    assert!(state.config.theme_runtime.is_transparent());
+    assert_eq!(state.config.theme_name, "dracula");
+    assert_eq!(
+        state.config.palette.sidebar_bg,
+        ratatui::style::Color::Reset
+    );
+    let preview = state.config.palette.clone();
+
+    // Reload config while preview is active: preview stays, rollback updates to reloaded real config.
+    config.theme.name = Some("nord".into());
+    config.theme.mode = Some(crate::config::ThemeMode::Fixed);
+    config.theme.auto_switch = false;
+    config.theme.transparent = Some(false);
+    state.config.apply_live_config(&config, &[], &[]);
+    state.refresh_host_palette();
+    assert_eq!(state.config.theme_name, "dracula");
+    assert_eq!(state.config.preview_transparent, Some(true));
+    assert_eq!(
+        state.config.theme_runtime.mode,
+        crate::config::ThemeMode::Fixed
+    );
+    assert!(!state.config.theme_runtime.is_transparent());
+    assert_eq!(state.config.palette, preview);
+
+    state.cancel_settings_overlay();
+    assert_eq!(state.config.preview_transparent, None);
+    assert_eq!(state.config.theme_name, "nord");
+    assert_eq!(
+        state.config.theme_runtime.mode,
+        crate::config::ThemeMode::Fixed
+    );
+    assert!(!state.config.theme_runtime.is_transparent());
+    let expected = crate::app::client_palette_for_appearance(
+        &state.config.theme_runtime,
+        Some(HostAppearance::Dark),
+        &state.host_theme,
+    );
+    assert_eq!(state.config.palette, expected);
+}
+
+#[test]
+fn settings_theme_arrow_skips_disabled_slots_and_does_not_mutate_mode() {
+    let mut config = Config::default();
+    config.theme.name = Some("catppuccin".into());
+    config.theme.mode = Some(crate::config::ThemeMode::Fixed);
+    config.theme.transparent = Some(false);
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.open_settings_overlay();
+
+    // Start on the first theme name row and establish draft.
+    state.select_settings_choice(super::super::settings::THEME_NAME_START);
+    let (mode_before, transparent_before, palette_before) = {
+        let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
+            panic!("settings overlay expected");
+        };
+        (
+            settings.mode_preview,
+            settings.transparent_preview,
+            state.config.palette.clone(),
+        )
+    };
+
+    // Move up once across disabled dark/light slots in Fixed mode: lands on transparent toggle.
+    state.move_settings_selection(-1);
+    let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
+        panic!("settings overlay expected");
+    };
+    assert_eq!(
+        settings.selected,
+        super::super::settings::THEME_TRANSPARENT_TOGGLE
+    );
+    // Focus-only move: effective mode/transparent unchanged.
+    assert_eq!(settings.mode_preview, mode_before);
+    assert_eq!(settings.transparent_preview, transparent_before);
+    assert_eq!(state.config.palette, palette_before);
+}
+
+#[test]
+fn settings_theme_full_name_list_arrow_has_no_jump() {
+    let mut config = Config::default();
+    config.theme.name = Some("catppuccin".into());
+    config.theme.mode = Some(crate::config::ThemeMode::Auto);
+    config.theme.auto_switch = true;
+    config.theme.transparent = Some(false);
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.open_settings_overlay();
+    state.select_settings_choice(super::super::settings::THEME_NAME_START);
+
+    let mut seen = vec![super::super::settings::THEME_NAME_START];
+    for _ in 0..(super::super::settings::ORDERED_THEMES.len() + 8) {
+        state.move_settings_selection(1);
+        let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
+            panic!("settings overlay expected");
+        };
+        seen.push(settings.selected);
+        if settings.selected
+            == super::super::settings::THEME_NAME_START
+                + super::super::settings::ORDERED_THEMES.len()
+                - 1
+        {
+            break;
+        }
+    }
+    // contiguous steps (no jumps over names)
+    for w in seen.windows(2) {
+        assert!(w[1] == w[0] || w[1] == w[0] + 1);
+    }
+    assert_eq!(
+        *seen.last().unwrap(),
+        super::super::settings::THEME_NAME_START + super::super::settings::ORDERED_THEMES.len() - 1
+    );
+}
+
+#[test]
+fn non_preview_tab_uses_effective_transparent() {
+    let mut config = Config::default();
+    config.theme.mode = Some(crate::config::ThemeMode::Fixed);
+    config.theme.transparent = Some(true);
+    let state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    assert!(super::super::config::effective_transparent_mode(
+        &state.config
+    ));
+    assert!(state.effective_transparent());
+}
+
+#[test]
+fn settings_cross_section_drafts_keep_browse_positions_and_cancel_restores() {
+    let mut config = Config::default();
+    config.theme.name = Some("catppuccin".into());
+    config.theme.auto_switch = false;
+    config.ui.status_indicators = crate::config::StatusIndicatorStyle::Dots;
+    config.ui.sound.enabled = true;
+    config.ui.toast.delivery = crate::config::ToastDelivery::Herdr;
+    config.ui.toast.herdr.duration_seconds = 0;
+
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let original_palette = state.config.palette.clone();
+    let original_theme = state.config.theme_name.clone();
+
+    state.open_settings_overlay();
+    let dracula = super::super::settings::THEME_NAME_START
+        + super::super::settings::theme_name_row_index("dracula");
+    state.select_settings_choice(super::super::settings::THEME_MODE_FIXED);
+    state.select_settings_choice(super::super::settings::THEME_TRANSPARENT_TOGGLE);
+    state.select_settings_choice(dracula);
+    let draft_palette = state.config.palette.clone();
+    assert_ne!(draft_palette, original_palette);
+    assert_eq!(state.config.preview_transparent, Some(true));
+
+    let mut outcome = ClientShellInput::default();
+    state.select_settings_section(ClientSettingsSection::Indicators, &mut outcome);
+    state.activate_settings_choice(1, &mut outcome);
+    state.select_settings_section(ClientSettingsSection::Sound, &mut outcome);
+    state.activate_settings_choice(1, &mut outcome);
+    state.activate_settings_choice(2, &mut outcome); // audition Done, no write
+    state.select_settings_section(ClientSettingsSection::Toast, &mut outcome);
+    state.activate_settings_choice(2, &mut outcome); // delivery draft
+    state.activate_settings_choice(5, &mut outcome); // duration 3s draft
+
+    // Switch back to Theme: browse position should stay on selected theme name row.
+    state.select_settings_section(ClientSettingsSection::Theme, &mut outcome);
+    let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
+        panic!("expected settings overlay");
+    };
+    assert_eq!(settings.section, ClientSettingsSection::Theme);
+    assert_eq!(settings.selected, dracula);
+    assert_eq!(
+        settings.theme_cursor,
+        super::super::settings::theme_name_row_index("dracula")
+    );
+    assert!(settings.dirty);
+    assert_eq!(settings.indicator_choice, 1);
+    assert_eq!(settings.sound_choice, 1);
+    assert_eq!(settings.toast_choice, 2);
+    assert_eq!(settings.duration_seconds, 3);
+
+    // Cancel restores real config/palette and does not persist drafts.
+    state.cancel_settings_overlay();
+    assert!(state.overlay.is_none());
+    assert_eq!(state.config.theme_name, original_theme);
+    assert_eq!(state.config.palette, original_palette);
+    assert_eq!(state.config.preview_transparent, None);
+    assert_eq!(
+        state.config.status_indicators,
+        crate::config::StatusIndicatorStyle::Dots
+    );
+    assert!(state.config.sound_enabled);
+    assert_eq!(
+        state.config.toast_delivery,
+        crate::config::ToastDelivery::Herdr
+    );
+    assert_eq!(state.config.toast_duration_seconds, 0);
+}
+
+#[test]
+fn settings_dirty_clears_when_draft_returns_to_original() {
+    let mut config = Config::default();
+    config.ui.status_indicators = crate::config::StatusIndicatorStyle::Dots;
+    config.ui.toast.delivery = crate::config::ToastDelivery::Herdr;
+    config.ui.toast.herdr.duration_seconds = 0;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.open_settings_overlay();
+
+    let mut outcome = ClientShellInput::default();
+    state.select_settings_section(ClientSettingsSection::Indicators, &mut outcome);
+    state.activate_settings_choice(1, &mut outcome);
+    let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
+        panic!("expected settings overlay");
+    };
+    assert!(settings.dirty);
+    state.activate_settings_choice(0, &mut outcome);
+    let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
+        panic!("expected settings overlay");
+    };
+    assert!(!settings.dirty);
+
+    state.select_settings_section(ClientSettingsSection::Toast, &mut outcome);
+    state.activate_settings_choice(3, &mut outcome);
+    state.activate_settings_choice(5, &mut outcome);
+    let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
+        panic!("expected settings overlay");
+    };
+    assert!(settings.dirty);
+    state.activate_settings_choice(1, &mut outcome); // back to Herdr
+    state.activate_settings_choice(4, &mut outcome); // back to 0s
+    let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
+        panic!("expected settings overlay");
+    };
+    assert_eq!(settings.toast_choice, 1);
+    assert_eq!(settings.duration_seconds, 0);
+    assert!(!settings.dirty);
+}
+
+#[test]
+fn settings_theme_control_selection_does_not_change_theme_cursor() {
+    let mut config = Config::default();
+    config.theme.name = Some("catppuccin".into());
+    config.theme.auto_switch = false;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.open_settings_overlay();
+
+    let dracula = super::super::settings::THEME_NAME_START
+        + super::super::settings::theme_name_row_index("dracula");
+    state.select_settings_choice(dracula);
+    let mut outcome = ClientShellInput::default();
+    // Switch to a top control (transparent toggle), then switch section away and back.
+    state.select_settings_choice(super::super::settings::THEME_TRANSPARENT_TOGGLE);
+    state.select_settings_section(ClientSettingsSection::Sound, &mut outcome);
+    state.select_settings_section(ClientSettingsSection::Theme, &mut outcome);
+    let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
+        panic!("expected settings overlay");
+    };
+    assert_eq!(
+        settings.theme_cursor,
+        super::super::settings::theme_name_row_index("dracula")
+    );
+    assert_eq!(settings.selected, dracula);
+}
+
+#[test]
+fn settings_theme_mouse_close_sentinel_cancels_overlay() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_settings_overlay();
+    state.compose(106, 40).expect("compose");
+
+    let (close_rect, _) = *state
+        .hits
+        .settings_choices
+        .iter()
+        .find(|(_, index)| *index == usize::MAX)
+        .expect("close sentinel hit");
+
+    let close_click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: close_rect.x,
+        row: close_rect.y,
+        modifiers: KeyModifiers::empty(),
+    };
+    let _ = state.handle_raw_events(vec![RawInputEvent::Mouse(close_click)]);
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn settings_theme_mouse_double_click_same_card_applies_and_closes() {
+    let mut config = Config::default();
+    config.theme.name = Some("catppuccin".into());
+    config.theme.auto_switch = false;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_settings_overlay();
+    state.compose(106, 40).expect("compose");
+
+    let selected = match state.overlay.as_ref() {
+        Some(ClientShellOverlay::Settings(settings)) => settings.selected,
+        _ => panic!("expected settings overlay"),
+    };
+    let (card_rect, _) = *state
+        .hits
+        .settings_choices
+        .iter()
+        .find(|(_, index)| *index == selected && *index >= super::super::settings::THEME_NAME_START)
+        .expect("selected theme card hit");
+
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: card_rect.x,
+        row: card_rect.y,
+        modifiers: KeyModifiers::empty(),
+    };
+    let _ = state.handle_raw_events(vec![RawInputEvent::Mouse(click)]);
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::Settings(_))
+    ));
+    let _ = state.handle_raw_events(vec![RawInputEvent::Mouse(click)]);
+    assert!(
+        state.overlay.is_none(),
+        "double click on same card should apply and close"
+    );
+}
+
+#[test]
+fn settings_theme_mouse_wheel_scrolls_gallery_without_changing_selection() {
+    let mut config = Config::default();
+    config.theme.name = Some("catppuccin".into());
+    config.theme.auto_switch = false;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_settings_overlay();
+    state.compose(106, 40).expect("compose");
+
+    let before = match state.overlay.as_ref() {
+        Some(ClientShellOverlay::Settings(settings)) => (settings.selected, settings.theme_cursor),
+        _ => panic!("expected settings overlay"),
+    };
+    let popup = state.hits.settings_popup;
+    assert!(popup.width > 0 && popup.height > 0);
+
+    let wheel = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: popup.x + 2,
+        row: popup.y + 2,
+        modifiers: KeyModifiers::empty(),
+    };
+    let _ = state.handle_raw_events(vec![RawInputEvent::Mouse(wheel)]);
+    let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
+        panic!("expected settings overlay");
+    };
+    assert_eq!((settings.selected, settings.theme_cursor), before);
+    assert!(settings.gallery_scroll.is_some());
+    assert!(settings.gallery_click.is_none());
+    assert!(settings.hover_choice.is_none());
 }

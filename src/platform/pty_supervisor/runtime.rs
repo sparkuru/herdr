@@ -298,8 +298,13 @@ impl Controller {
         let instance = nonce()?.to_ne_bytes();
         let path = directory()?.join(format!("{name:032x}"));
         let bootstrap = path.with_extension("start");
+        // build.rs enables `herdr_pty_supervisor` only for linux/windows x86_64, and
+        // mod.rs routes Windows to `windows_supervisor/runtime.rs`. This Linux x86_64
+        // private helper launch uses the running image directly so atomic binary
+        // replacement cannot break spawn, race path checks, or execute a replaced path.
+        let executable = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
         let args = [
-            std::env::current_exe()?
+            executable
                 .into_os_string()
                 .into_string()
                 .map_err(|_| io::ErrorKind::InvalidInput)?,

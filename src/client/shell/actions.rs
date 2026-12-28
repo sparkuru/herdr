@@ -605,6 +605,12 @@ impl ClientShellState {
                 code,
                 "confirmation_required" | "stale_content" | "stale_target"
             ) {
+                let legacy_spawn_deleted = is_legacy_spawn_deleted_herdr_error(&error.message);
+                let message = if legacy_spawn_deleted {
+                    legacy_spawn_deleted_error_message().to_owned()
+                } else {
+                    error.message.clone()
+                };
                 let (kind, notice_code, title, body) = match code {
                     "endpoint_timeout" => (
                         ClientEndpointNoticeKind::Timeout,
@@ -616,19 +622,25 @@ impl ClientShellState {
                         ClientEndpointNoticeKind::Unavailable,
                         "cancelled".to_owned(),
                         "Action interrupted",
-                        error.message.clone(),
+                        message,
                     ),
                     "server_unavailable" => (
                         ClientEndpointNoticeKind::Unavailable,
                         "server".to_owned(),
                         "Server unavailable",
-                        error.message.clone(),
+                        message,
+                    ),
+                    _ if legacy_spawn_deleted => (
+                        ClientEndpointNoticeKind::Rejected,
+                        format!("{}:{code}", pending.method_name),
+                        "Server binary replaced",
+                        message,
                     ),
                     _ => (
                         ClientEndpointNoticeKind::Rejected,
                         format!("{}:{code}", pending.method_name),
                         "Action rejected",
-                        error.message.clone(),
+                        message,
                     ),
                 };
                 self.push_endpoint_notice(kind, notice_code, title, body);
@@ -1253,5 +1265,97 @@ impl ClientShellState {
             })),
             _ => None,
         }
+    }
+}
+
+fn legacy_spawn_deleted_error_message() -> &'static str {
+    "Restart this endpoint’s server when work is saved to create new panes."
+}
+
+fn is_legacy_spawn_deleted_herdr_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    let Some(spawn_idx) = lower.find("unable to spawn ") else {
+        return false;
+    };
+    let rest = &message[spawn_idx + "unable to spawn ".len()..];
+    let Some(deleted_idx) = rest.to_ascii_lowercase().find(" (deleted)") else {
+        return false;
+    };
+    let path = rest[..deleted_idx].trim();
+    let path = path.trim_matches('"').trim_matches('\'');
+    let basename = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    basename.eq_ignore_ascii_case("herdr") || basename.eq_ignore_ascii_case("herdr.exe")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::config::merged_config_diagnostic;
+    use super::{is_legacy_spawn_deleted_herdr_error, legacy_spawn_deleted_error_message};
+
+    #[test]
+    fn translates_legacy_deleted_herdr_spawn_error() {
+        let message = "Unable to spawn /usr/local/bin/herdr (deleted)";
+        assert!(is_legacy_spawn_deleted_herdr_error(message));
+        assert_eq!(
+            legacy_spawn_deleted_error_message(),
+            "Restart this endpoint’s server when work is saved to create new panes."
+        );
+    }
+
+    #[test]
+    fn deleted_spawn_requires_herdr_basename() {
+        assert!(!is_legacy_spawn_deleted_herdr_error(
+            "Unable to spawn /tmp/herdr/bash (deleted)"
+        ));
+        assert!(!is_legacy_spawn_deleted_herdr_error(
+            "Unable to spawn /usr/bin/bash (deleted)"
+        ));
+        assert!(is_legacy_spawn_deleted_herdr_error(
+            "Unable to spawn \"C:\\\\Program Files\\\\Herdr\\\\herdr.exe\" (deleted)"
+        ));
+    }
+
+    #[test]
+    fn preserves_other_spawn_errors() {
+        let message = "Unable to spawn /usr/local/bin/herdr: Permission denied";
+        assert!(!is_legacy_spawn_deleted_herdr_error(message));
+    }
+
+    #[test]
+    fn merged_config_diagnostic_distinguishes_unknown_key_sources() {
+        let local = "config.toml has unknown keys; herdr config check";
+        let endpoint = "config.toml has unknown keys; herdr config check";
+        let same = merged_config_diagnostic(Some(local), Some(endpoint)).unwrap();
+        assert_eq!(
+            same,
+            "client + endpoint: config.toml has unknown keys; herdr config check"
+        );
+
+        let only_endpoint = merged_config_diagnostic(None, Some(local)).unwrap();
+        assert_eq!(
+            only_endpoint,
+            "endpoint: config.toml has unknown keys; herdr config check"
+        );
+
+        let only_local = merged_config_diagnostic(Some(local), None).unwrap();
+        assert_eq!(
+            only_local,
+            "client: config.toml has unknown keys; herdr config check"
+        );
+
+        let different = merged_config_diagnostic(
+            Some("config.toml has unknown keys; herdr config check"),
+            Some("config.toml invalid; keeping current config; herdr config check"),
+        )
+        .unwrap();
+        assert_eq!(
+            different,
+            "client: config.toml has unknown keys; herdr config check\nendpoint: config.toml invalid; keeping current config; herdr config check"
+        );
+
+        assert_eq!(
+            merged_config_diagnostic(None, Some("endpoint warning")).as_deref(),
+            Some("endpoint warning")
+        );
     }
 }

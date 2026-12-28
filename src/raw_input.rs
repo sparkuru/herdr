@@ -350,6 +350,8 @@ impl RawInputByteFramer {
 
     fn host_appearance_query_sent(&mut self) {
         self.host_appearance_reply_awaited = true;
+        // Focus appearance query also asks for OSC 11 background; some terminals only answer that.
+        self.host_color_replies_awaited = self.host_color_replies_awaited.saturating_add(1);
         self.held_pending_host_reply_esc = false;
         self.host_reply_activity_at = Some(Instant::now());
     }
@@ -685,6 +687,27 @@ impl RawInputByteFramer {
         // control-string path and are never forwarded as Alt keys (#344).
         if is_alt_key_introducer(&self.buffer) && !self.awaiting_host_reply() {
             chunks.push(std::mem::take(&mut self.buffer));
+            return chunks;
+        }
+
+        if self.awaiting_host_reply() && is_incomplete_host_default_color_prefix(&self.buffer) {
+            if !self.held_pending_host_reply_esc && !mouse_wait_served {
+                self.held_pending_host_reply_esc = true;
+                tracing::trace!(
+                    len = self.buffer.len(),
+                    "holding incomplete host default color reply one flush"
+                );
+                return chunks;
+            }
+            tracing::debug!(
+                len = self.buffer.len(),
+                "discarding incomplete host default color reply after input timeout"
+            );
+            self.host_color_replies_awaited = 0;
+            self.held_pending_host_reply_esc = false;
+            self.discard_until = Some(ControlStringFamily::Osc);
+            self.discarded_tail_bytes = 0;
+            self.buffer.clear();
             return chunks;
         }
 
@@ -1176,7 +1199,6 @@ fn starts_with_incomplete_default_color_response(buffer: &[u8]) -> bool {
         )
 }
 
-#[cfg(windows)]
 fn is_incomplete_host_default_color_prefix(buffer: &[u8]) -> bool {
     buffer.starts_with(b"\x1b]")
         && matches!(
@@ -3692,6 +3714,21 @@ mod tests {
         assert_eq!(
             framer.push(b"2n"),
             vec![GHOSTTY_COLOR_SCHEME_LIGHT_REPORT.to_vec()]
+        );
+    }
+
+    #[test]
+    fn opted_in_byte_framer_reassembles_appearance_osc11_reply_split_at_prefix() {
+        let mut framer = RawInputByteFramer::default();
+        framer.enable_host_color_scheme_change_tracking();
+        framer.enable_host_appearance_query_on_focus();
+
+        assert_eq!(framer.push(b"\x1b[I"), vec![b"\x1b[I".to_vec()]);
+        assert!(framer.push(b"\x1b]").is_empty());
+        assert!(framer.flush_timeout().is_empty());
+        assert_eq!(
+            framer.push(b"11;rgb:1111/2222/3333\x1b\\"),
+            vec![b"\x1b]11;rgb:1111/2222/3333\x1b\\".to_vec()]
         );
     }
 

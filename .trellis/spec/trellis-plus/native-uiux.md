@@ -165,3 +165,15 @@ Subscribe to the root and expanded directories while Files is visible. Coalesce 
 - Reclaim every row of the empty closed background drawer. Allow explicit opening from agents, resize, reset and dismissal even with zero members. Show an actionable hint when expanded and empty. Expand on a confirmed transition from empty to populated. Keep a counted row when populated and collapsed. Hide on confirmed removal of the last member. A failed refresh cannot establish an empty pool.
 - Use the Transfers drop cue with the dragged name below the action. Show temporary targets only during a drag and highlight the actual release rectangle. Keep workspace destinations in place. Cancel on Escape, stale identity or release outside valid targets.
 - Check the resting view, hover, pressed, dragging outside, highlighted, cancelled and committed frames separately. Exercise a short viewport and a second drop into an existing subgroup.
+
+## Desktop settings
+
+Keep the section controls, option hit areas and footer usable together in a short terminal. Derive hit targets from the painted geometry and clear hidden targets. A pointer hover must not change the draft. Keep the theme list near the last browsed name when focus returns to a mode or transparency control. Distinguish saved choices, preview and keyboard focus.
+
+Keep appearance, indicator, sound and notification edits in a client draft across section changes. Apply writes changed fields together. Cancel restores the latest loaded settings. Failed saves must leave the draft available for correction. Auditioning a sound requires a deliberate user action. Installing integrations affects the selected endpoint and remains separate from saving local preferences. Check missing capabilities, small windows, mouse and keyboard input, and a real SSH client.
+
+Use the same theme grid for painting, hit testing, scrolling and keyboard navigation. Keep card colors legible under selection. Hover changes only the miniature preview. Scrolling moves the viewport independently of the draft. A click previews the chosen theme on the desktop, while a double click on that same card applies the settings. Keep the Auto editing slot distinct from the host's current appearance. Check the last card, the close target and the footer at wide and compact sizes.
+
+Use the same close target and footer across Settings sections. On wide screens, place the draft state beside the right-aligned actions. Keep Install distinct from Apply. In Theme, use the filled segment for the current value and mark keyboard focus on the row label. Check that both segment columns align. Keep preview and audition controls accessible when stacked on compact screens.
+
+For grouped Settings controls, use thin rounded borders and centered bracketed titles. Paint only visible edges when the gallery scrolls. Derive mouse targets from the content rectangle and keep borders out of hit areas. On smaller terminals, give the controls and their previews priority over decoration.

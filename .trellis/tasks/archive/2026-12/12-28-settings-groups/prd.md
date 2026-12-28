@@ -1,0 +1,1 @@
+用户确认沿用 Herdr 主界面 ╭╮╰╯ 与文件预览 ─[ Title ]─ 居中标题。统一弱边框、强调色标题、适当留白。Theme 分 Dark · 10 / Light · 7 / System，右侧 Preview。Indicators 为 Style 和 Preview，Sound 为 Sound alerts 和 Audition，Toasts 为 Delivery、Duration、Example，Integrations 列表与有内容时的操作反馈。窄屏优先保留内容和操作，必要时回退原布局。不得新增配置、变更 Agent 状态、协议、全局渲染和实际安装行为。保留既有草稿/页脚/关闭/主题滚动和命中。

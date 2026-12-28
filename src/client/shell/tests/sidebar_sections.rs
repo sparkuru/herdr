@@ -562,7 +562,11 @@ fn sidebar_titles_keep_original_spacing_and_hover_position() {
     let divider = state.hits.sidebar_section_divider;
     assert_eq!(
         buffer[(divider.x, divider.y)].fg,
-        state.config.palette.surface_dim
+        crate::client::shell::space_colors::protect_foreground(
+            state.config.palette.surface_dim,
+            Some(state.config.palette.sidebar_bg),
+            3.0,
+        )
     );
     for (index, label, y, body) in [
         (
@@ -589,7 +593,11 @@ fn sidebar_titles_keep_original_spacing_and_hover_position() {
         assert_eq!(baseline.find(label), Some(usize::from(offset)));
         assert_eq!(
             buffer[(row.x + offset, y)].fg,
-            state.config.palette.overlay0
+            crate::client::shell::space_colors::protect_foreground(
+                state.config.palette.overlay0,
+                Some(state.config.palette.sidebar_bg),
+                4.5,
+            )
         );
         state.handle_raw_events(vec![mouse(MouseEventKind::Moved, row)]);
         let hover = state.compose(100, 32).unwrap();
@@ -1237,4 +1245,345 @@ fn sidebar_add_follows_machine_and_branch_rows_and_survives_a_full_viewport() {
             state.compose(100, 32).unwrap();
         }
     }
+}
+
+fn empty_workspace_snapshot() -> ClientShellSnapshot {
+    let mut s = snapshot();
+    s.workspaces.clear();
+    s.tabs.clear();
+    s.panes.clear();
+    s.agents.clear();
+    s.focused_workspace_id = None;
+    s.focused_tab_id = None;
+    s.focused_pane_id = None;
+    s
+}
+
+fn empty_workspace_surface() -> crate::protocol::PaneSurfaceFrame {
+    let mut s = surface();
+    s.frame = crate::protocol::FrameData::from_ratatui_buffer_with_hyperlinks(
+        &ratatui::buffer::Buffer::empty(Rect::new(0, 0, 4, 2)),
+        None,
+        &[],
+    );
+    s.panes.clear();
+    s.splits.clear();
+    s
+}
+
+#[test]
+fn empty_workspace_compose_shows_center_action_and_preserves_sidebar_add() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.config.reduced_motion = true;
+    state.config.prompt_new_workspace_name = false;
+    state.set_snapshot(Box::new(empty_workspace_snapshot()));
+    state.set_pane_surface(empty_workspace_surface());
+    let frame = state.compose(100, 32).unwrap();
+
+    let action = state.hits.empty_workspace_action;
+    assert!(!action.is_empty());
+    let rows = frame_rows(&frame.frame);
+    let row = &rows[usize::from(action.y)];
+    assert!(row.contains("New Space"));
+    assert!(row.contains('+'));
+
+    let sidebar_add = state.hits.new_workspace;
+    assert!(!sidebar_add.is_empty());
+    assert_ne!(sidebar_add, action);
+
+    let input = state.handle_raw_events(click(action));
+    assert!(
+        matches!(input.actions.as_slice(), [ClientShellAction::Endpoint { request, .. }]
+        if matches!(&request.method, Method::WorkspaceCreate(_)))
+    );
+
+    let input = state.handle_raw_events(click(sidebar_add));
+    assert!(
+        matches!(input.actions.as_slice(), [ClientShellAction::Endpoint { request, .. }]
+        if matches!(&request.method, Method::WorkspaceCreate(_)))
+    );
+}
+
+#[test]
+fn empty_workspace_opaque_background_and_non_empty_terminal_preserved() {
+    // Opaque: uncovered area gets panel_bg (assert beside button, not button itself).
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.config.reduced_motion = true;
+    state.config.theme_runtime.mode = crate::config::ThemeMode::Fixed;
+    state.config.theme_runtime.transparent = false;
+    state.set_snapshot(Box::new(empty_workspace_snapshot()));
+    state.set_pane_surface(empty_workspace_surface());
+    let frame = state.compose(100, 32).unwrap();
+    let buf = frame.to_ratatui_buffer().unwrap();
+    let action = state.hits.empty_workspace_action;
+    assert!(!action.is_empty());
+    let beside_x = action.right().min(buf.area.width.saturating_sub(1));
+    let beside_y = action.y;
+    let beside = &buf[(beside_x, beside_y)];
+    assert_ne!(beside.bg, ratatui::style::Color::Reset);
+
+    // Transparent: uncovered area keeps Reset.
+    let mut transparent = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    transparent.config.reduced_motion = true;
+    transparent.config.theme_runtime.transparent = true;
+    transparent.config.theme_runtime.mode = crate::config::ThemeMode::Transparent;
+    transparent.set_snapshot(Box::new(empty_workspace_snapshot()));
+    transparent.set_pane_surface(empty_workspace_surface());
+    let frame = transparent.compose(100, 32).unwrap();
+    let buf = frame.to_ratatui_buffer().unwrap();
+    let action = transparent.hits.empty_workspace_action;
+    assert!(!action.is_empty());
+    let y = action.y.saturating_sub(2);
+    let x = action.x;
+    assert_eq!(buf[(x, y)].bg, ratatui::style::Color::Reset);
+
+    // Non-empty terminal content preserved.
+    let mut live = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    live.config.reduced_motion = true;
+    live.set_snapshot(Box::new(snapshot()));
+    live.set_pane_surface(surface());
+    let frame = live.compose(100, 32).unwrap();
+    let rows = frame_rows(&frame.frame);
+    assert!(rows.iter().any(|row| row.contains("LIVE")));
+}
+
+#[test]
+fn opaque_split_separator_maps_reset_defaults_but_keeps_explicit_colors() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.config.reduced_motion = true;
+    state.config.theme_runtime.mode = crate::config::ThemeMode::Fixed;
+    state.config.theme_runtime.transparent = false;
+    state.set_snapshot(Box::new(snapshot()));
+
+    let mut buf = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 20, 5));
+    for y in 0..5 {
+        for x in 0..20 {
+            buf[(x, y)].set_symbol("x");
+            buf[(x, y)].set_fg(ratatui::style::Color::Reset);
+            buf[(x, y)].set_bg(ratatui::style::Color::Reset);
+        }
+    }
+    // Explicit color on a content cell should survive opaque mapping.
+    buf[(8, 1)].set_fg(ratatui::style::Color::Red);
+    buf[(8, 1)].set_bg(ratatui::style::Color::Blue);
+
+    let mut frame =
+        crate::protocol::FrameData::from_ratatui_buffer_with_hyperlinks(&buf, None, &[]);
+    let reset = crate::protocol::color_to_u32(ratatui::style::Color::Reset);
+    // Ensure separator-adjacent cells are reset (separator path still maps it).
+    for y in 0..5u16 {
+        frame.cells[usize::from(y) * 20 + 9].fg = reset;
+        frame.cells[usize::from(y) * 20 + 9].bg = reset;
+        frame.cells[usize::from(y) * 20 + 10].fg = reset;
+        frame.cells[usize::from(y) * 20 + 10].bg = reset;
+        frame.cells[usize::from(y) * 20 + 11].fg = reset;
+        frame.cells[usize::from(y) * 20 + 11].bg = reset;
+    }
+
+    let surface = crate::protocol::PaneSurfaceFrame {
+        boot_id: "boot-1".into(),
+        projection_revision: 1,
+        surface_revision: 1,
+        frame,
+        panes: vec![
+            crate::protocol::PaneSurfacePane {
+                pane_id: "pane_1".into(),
+                content_revision: 0,
+                rect: crate::protocol::SurfaceRect {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 5,
+                },
+                inner_rect: crate::protocol::SurfaceRect {
+                    x: 0,
+                    y: 0,
+                    width: 9,
+                    height: 5,
+                },
+                scrollbar_rect: None,
+                scroll: None,
+                focused: true,
+                mouse_reporting: false,
+                sgr_pixel_mouse: false,
+                alternate_screen_active: false,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+            PaneSurfacePane {
+                pane_id: "pane_2".into(),
+                content_revision: 0,
+                rect: crate::protocol::SurfaceRect {
+                    x: 10,
+                    y: 0,
+                    width: 10,
+                    height: 5,
+                },
+                inner_rect: crate::protocol::SurfaceRect {
+                    x: 11,
+                    y: 0,
+                    width: 9,
+                    height: 5,
+                },
+                scrollbar_rect: None,
+                scroll: None,
+                focused: false,
+                mouse_reporting: false,
+                sgr_pixel_mouse: false,
+                alternate_screen_active: false,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+        ],
+        splits: vec![crate::protocol::PaneSurfaceSplit {
+            direction: crate::protocol::PaneSurfaceSplitDirection::Horizontal,
+            pos: 10,
+            area: crate::protocol::SurfaceRect {
+                x: 0,
+                y: 0,
+                width: 20,
+                height: 5,
+            },
+            hit_rect: crate::protocol::SurfaceRect {
+                x: 10,
+                y: 0,
+                width: 1,
+                height: 5,
+            },
+            path: Vec::new(),
+        }],
+        popup: None,
+        graphics: crate::protocol::SurfaceGraphicsScene::default(),
+    };
+    state.set_pane_surface(surface);
+    let frame = state.compose(100, 32).unwrap();
+    let out = frame.frame;
+    assert_eq!(state.hits.panes.len(), 2);
+    let sep_x = state.hits.panes[0].rect.right();
+    let left_x = sep_x.saturating_sub(1);
+    let right_x = sep_x.saturating_add(1);
+    let y = state.hits.panes[0].rect.y + 1;
+    let idx = |x: u16, y: u16| usize::from(y) * usize::from(out.width) + usize::from(x);
+    let panel_bg = crate::protocol::color_to_u32(state.config.palette.panel_bg);
+    let text_fg = crate::protocol::color_to_u32(state.config.palette.text);
+    assert_eq!(out.cells[idx(sep_x, y)].bg, panel_bg);
+    assert_eq!(out.cells[idx(left_x, y)].bg, panel_bg);
+    assert_eq!(out.cells[idx(left_x, y)].fg, text_fg);
+    assert_eq!(out.cells[idx(right_x, y)].bg, panel_bg);
+    assert_eq!(out.cells[idx(right_x, y)].fg, text_fg);
+
+    let explicit_y = state.hits.panes[0].rect.y + 1;
+    let explicit_x = state.hits.panes[0].rect.x + 8;
+    assert_eq!(
+        out.cells[idx(explicit_x, explicit_y)].fg,
+        crate::protocol::color_to_u32(ratatui::style::Color::Red)
+    );
+    assert_eq!(
+        out.cells[idx(explicit_x, explicit_y)].bg,
+        crate::protocol::color_to_u32(ratatui::style::Color::Blue)
+    );
+}
+
+#[test]
+fn terminal_surface_reset_defaults_follow_theme_only_when_opaque() {
+    fn compose(transparent: bool) -> (ClientShellState, crate::protocol::FrameData) {
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        state.config.reduced_motion = true;
+        state.config.theme_runtime.mode = if transparent {
+            crate::config::ThemeMode::Transparent
+        } else {
+            crate::config::ThemeMode::Fixed
+        };
+        state.config.theme_runtime.transparent = transparent;
+        state.set_snapshot(Box::new(snapshot()));
+
+        let mut buf = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 4, 2));
+        for y in 0..2 {
+            for x in 0..4 {
+                buf[(x, y)].set_symbol("x");
+                buf[(x, y)].set_fg(ratatui::style::Color::Reset);
+                buf[(x, y)].set_bg(ratatui::style::Color::Reset);
+            }
+        }
+        buf[(1, 0)].set_symbol("界");
+        buf[(2, 0)].set_symbol("R");
+        buf[(2, 0)].set_style(
+            ratatui::style::Style::default()
+                .fg(ratatui::style::Color::Rgb(1, 2, 3))
+                .bg(ratatui::style::Color::Indexed(7))
+                .add_modifier(ratatui::style::Modifier::REVERSED | ratatui::style::Modifier::BOLD),
+        );
+        buf[(3, 1)].set_symbol("G");
+
+        let mut pane = surface();
+        pane.frame =
+            crate::protocol::FrameData::from_ratatui_buffer_with_hyperlinks(&buf, None, &[]);
+        pane.panes[0].rect.width = 4;
+        pane.panes[0].rect.height = 2;
+        pane.panes[0].inner_rect.width = 4;
+        pane.panes[0].inner_rect.height = 2;
+        state.set_pane_surface(pane);
+        let frame = state.compose(100, 32).unwrap().frame;
+        (state, frame)
+    }
+
+    let reset = crate::protocol::color_to_u32(ratatui::style::Color::Reset);
+    let (opaque_state, opaque) = compose(false);
+    let (_transparent_state, transparent) = compose(true);
+    let pane = opaque_state.hits.panes[0].inner_rect;
+    let idx = |frame: &crate::protocol::FrameData, x: u16, y: u16| {
+        usize::from(y) * usize::from(frame.width) + usize::from(x)
+    };
+    let text_fg = crate::protocol::color_to_u32(opaque_state.config.palette.text);
+    let panel_bg = crate::protocol::color_to_u32(opaque_state.config.palette.panel_bg);
+
+    let ox = pane.x;
+    let oy = pane.y;
+    // Reset default cell maps to theme in opaque mode, stays reset in transparent.
+    let o_reset = &opaque.cells[idx(&opaque, ox, oy)];
+    let t_reset = &transparent.cells[idx(&transparent, ox, oy)];
+    assert_eq!(o_reset.symbol, "x");
+    assert_eq!(o_reset.fg, text_fg);
+    assert_eq!(o_reset.bg, panel_bg);
+    assert_eq!(t_reset.symbol, "x");
+    assert_eq!(t_reset.fg, reset);
+    assert_eq!(t_reset.bg, reset);
+
+    // Wide/unicode symbol preserved.
+    assert_eq!(opaque.cells[idx(&opaque, ox + 1, oy)].symbol, "界");
+    assert_eq!(
+        transparent.cells[idx(&transparent, ox + 1, oy)].symbol,
+        "界"
+    );
+
+    // Explicit colors and modifiers preserved in both modes.
+    let o_explicit = &opaque.cells[idx(&opaque, ox + 2, oy)];
+    let t_explicit = &transparent.cells[idx(&transparent, ox + 2, oy)];
+    assert_eq!(o_explicit.symbol, "R");
+    assert_eq!(
+        o_explicit.fg,
+        crate::protocol::color_to_u32(ratatui::style::Color::Rgb(1, 2, 3))
+    );
+    assert_eq!(
+        o_explicit.bg,
+        crate::protocol::color_to_u32(ratatui::style::Color::Indexed(7))
+    );
+    assert_eq!(
+        o_explicit.modifier,
+        crate::protocol::modifier_to_u16(
+            ratatui::style::Modifier::REVERSED | ratatui::style::Modifier::BOLD
+        )
+    );
+    assert_eq!(t_explicit.fg, o_explicit.fg);
+    assert_eq!(t_explicit.bg, o_explicit.bg);
+    assert_eq!(t_explicit.modifier, o_explicit.modifier);
+
+    // Another reset cell also maps (not a one-off).
+    let o_reset2 = &opaque.cells[idx(&opaque, ox + 3, oy + 1)];
+    let t_reset2 = &transparent.cells[idx(&transparent, ox + 3, oy + 1)];
+    assert_eq!(o_reset2.symbol, "G");
+    assert_eq!(o_reset2.fg, text_fg);
+    assert_eq!(o_reset2.bg, panel_bg);
+    assert_eq!(t_reset2.fg, reset);
+    assert_eq!(t_reset2.bg, reset);
 }

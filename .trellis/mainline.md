@@ -85,3 +85,14 @@
 - `eb90f1b0` unifies sidebar frames, restores text sorting and places + after visible workspaces. See [transition acceptance](tasks/archive/2026-12/12-27-sidebar-continuity/verification.md).
 
 - `8c763b66` streams supervised Linux terminal output and is the 0070 release candidate. [Preparation and performance evidence](tasks/archive/2026-12/12-27-prepare-0070/verification.md).
+
+## 2026-12-28 Desktop theme
+
+- [Theme modes and contrast verification](tasks/archive/2026-12/12-28-unified-theme/verification.md) covers client-only changes, SSH rollback, Linux performance and the separate preview. Installed 0070 services remain unchanged.
+- [Desktop recovery and theme picker](tasks/archive/2026-12/12-28-desktop-recovery/verification.md) records Linux helper recovery, empty workspace actions, independent transparency, preview rollback and the verified local development service.
+- [Settings and terminal theme verification](tasks/archive/2026-12/12-28-settings-desktop/verification.md) covers default pane colors, sidebar contrast, all five Settings sections, SSH checks and client performance.
+- [Theme gallery verification](tasks/archive/2026-12/12-28-theme-gallery/verification.md) covers card navigation, SSH preview and cancellation, focus queries, Linux checks and the preview build.
+- [Theme control and contrast checks](tasks/archive/2026-12/12-28-theme-polish/verification.md) cover current choices, transparent previews and scroll position.
+- [Unified Settings verification](tasks/archive/2026-12/12-28-settings-unify/verification.md) covers five sections, row focus, close targets and responsive previews.
+- [Rounded Settings groups](tasks/archive/2026-12/12-28-settings-groups/verification.md) covers gallery clipping, border hit targets, five pages and SSH checks at two sizes.
+- [Terminal patch color verification](tasks/archive/2026-12/12-28-opaque-patch/verification.md) documents the solid-background regression, SSH captures and retained versus full-frame color parity.

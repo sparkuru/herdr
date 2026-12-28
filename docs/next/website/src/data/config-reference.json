@@ -47,6 +47,23 @@
           "description": "Built-in theme name."
         },
         {
+          "key": "theme.mode",
+          "type": "enum",
+          "default": "unset",
+          "description": "Auto follows the host appearance and is the default for new installations. Fixed keeps one theme. The legacy transparent mode selects fixed with transparency enabled. An explicit mode takes precedence over auto_switch.",
+          "values": [
+            "auto",
+            "fixed",
+            "transparent"
+          ]
+        },
+        {
+          "key": "theme.transparent",
+          "type": "boolean",
+          "default": "false",
+          "description": "Show the host background behind desktop controls, unused space and pane cells with a default background in either auto or fixed mode. Explicit sidebar colors take precedence."
+        },
+        {
           "key": "theme.auto_switch",
           "type": "boolean",
           "default": "false",
@@ -1131,6 +1148,12 @@
           "type": "integer",
           "default": "1",
           "description": "Seconds to wait before sending finished or needs-input agent notifications. Herdr notifies only if the pane is still in the same state when the delay expires. 0 is instant; valid values are 0 through 3600."
+        },
+        {
+          "key": "ui.toast.herdr.duration_seconds",
+          "type": "integer",
+          "default": "0",
+          "description": "Display time for in-app notifications in seconds. Use 0 for event-specific defaults. Settings offers 3, 5 and 10 seconds."
         },
         {
           "key": "ui.toast.herdr.position",

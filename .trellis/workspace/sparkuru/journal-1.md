@@ -1023,3 +1023,171 @@ Validated five targets and fourteen local assets. Publication awaits separate ap
 ### Status
 
 [OK] **Completed**
+
+
+## Session 36: 统一 Herdr 桌面主题与工作区配色
+<!-- trellis-session: v=2 fp=149411aab30704b0 -->
+
+**Date**: 2026-12-28
+**Task**: 统一 Herdr 桌面主题与工作区配色
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+实现自动、固定和透明模式及预览回退，校正项目行和界面文字对比度。Linux 复测 612 项通过，原生 SSH 和 1/15 窗格性能已验收。工作区保留未提交改动。
+
+### Git Commits
+
+(Implementation verified in the working tree, no commit created)
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 37: 预览服务恢复与桌面主题交互
+<!-- trellis-session: v=2 fp=1ef11458ce123707 -->
+
+**Date**: 2026-12-28
+**Task**: 预览服务恢复与桌面主题交互
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+修复 Linux 服务映像替换后的新建窗格、空态与主题预览。远端测试、性能、SSH 实测和独立预览恢复记录见 12-28-desktop-recovery/verification.md。未提交。
+
+### Git Commits
+
+(Implementation verified in the working tree, no commit created)
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 38: 桌面主题与 Settings 全页面交互
+<!-- trellis-session: v=2 fp=aff1af089c26be53 -->
+
+**Date**: 2026-12-28
+**Task**: 桌面主题与 Settings 全页面交互
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+完成终端默认色、透明可读性、Space 身份色和五页设置，验证 SSH、草稿和窄屏。见 12-28-settings-desktop/verification.md。未提交。
+
+### Git Commits
+
+(Implementation verified in the working tree, no commit created)
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 39: 主题画廊与宿主外观跟随
+<!-- trellis-session: v=2 fp=790a9394c75137af -->
+
+**Date**: 2026-12-28
+**Task**: 主题画廊与宿主外观跟随
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+完成主题卡片、分离悬停和应用、Auto 编辑与宿主外观显示、焦点背景查询。全量 4817 项和最终定向 36 项通过，已验收独立 SSH 会话并更新预览。见 12-28-theme-gallery/verification.md。未提交。
+
+### Git Commits
+
+(Implementation verified in the working tree, no commit created)
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 40: 主题选中态、透明预览和滚动提示
+<!-- trellis-session: v=2 fp=cd62060982be090d -->
+
+**Date**: 2026-12-28
+**Task**: 主题选中态、透明预览和滚动提示
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+完成主题页三项精修，定向测试 36 项与真实 SSH 验收通过，更新本机预览。见 12-28-theme-polish/verification.md。未提交。
+
+### Git Commits
+
+(Implementation verified in the working tree, no commit created)
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 41: 统一 Settings 浮窗与分段控件
+<!-- trellis-session: v=2 fp=366efaba3c88b179 -->
+
+**Date**: 2026-12-28
+**Task**: 统一 Settings 浮窗与分段控件
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+五页共用关闭与页脚，主题焦点移至行名，宽屏分栏。客户端 597 项、最终定向 36 项和 SSH 验收通过。见 12-28-settings-unify/verification.md。未提交。
+
+### Git Commits
+
+(Implementation verified in the working tree, no commit created)
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 42: Settings 圆角分组与内嵌标题
+<!-- trellis-session: v=2 fp=3e0899e65c1cced9 -->
+
+**Date**: 2026-12-28
+**Task**: Settings 圆角分组与内嵌标题
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+五页使用圆角分组与居中标题，紧凑布局优先保留控件。远端 599 项、Clippy 和 SSH 宽窄屏验收通过。见 12-28-settings-groups/verification.md。未提交。
+
+### Git Commits
+
+(Implementation verified in the working tree, no commit created)
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 43: 修复实色终端增量输出与清屏残影
+<!-- trellis-session: v=2 fp=355dfb62fad8058e -->
+
+**Date**: 2026-12-28
+**Task**: 修复实色终端增量输出与清屏残影
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+共享默认色映射，保留原始缓存及透明模式。远端 601 项、Clippy 和真实 SSH 通过。见 12-28-opaque-patch/verification.md。未提交。
+
+### Git Commits
+
+(Implementation verified in the working tree, no commit created)
+
+### Status
+
+[OK] **Completed**

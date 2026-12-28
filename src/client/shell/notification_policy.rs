@@ -12,16 +12,19 @@ enum NotificationValidation {
     Stale,
 }
 
-fn notification_duration(kind: SemanticNotificationKind) -> std::time::Duration {
-    std::time::Duration::from_secs(match kind {
-        SemanticNotificationKind::NeedsAttention => 8,
-        SemanticNotificationKind::Finished => 5,
-        SemanticNotificationKind::UpdateInstalled => 3,
-        SemanticNotificationKind::Custom => 5,
-    })
-}
-
 impl ClientShellState {
+    fn herdr_toast_duration(&self, kind: SemanticNotificationKind) -> std::time::Duration {
+        let seconds = match self.config.toast_duration_seconds {
+            3 | 5 | 10 => self.config.toast_duration_seconds,
+            _ => match kind {
+                SemanticNotificationKind::NeedsAttention => 8,
+                SemanticNotificationKind::Finished => 5,
+                SemanticNotificationKind::UpdateInstalled => 3,
+                SemanticNotificationKind::Custom => 5,
+            },
+        };
+        std::time::Duration::from_secs(seconds)
+    }
     pub(super) fn retire_endpoint_notifications(&mut self, endpoint_id: &ClientEndpointId) {
         self.pending_notifications
             .retain(|pending| &pending.endpoint_id != endpoint_id);
@@ -43,7 +46,7 @@ impl ClientShellState {
         now: std::time::Instant,
     ) {
         if self.visible_notification.is_none() {
-            notification.deadline = now + notification_duration(notification.event.kind);
+            notification.deadline = now + self.herdr_toast_duration(notification.event.kind);
             self.visible_notification = Some(notification);
             return;
         }
@@ -57,7 +60,7 @@ impl ClientShellState {
         let Some(mut notification) = self.queued_notifications.pop_front() else {
             return false;
         };
-        notification.deadline = now + notification_duration(notification.event.kind);
+        notification.deadline = now + self.herdr_toast_duration(notification.event.kind);
         self.visible_notification = Some(notification);
         true
     }

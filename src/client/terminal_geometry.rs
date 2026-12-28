@@ -219,6 +219,8 @@ pub(super) fn query_host_terminal_appearance() {
 #[cfg(any(not(windows), test))]
 pub(super) fn write_host_terminal_appearance_query(mut writer: impl io::Write) -> io::Result<()> {
     writer.write_all(crate::terminal_theme::HOST_COLOR_SCHEME_QUERY_SEQUENCE.as_bytes())?;
+    // Some terminals do not support mode 2031 color-scheme reports but do answer OSC 11.
+    writer.write_all(b"\x1b]11;?\x1b\\")?;
     writer.flush()
 }
 

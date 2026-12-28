@@ -260,12 +260,17 @@ name = "catppuccin"
 ```toml
 [theme]
 name = "catppuccin"
-auto_switch = true
+mode = "auto"
+transparent = false
 light_name = "catppuccin-latte"
 dark_name = "catppuccin"
 ```
 
-`auto_switch` 默认为 `false`，因此现有主题配置会保持手动行为。如果省略 `light_name` 或 `dark_name`，且配置的 `name` 存在对应的内置姊妹主题，Herdr 会使用该主题，例如 `tokyo-night`/`tokyo-night-day` 或 `gruvbox`/`gruvbox-light`。在设置中手动选择主题会禁用 `auto_switch`。
+新用户默认使用 `auto`。选择 `fixed` 可固定主题。两种模式下都能用 `transparent = true` 让桌面控件和空白区域透出终端底色。旧配置中的 `mode = "transparent"` 仍使用固定主题，默认开启透明背景。使用实色时，窗格的默认前景色和背景色跟随主题，程序显式指定的 ANSI 和 RGB 颜色保持不变。未指定 `mode` 时沿用原有的 `auto_switch` 设置，默认值为 `false`。省略 `light_name` 或 `dark_name` 时，Herdr 会查找配对的内置主题，例如 `tokyo-night` 和 `tokyo-night-day`。在设置中按 Esc 可取消预览。
+
+按 Ctrl+b 再按 s 打开设置，用 Tab 切换分类。Apply 一次保存各页修改，按 Esc 或点右上角的 × 放弃所有页面的草稿。声音试听和集成安装单独执行。
+
+在 Theme 页，Auto 可分别设置浅色和深色主题，Fixed 固定使用一个主题。两种模式都支持实色或透明背景。悬停卡片可查看右侧示例，滚轮只浏览列表。单击试用主题，双击会应用各页草稿并关闭设置。Terminal 卡片使用宿主终端的颜色。Auto 优先读取宿主报告的外观，未收到时根据宿主报告的背景色判断深浅。
 
 你可以覆盖单个颜色：
 
@@ -282,7 +287,7 @@ red = "#f38ba8"
 yellow = "#f9e2af"
 ```
 
-`sidebar_bg` 可单独设置桌面侧边栏的背景色。省略时，侧边栏继续使用宿主终端背景。`active_row_bg` 可更改当前 Space 和已聚焦 Agent 行的背景色，而不会影响分隔线或滚动条轨道。`selection_bg` 可更改侧边栏中 Navigate 模式光标行的背景色。
+`sidebar_bg` 可单独设置桌面侧边栏的背景色。省略时，自动和固定模式使用主题面板底色，透明模式使用宿主终端背景。`active_row_bg` 可更改当前 Space 和已聚焦 Agent 行的背景色，而不会影响分隔线或滚动条轨道。`selection_bg` 可更改侧边栏中 Navigate 模式光标行的背景色。
 
 颜色值支持十六进制、命名颜色、`rgb(r,g,b)`，以及 `reset`、`default`、`none`、`transparent` 等重置别名。
 
@@ -359,9 +364,9 @@ status_indicators = "symbols"
 
 ### 侧边栏背景色
 
-在展开和折叠的桌面侧边栏中，Space 与其所属 Agent 会共用自动分配的背景色。颜色绑定工作区 ID，因此排序、分组或增加 Agent 都不会改变配色。背景覆盖条目的所有内容行，包括 Space 的分支行，同时保留未选中文字的颜色、状态图标和布局。
+在紧凑和展开的桌面侧边栏中，同一工作区的 Space 和 Agent 使用相同的色相。排序、分组或添加 Agent 都不会改变色相。不同工作区可能同色。
 
-深色侧边栏上的背景只会轻微染色。启用鼠标捕获时，悬停会轻微提亮条目。选中的条目会使用更亮的同色背景，并在左侧有空位时显示一条工作区颜色的细标记；为保证对比度，选中文字可能会被提亮。同一 Space 中的其他 Agent 仍保持默认底色。不同的 Space 也可能使用相同颜色。无法确定侧边栏背景时，会保留原有背景。自动配色默认启用；要恢复原有侧边栏背景，可设置：
+Herdr 将项目色混入侧边栏底色，覆盖整个条目和分支行。启用鼠标捕获后，悬停会突出当前条目。选中时着色更明显，左侧有空间时还会显示细标记。同一工作区的其他 Agent 保留普通底色。文字和状态颜色会按需调整以保证可读性。无法确定底色时跳过混色。以下设置可关闭自动配色。
 
 ```toml
 [ui.sidebar]
@@ -499,7 +504,10 @@ delay_seconds = 1
 
 [ui.toast.herdr]
 position = "bottom-right"
+duration_seconds = 0
 ```
+
+Herdr 内的通知从显示时开始计时。设为 0 时使用各事件的默认时长，也可在设置中选择 3、5 或 10 秒。终端和系统通知的时长由各自控制。
 
 选择 `herdr` 可使用应用内 toast，选择 `terminal` 可使用适合 SSH 场景的外层终端通知，选择 `system` 可使用本地操作系统通知服务，选择 `off` 可禁用弹出通知。Herdr 会抑制活动标签页的弹出通知。在[配置参考](/docs/config-reference/)中搜索 `ui.toast`，可查看位置、延迟行为和剪贴板反馈设置。
 

@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 35
-- **Last Active**: 2026-12-27
+- **Total Sessions**: 43
+- **Last Active**: 2026-12-28
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1025 | Active |
+| `journal-1.md` | ~1193 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,14 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 43 | 2026-12-28 | 修复实色终端增量输出与清屏残影 | - | `master` |
+| 42 | 2026-12-28 | Settings 圆角分组与内嵌标题 | - | `master` |
+| 41 | 2026-12-28 | 统一 Settings 浮窗与分段控件 | - | `master` |
+| 40 | 2026-12-28 | 主题选中态、透明预览和滚动提示 | - | `master` |
+| 39 | 2026-12-28 | 主题画廊与宿主外观跟随 | - | `master` |
+| 38 | 2026-12-28 | 桌面主题与 Settings 全页面交互 | - | `master` |
+| 37 | 2026-12-28 | 预览服务恢复与桌面主题交互 | - | `master` |
+| 36 | 2026-12-28 | 统一 Herdr 桌面主题与工作区配色 | - | `master` |
 | 35 | 2026-12-27 | Prepare 0070 and reduce Linux supervised terminal CPU | `d6a2f2a8`, `8c763b66` | `master` |
 | 34 | 2026-12-27 | 统一侧栏边框与展开过渡 | `eb90f1b0` | `master` |
 | 33 | 2026-12-27 | 常驻主列表与按需后台抽屉 | `25a2e6de` | `master` |

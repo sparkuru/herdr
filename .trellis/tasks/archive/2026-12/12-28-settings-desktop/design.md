@@ -1,0 +1,1 @@
+仅客户端展示和本机 TOML。风险为 UI/输入、配置与多窗格渲染。受保护的旧行为见 settings_cancel_after_config_reload、client_settings_preview_restore、popup_preemption、space_colors、opaque_split_separator、graphics、notification_policy、endpoint fixtures；有意调整默认 PTY Reset 和设置点击即写。不要改线协议，勿把 I/O 引入布局。各路审查自身与相邻接口，汇报冲突。基线 7af52c10 + 两次未提交成果。

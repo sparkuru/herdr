@@ -288,11 +288,15 @@ fn theme_runtime_config(
         .clone()
         .unwrap_or_else(|| "catppuccin".to_string());
     let (default_dark, default_light) = sibling_theme_names(&manual_name);
+    let mode = config.theme.effective_mode();
+    let transparent = config.theme.effective_transparent();
     state::ThemeRuntimeConfig {
         manual_name,
         dark_name: config.theme.dark_name.clone().unwrap_or(default_dark),
         light_name: config.theme.light_name.clone().unwrap_or(default_light),
-        auto_switch: config.theme.auto_switch,
+        auto_switch: mode == crate::config::ThemeMode::Auto,
+        mode,
+        transparent,
         custom: config.theme.custom.clone(),
         legacy_accent: (use_legacy_ui_accent
             && config.ui.accent != "cyan"
@@ -341,6 +345,47 @@ fn resolve_palette_for_theme_name(
     palette
 }
 
+fn normalize_palette_for_mode(
+    mut palette: state::Palette,
+    runtime: &state::ThemeRuntimeConfig,
+    mode_custom: Option<&crate::config::ModeThemeColors>,
+) -> state::Palette {
+    let explicit_sidebar_bg = runtime
+        .custom
+        .as_ref()
+        .and_then(|c| c.sidebar_bg.as_ref())
+        .is_some()
+        || mode_custom.and_then(|c| c.sidebar_bg.as_ref()).is_some();
+    let explicit_panel_bg = runtime
+        .custom
+        .as_ref()
+        .and_then(|c| c.panel_bg.as_ref())
+        .is_some()
+        || mode_custom.and_then(|c| c.panel_bg.as_ref()).is_some();
+
+    if runtime.is_transparent() {
+        if !explicit_sidebar_bg {
+            palette.sidebar_bg = ratatui::style::Color::Reset;
+        }
+        if !explicit_panel_bg && palette.panel_bg == ratatui::style::Color::Reset {
+            // Transparent mode keeps host as the common background but popups need a solid surface.
+            palette.panel_bg = if palette.active_row_bg == ratatui::style::Color::Reset {
+                palette.surface1
+            } else {
+                palette.active_row_bg
+            };
+            if palette.panel_bg == ratatui::style::Color::Reset {
+                palette.panel_bg = ratatui::style::Color::Rgb(24, 24, 37);
+            }
+        }
+    } else if !explicit_sidebar_bg && palette.sidebar_bg == ratatui::style::Color::Reset {
+        // Fixed/Auto: sidebar defaults to the same panel surface.
+        palette.sidebar_bg = palette.panel_bg;
+    }
+
+    palette
+}
+
 fn resolve_effective_theme(
     runtime: &state::ThemeRuntimeConfig,
     appearance: Option<crate::terminal_theme::HostAppearance>,
@@ -368,10 +413,12 @@ fn resolve_effective_theme(
     } else {
         (&runtime.manual_name, "catppuccin", None)
     };
-    (
+    let palette = normalize_palette_for_mode(
         resolve_palette_for_theme_name(name, fallback, runtime, mode_custom, host),
-        name.clone(),
-    )
+        runtime,
+        mode_custom,
+    );
+    (palette, name.clone())
 }
 
 pub(crate) fn client_theme_runtime_from_config(config: &Config) -> state::ThemeRuntimeConfig {
@@ -383,7 +430,11 @@ pub(crate) fn client_palette_for_theme(
     name: &str,
     host: &crate::terminal_theme::TerminalTheme,
 ) -> state::Palette {
-    resolve_palette_for_theme_name(name, "catppuccin", runtime, None, Some(host))
+    normalize_palette_for_mode(
+        resolve_palette_for_theme_name(name, "catppuccin", runtime, None, Some(host)),
+        runtime,
+        None,
+    )
 }
 
 pub(crate) fn client_palette_from_config(config: &Config) -> state::Palette {
@@ -1616,6 +1667,114 @@ mod tests {
     }
 
     #[test]
+    fn theme_four_combinations_auto_fixed_transparent_solid() {
+        // auto + solid
+        let mut cfg = Config::default();
+        cfg.theme.mode = Some(crate::config::ThemeMode::Auto);
+        cfg.theme.auto_switch = true;
+        cfg.theme.transparent = Some(false);
+        cfg.theme.dark_name = Some("dracula".to_string());
+        cfg.theme.light_name = Some("gruvbox-light".to_string());
+        let rt = client_theme_runtime_from_config(&cfg);
+        assert!(rt.auto_switch);
+        assert!(!rt.is_transparent());
+        let (dark, dark_name) =
+            resolve_effective_theme(&rt, Some(crate::terminal_theme::HostAppearance::Dark), None);
+        let (light, light_name) = resolve_effective_theme(
+            &rt,
+            Some(crate::terminal_theme::HostAppearance::Light),
+            None,
+        );
+        assert_eq!(dark.sidebar_bg, dark.panel_bg);
+        assert_eq!(light.sidebar_bg, light.panel_bg);
+        assert_eq!(dark_name, "dracula");
+        assert_eq!(light_name, "gruvbox-light");
+
+        // auto + transparent
+        cfg.theme.transparent = Some(true);
+        let rt = client_theme_runtime_from_config(&cfg);
+        assert!(rt.auto_switch);
+        assert!(rt.is_transparent());
+        let dark =
+            resolve_effective_theme(&rt, Some(crate::terminal_theme::HostAppearance::Dark), None).0;
+        let light = resolve_effective_theme(
+            &rt,
+            Some(crate::terminal_theme::HostAppearance::Light),
+            None,
+        )
+        .0;
+        assert_eq!(dark.sidebar_bg, ratatui::style::Color::Reset);
+        assert_ne!(dark.panel_bg, ratatui::style::Color::Reset);
+        assert_eq!(light.sidebar_bg, ratatui::style::Color::Reset);
+        assert_ne!(light.panel_bg, ratatui::style::Color::Reset);
+
+        // fixed + solid
+        let mut fixed = Config::default();
+        fixed.theme.mode = Some(crate::config::ThemeMode::Fixed);
+        fixed.theme.transparent = Some(false);
+        fixed.theme.name = Some("nord".to_string());
+        let rt = client_theme_runtime_from_config(&fixed);
+        assert!(!rt.auto_switch);
+        assert!(!rt.is_transparent());
+        let p = resolve_effective_theme(&rt, None, None).0;
+        assert_eq!(p.sidebar_bg, p.panel_bg);
+
+        // fixed + transparent
+        fixed.theme.transparent = Some(true);
+        let rt = client_theme_runtime_from_config(&fixed);
+        assert!(!rt.auto_switch);
+        assert!(rt.is_transparent());
+        let p = resolve_effective_theme(&rt, None, None).0;
+        assert_eq!(p.sidebar_bg, ratatui::style::Color::Reset);
+        assert_ne!(p.panel_bg, ratatui::style::Color::Reset);
+    }
+
+    #[test]
+    fn theme_mode_palette_contract_fixed_auto_and_transparent() {
+        let mut fixed_cfg = Config::default();
+        fixed_cfg.theme.name = Some("catppuccin".to_string());
+        fixed_cfg.theme.mode = Some(crate::config::ThemeMode::Fixed);
+        let fixed_runtime = client_theme_runtime_from_config(&fixed_cfg);
+        let fixed = resolve_effective_theme(&fixed_runtime, None, None).0;
+        assert_eq!(fixed.sidebar_bg, fixed.panel_bg);
+        assert_ne!(fixed.panel_bg, ratatui::style::Color::Reset);
+
+        let mut auto_cfg = Config::default();
+        auto_cfg.theme.name = Some("catppuccin".to_string());
+        auto_cfg.theme.mode = Some(crate::config::ThemeMode::Auto);
+        auto_cfg.theme.auto_switch = true;
+        let auto_runtime = client_theme_runtime_from_config(&auto_cfg);
+        let auto = resolve_effective_theme(
+            &auto_runtime,
+            Some(crate::terminal_theme::HostAppearance::Light),
+            None,
+        )
+        .0;
+        assert_eq!(auto.sidebar_bg, auto.panel_bg);
+
+        let mut transparent_cfg = Config::default();
+        transparent_cfg.theme.name = Some("catppuccin".to_string());
+        transparent_cfg.theme.mode = Some(crate::config::ThemeMode::Transparent);
+        let t_runtime = client_theme_runtime_from_config(&transparent_cfg);
+        let t = resolve_effective_theme(&t_runtime, None, None).0;
+        assert_eq!(t.sidebar_bg, ratatui::style::Color::Reset);
+        assert_ne!(t.panel_bg, ratatui::style::Color::Reset);
+
+        // Explicit custom sidebar_bg wins.
+        let mut custom = Config::default();
+        custom.theme.name = Some("catppuccin".to_string());
+        custom.theme.mode = Some(crate::config::ThemeMode::Transparent);
+        custom.theme.custom = Some(crate::config::CustomThemeColors {
+            sidebar_bg: Some("#112233".to_string()),
+            ..Default::default()
+        });
+        let c_runtime = client_theme_runtime_from_config(&custom);
+        let c = resolve_effective_theme(&c_runtime, None, None).0;
+        assert_eq!(c.sidebar_bg, crate::config::parse_color("#112233"));
+        assert_ne!(c.panel_bg, ratatui::style::Color::Reset);
+    }
+
+    #[test]
     fn theme_auto_switch_is_opt_in_and_preserves_manual_default() {
         let mut config = Config::default();
         config.theme.name = Some("tokyo-night".to_string());
@@ -1642,7 +1801,9 @@ mod tests {
 
         assert!(!app.state.theme_runtime.auto_switch);
         assert_eq!(app.state.theme_name, "tokyo-night");
-        assert_eq!(app.state.palette, state::Palette::tokyo_night());
+        let mut expected = state::Palette::tokyo_night();
+        expected.sidebar_bg = expected.panel_bg;
+        assert_eq!(app.state.palette, expected);
     }
 
     #[test]
@@ -1666,7 +1827,9 @@ mod tests {
         ));
 
         assert_eq!(app.state.theme_name, "tokyo-night-day");
-        assert_eq!(app.state.palette, state::Palette::tokyo_night_day());
+        let mut expected = state::Palette::tokyo_night_day();
+        expected.sidebar_bg = expected.panel_bg;
+        assert_eq!(app.state.palette, expected);
     }
 
     #[test]

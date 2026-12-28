@@ -90,6 +90,7 @@ impl ClientShellState {
                 return;
             }
             HoverControl::NewWorkspace => self.hits.new_workspace,
+            HoverControl::EmptyWorkspaceAction => self.hits.empty_workspace_action,
             HoverControl::NewTab => self.hits.new_tab,
             HoverControl::Tab(index) => {
                 let Some((rect, id)) = self.hits.tabs.get(index) else {
@@ -124,13 +125,18 @@ impl ClientShellState {
         rows: u16,
     ) -> crate::client::frame_output::ComposedFrame {
         let layout = self.layout(cols, rows);
-        let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
-        buffer.set_style(
-            buffer.area,
-            Style::default()
-                .fg(self.config.palette.text)
-                .bg(self.config.palette.panel_bg),
-        );
+        let area = Rect::new(0, 0, cols, rows);
+        let mut buffer = if self.effective_transparent() {
+            Buffer::empty(area)
+        } else {
+            let mut cell = ratatui::buffer::Cell::default();
+            cell.set_style(
+                Style::default()
+                    .fg(self.config.palette.text)
+                    .bg(self.config.palette.panel_bg),
+            );
+            Buffer::filled(area, cell)
+        };
         self.hits = ShellHitMap::default();
         let sidebar = if layout.sidebar.width > 0 || !layout.activity.is_empty() {
             layout.sidebar
@@ -365,7 +371,18 @@ impl ClientShellState {
             ),
             _ => (None, None),
         };
-        let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
+        let area = Rect::new(0, 0, cols, rows);
+        let mut buffer = if self.effective_transparent() {
+            Buffer::empty(area)
+        } else {
+            let mut cell = ratatui::buffer::Cell::default();
+            cell.set_style(
+                Style::default()
+                    .fg(self.config.palette.text)
+                    .bg(self.config.palette.panel_bg),
+            );
+            Buffer::filled(area, cell)
+        };
         self.hits = render::render_shell(
             &mut buffer,
             layout,
@@ -563,7 +580,17 @@ impl ClientShellState {
             let start = usize::from(bar.y) * usize::from(frame.width) + usize::from(bar.x);
             frame.cells[start..start + usize::from(bar.width)].to_vec()
         });
-        blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
+        let skip_empty_surface = snapshot.workspaces.is_empty() && surface.panes.is_empty();
+        let terminal_defaults =
+            terminal_default_colors(self.effective_transparent(), &self.config.palette);
+        if !skip_empty_surface {
+            super::blit_pane_surface_with_defaults(
+                &mut frame,
+                &surface.frame,
+                layout.pane_surface,
+                terminal_defaults,
+            );
+        }
         if let Some(dock) = self
             .remote_dock
             .as_ref()
@@ -571,7 +598,12 @@ impl ClientShellState {
             .filter(|_| !layout.dock_surface.is_empty())
         {
             let pane_cursor = frame.cursor.clone();
-            blit_pane_surface(&mut frame, dock, layout.dock_surface);
+            super::blit_pane_surface_with_defaults(
+                &mut frame,
+                dock,
+                layout.dock_surface,
+                terminal_defaults,
+            );
             if !self.dock_is_focused() {
                 frame.cursor = pane_cursor;
             }
@@ -827,7 +859,12 @@ impl ClientShellState {
                 );
                 ratatui::widgets::Widget::render(block, geometry.outer, &mut composed);
                 frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
-                blit_pane_surface(&mut frame, &popup.frame, geometry.inner);
+                super::blit_pane_surface_with_defaults(
+                    &mut frame,
+                    &popup.frame,
+                    geometry.inner,
+                    terminal_defaults,
+                );
                 self.hits.popup = Some(PaneHit {
                     rect: geometry.outer,
                     inner_rect: geometry.inner,

@@ -93,26 +93,25 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
         } else if workspace.focused {
             buffer.set_style(rect, Style::default().bg(active_background));
         }
+        let number_fg = if selected {
+            palette.overlay1
+        } else if workspace.focused {
+            palette.text
+        } else {
+            palette.overlay0
+        };
+        let number_fg =
+            super::super::space_colors::protect_foreground(number_fg, automatic_background, 4.5);
         let number_style = if selected {
             Style::default()
-                .fg(super::super::space_colors::selected_foreground(
-                    palette.overlay1,
-                    automatic_background,
-                ))
+                .fg(number_fg)
                 .bg(automatic_background.unwrap_or(selection_background))
         } else if workspace.focused {
             Style::default()
-                .fg(if active {
-                    super::super::space_colors::selected_foreground(
-                        palette.text,
-                        automatic_background,
-                    )
-                } else {
-                    palette.text
-                })
+                .fg(number_fg)
                 .bg(automatic_background.unwrap_or(active_background))
         } else {
-            Style::default().fg(palette.overlay0)
+            Style::default().fg(number_fg)
         };
         put_text(
             buffer,
@@ -123,13 +122,18 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
             number_style,
         );
         let status = workspace.agent_status;
+        let status_fg = super::super::space_colors::protect_foreground(
+            status_color(status, palette),
+            automatic_background,
+            3.0,
+        );
         put_text(
             buffer,
             rect.x.saturating_add(2),
             rect.y,
             rect.width.saturating_sub(2),
             status_icon(status, config.status_indicators),
-            Style::default().fg(status_color(status, palette)),
+            Style::default().fg(status_fg),
         );
         if active && automatic_background.is_some() {
             super::super::space_colors::draw_marker(
@@ -199,21 +203,31 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
         } else if agent.focused {
             buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
         }
+        let number_fg = if agent.focused {
+            palette.text
+        } else {
+            palette.overlay0
+        };
         put_text(
             buffer,
             rect.x,
             rect.y,
             rect.width.min(2),
             &format!("{:<2}", index + 1),
-            Style::default().fg(if agent.focused {
-                super::super::space_colors::selected_foreground(palette.text, automatic_background)
-            } else {
-                palette.overlay0
-            }),
+            Style::default().fg(super::super::space_colors::protect_foreground(
+                number_fg,
+                automatic_background,
+                4.5,
+            )),
         );
         let status = super::super::agent_sidebar::question_indicator_status(
             agent.agent_status,
             presentation.is_some_and(|p| p.has_pending_question(&agent.pane_id)),
+        );
+        let status_fg = super::super::space_colors::protect_foreground(
+            status_color(status, palette),
+            automatic_background,
+            3.0,
         );
         put_text(
             buffer,
@@ -221,7 +235,7 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
             rect.y,
             rect.width.saturating_sub(2),
             super::super::agent_sidebar::agent_icon(status, config.status_indicators),
-            Style::default().fg(status_color(status, palette)),
+            Style::default().fg(status_fg),
         );
         if agent.focused && automatic_background.is_some() {
             super::super::space_colors::draw_marker(
@@ -242,6 +256,8 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
             1,
         )
     };
+    let chrome_bg =
+        super::super::space_colors::resolved_sidebar_bg_color(palette, config.space_color_host);
     put_text(
         buffer,
         hits.sidebar_toggle.x,
@@ -250,10 +266,18 @@ pub(in crate::client::shell) fn render_collapsed_sidebar(
         "»",
         if super::super::global_menu::global_menu_attention(snapshot) {
             Style::default()
-                .fg(palette.accent)
+                .fg(super::super::space_colors::protect_foreground(
+                    palette.accent,
+                    chrome_bg,
+                    3.0,
+                ))
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(palette.overlay0)
+            Style::default().fg(super::super::space_colors::protect_foreground(
+                palette.overlay0,
+                chrome_bg,
+                3.0,
+            ))
         },
     );
 }
@@ -879,11 +903,8 @@ pub(in crate::client::shell) fn render_workspace_rows(
         } else {
             palette.subtext0
         };
-        let foreground = if selected || (focused && !navigating) {
-            super::super::space_colors::selected_foreground(foreground, automatic_background)
-        } else {
-            foreground
-        };
+        let foreground =
+            super::super::space_colors::protect_foreground(foreground, automatic_background, 4.5);
         let workspace_style = Style::default()
             .fg(foreground)
             .add_modifier(if highlighted {
@@ -891,21 +912,36 @@ pub(in crate::client::shell) fn render_workspace_rows(
             } else {
                 Modifier::empty()
             });
-        let secondary_style = Style::default().fg(if focused {
+        let secondary_fg = if focused {
             palette.mauve
         } else {
             palette.overlay0
-        });
+        };
+        let secondary_style = Style::default().fg(super::super::space_colors::protect_foreground(
+            secondary_fg,
+            automatic_background,
+            4.5,
+        ));
+        let status_fg = super::super::space_colors::protect_foreground(
+            status_color(status, palette),
+            automatic_background,
+            3.0,
+        );
+        let overlay1_fg = super::super::space_colors::protect_foreground(
+            palette.overlay1,
+            automatic_background,
+            4.5,
+        );
         let spans = crate::ui::resolved_token_spans(
             row,
             (
                 status_icon(status, indicators),
-                Style::default().fg(status_color(status, palette)),
+                Style::default().fg(status_fg),
             ),
-            Style::default().fg(status_color(status, palette)),
+            Style::default().fg(status_fg),
             workspace_style,
             secondary_style,
-            Style::default().fg(palette.overlay1),
+            Style::default().fg(overlay1_fg),
             palette,
             area.right().saturating_sub(2).saturating_sub(x) as usize,
         );

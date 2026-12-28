@@ -1666,53 +1666,141 @@ impl ClientShellState {
             return;
         }
         if matches!(self.overlay, Some(ClientShellOverlay::Settings(_))) {
-            if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-                if let Some((_, section)) = self
-                    .hits
-                    .settings_tabs
-                    .iter()
-                    .find(|(rect, _)| super::contains(*rect, point))
-                    .copied()
-                {
-                    self.select_settings_section(section, outcome);
-                } else if let Some((_, index)) = self
-                    .hits
-                    .settings_choices
-                    .iter()
-                    .find(|(rect, _)| super::contains(*rect, point))
-                    .copied()
-                {
-                    self.select_settings_choice(index);
-                    let immediate = matches!(
-                        self.overlay,
-                        Some(ClientShellOverlay::Settings(ClientSettingsOverlay {
-                            section: ClientSettingsSection::Indicators
-                                | ClientSettingsSection::Sound
-                                | ClientSettingsSection::Toast,
-                            ..
-                        }))
-                    );
-                    if immediate {
-                        self.apply_settings_choice(outcome);
-                    }
-                    outcome.repaint = true;
-                } else if super::contains(self.hits.overlay_primary, point) {
-                    self.apply_settings_choice(outcome);
-                } else if super::contains(self.hits.overlay_cancel, point)
-                    || !super::contains(self.hits.settings_popup, point)
-                {
-                    let installing = matches!(
-                        self.overlay,
-                        Some(ClientShellOverlay::Settings(ClientSettingsOverlay {
-                            installing_integrations: true,
-                            ..
-                        }))
-                    );
-                    if !installing {
-                        self.cancel_settings_overlay();
-                        outcome.repaint = true;
+            match mouse.kind {
+                MouseEventKind::Moved => {
+                    let hover_section = self
+                        .hits
+                        .settings_tabs
+                        .iter()
+                        .find(|(rect, _)| super::contains(*rect, point))
+                        .map(|(_, section)| *section);
+                    let hover_choice = self
+                        .hits
+                        .settings_choices
+                        .iter()
+                        .find(|(rect, _)| super::contains(*rect, point))
+                        .map(|(_, index)| *index);
+                    if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
+                        if settings.hover_section != hover_section
+                            || settings.hover_choice != hover_choice
+                        {
+                            settings.hover_section = hover_section;
+                            settings.hover_choice = hover_choice;
+                            outcome.repaint = true;
+                        }
                     }
                 }
+                MouseEventKind::ScrollUp => {
+                    let section = match self.overlay.as_ref() {
+                        Some(ClientShellOverlay::Settings(settings)) => settings.section,
+                        _ => return,
+                    };
+                    match section {
+                        ClientSettingsSection::Integrations => {
+                            if let Some(ClientShellOverlay::Settings(settings)) =
+                                self.overlay.as_mut()
+                            {
+                                settings.integration_scroll =
+                                    settings.integration_scroll.saturating_sub(1);
+                                settings.hover_choice = None;
+                            }
+                            outcome.repaint = true;
+                        }
+                        ClientSettingsSection::Theme => {
+                            self.scroll_theme_gallery(-1);
+                            outcome.repaint = true;
+                        }
+                        _ => {}
+                    }
+                }
+                MouseEventKind::ScrollDown => {
+                    let section = match self.overlay.as_ref() {
+                        Some(ClientShellOverlay::Settings(settings)) => settings.section,
+                        _ => return,
+                    };
+                    match section {
+                        ClientSettingsSection::Integrations => {
+                            if let Some(ClientShellOverlay::Settings(settings)) =
+                                self.overlay.as_mut()
+                            {
+                                let max_scroll = settings.integrations.len().saturating_sub(1);
+                                settings.integration_scroll =
+                                    (settings.integration_scroll + 1).min(max_scroll);
+                                settings.hover_choice = None;
+                            }
+                            outcome.repaint = true;
+                        }
+                        ClientSettingsSection::Theme => {
+                            self.scroll_theme_gallery(1);
+                            outcome.repaint = true;
+                        }
+                        _ => {}
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some((_, section)) = self
+                        .hits
+                        .settings_tabs
+                        .iter()
+                        .find(|(rect, _)| super::contains(*rect, point))
+                        .copied()
+                    {
+                        self.clear_theme_gallery_click();
+                        self.select_settings_section(section, outcome);
+                    } else if let Some((_, index)) = self
+                        .hits
+                        .settings_choices
+                        .iter()
+                        .find(|(rect, _)| super::contains(*rect, point))
+                        .copied()
+                    {
+                        if index == usize::MAX {
+                            let installing = matches!(
+                                self.overlay,
+                                Some(ClientShellOverlay::Settings(ClientSettingsOverlay {
+                                    installing_integrations: true,
+                                    ..
+                                }))
+                            );
+                            if !installing {
+                                self.cancel_settings_overlay();
+                                outcome.repaint = true;
+                            }
+                        } else {
+                            let is_theme_card = matches!(
+                                self.overlay,
+                                Some(ClientShellOverlay::Settings(ClientSettingsOverlay {
+                                    section: ClientSettingsSection::Theme,
+                                    ..
+                                }))
+                            ) && index >= super::settings::THEME_NAME_START;
+                            if is_theme_card {
+                                self.activate_theme_gallery_card(index, outcome);
+                            } else {
+                                self.clear_theme_gallery_click();
+                                self.activate_settings_choice(index, outcome);
+                            }
+                        }
+                    } else if super::contains(self.hits.overlay_primary, point) {
+                        self.clear_theme_gallery_click();
+                        self.apply_settings_choice(outcome);
+                    } else if super::contains(self.hits.overlay_cancel, point)
+                        || !super::contains(self.hits.settings_popup, point)
+                    {
+                        let installing = matches!(
+                            self.overlay,
+                            Some(ClientShellOverlay::Settings(ClientSettingsOverlay {
+                                installing_integrations: true,
+                                ..
+                            }))
+                        );
+                        if !installing {
+                            self.cancel_settings_overlay();
+                            outcome.repaint = true;
+                        }
+                    }
+                }
+                _ => {}
             }
             return;
         }
@@ -2202,7 +2290,9 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
-                if super::contains(self.hits.new_workspace, point) {
+                if super::contains(self.hits.new_workspace, point)
+                    || super::contains(self.hits.empty_workspace_action, point)
+                {
                     self.record_binding(
                         crate::input::KeybindMatch::Action(
                             crate::input::KeybindAction::NewWorkspace,

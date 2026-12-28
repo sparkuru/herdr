@@ -808,9 +808,17 @@ pub struct ThemeRuntimeConfig {
     pub manual_name: String,
     pub dark_name: String,
     pub light_name: String,
+    pub mode: crate::config::ThemeMode,
     pub auto_switch: bool,
+    pub transparent: bool,
     pub custom: Option<crate::config::CustomThemeColors>,
     pub legacy_accent: Option<String>,
+}
+
+impl ThemeRuntimeConfig {
+    pub fn is_transparent(&self) -> bool {
+        self.transparent
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1241,7 +1249,9 @@ impl AppState {
                 manual_name: "catppuccin".to_string(),
                 dark_name: "catppuccin".to_string(),
                 light_name: "catppuccin-latte".to_string(),
+                mode: crate::config::ThemeMode::Fixed,
                 auto_switch: false,
+                transparent: false,
                 custom: None,
                 legacy_accent: None,
             },

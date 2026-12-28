@@ -178,16 +178,11 @@ impl ClientShellState {
         if self.snapshot.is_none() {
             return;
         }
+        let theme_mode = self.config.theme_runtime.mode;
         if let Err(error) = crate::config::update_file_at(
             &self.config.local_config_path,
             "onboarding setting",
-            |content| {
-                Ok(crate::config::upsert_top_level_bool(
-                    content,
-                    "onboarding",
-                    false,
-                ))
-            },
+            |content| Ok(complete_onboarding_config(content, theme_mode)),
         ) {
             self.set_local_config_diagnostic(Some(error));
         }
@@ -1227,5 +1222,48 @@ impl ClientShellState {
             },
         ));
         true
+    }
+}
+
+fn complete_onboarding_config(content: &str, theme_mode: crate::config::ThemeMode) -> String {
+    let blank = content.trim().is_empty();
+    let content = crate::config::upsert_top_level_bool(content, "onboarding", false);
+    if blank && theme_mode == crate::config::ThemeMode::Auto {
+        return crate::config::upsert_section_value(&content, "theme", "mode", "\"auto\"");
+    }
+    content
+}
+
+#[cfg(test)]
+mod tests {
+    use super::complete_onboarding_config;
+    use crate::config::ThemeMode;
+
+    #[test]
+    fn onboarding_blank_new_user_auto_adds_mode_only() {
+        let out = complete_onboarding_config("", ThemeMode::Auto);
+        let parsed: crate::config::Config = toml::from_str(&out).unwrap();
+        assert_eq!(parsed.onboarding, Some(false));
+        assert_eq!(parsed.theme.mode, Some(ThemeMode::Auto));
+        assert!(!parsed.theme.auto_switch);
+        assert_eq!(parsed.theme.effective_mode(), ThemeMode::Auto);
+    }
+
+    #[test]
+    fn onboarding_existing_non_empty_config_keeps_theme_untouched() {
+        let content = "onboarding = true\n[theme]\nname = \"nord\"\nmode = \"fixed\"\nauto_switch = false\n[ui]\nmouse_capture = false\n";
+        let out = complete_onboarding_config(content, ThemeMode::Auto);
+        let parsed: crate::config::Config = toml::from_str(&out).unwrap();
+        assert_eq!(parsed.onboarding, Some(false));
+        assert_eq!(parsed.theme.name.as_deref(), Some("nord"));
+        assert_eq!(parsed.theme.mode, Some(ThemeMode::Fixed));
+        assert!(!parsed.theme.auto_switch);
+        assert!(!parsed.ui.mouse_capture);
+    }
+
+    #[test]
+    fn onboarding_blank_non_auto_only_writes_onboarding() {
+        let out = complete_onboarding_config(" \n", ThemeMode::Fixed);
+        assert_eq!(out.trim(), "onboarding = false");
     }
 }

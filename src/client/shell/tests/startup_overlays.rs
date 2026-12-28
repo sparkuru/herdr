@@ -1109,6 +1109,9 @@ fn client_settings_preview_restore_and_endpoint_integrations_are_owned_by_overla
     ));
     let original_theme = state.config.theme_name.clone();
     let original_palette = state.config.palette.clone();
+    // Fixed(default)=1, Auto=0/1..., Transparent=2, first theme name=3 (may equal default), second=4.
+    state.handle_input_bytes(b"j");
+    state.handle_input_bytes(b"j");
     state.handle_input_bytes(b"j");
     assert_ne!(state.config.theme_name, original_theme);
     assert_ne!(state.config.palette.accent, original_palette.accent);
@@ -1118,6 +1121,8 @@ fn client_settings_preview_restore_and_endpoint_integrations_are_owned_by_overla
     assert_eq!(state.config.palette.accent, original_palette.accent);
 
     state.open_settings_overlay();
+    state.handle_input_bytes(b"j");
+    state.handle_input_bytes(b"j");
     state.handle_input_bytes(b"j");
     state.handle_input_bytes(b"\t");
     state
@@ -1252,4 +1257,339 @@ fn client_settings_preview_restore_and_endpoint_integrations_are_owned_by_overla
             ..
         })) if integration_messages == &["installed codex"]
     ));
+}
+
+#[test]
+fn settings_overlay_wide_layout_uses_left_nav() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_settings_overlay();
+    state.compose(120, 36).expect("settings overlay");
+    assert_eq!(state.hits.settings_tabs.len(), 5);
+    let (first, first_section) = state.hits.settings_tabs[0];
+    let (last, last_section) = *state.hits.settings_tabs.last().unwrap();
+    assert_eq!(first_section, ClientSettingsSection::Theme);
+    assert_eq!(last_section, ClientSettingsSection::Integrations);
+    assert!(last.y > first.y, "wide nav should stack vertically");
+    assert!(last.x < 40, "wide nav should stay on the left");
+    assert!(!state.hits.settings_choices.is_empty());
+}
+
+#[test]
+fn settings_overlay_compact_layout_uses_top_nav() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_settings_overlay();
+    state.compose(72, 18).expect("settings overlay compact");
+    assert!(!state.hits.settings_tabs.is_empty());
+    let (first, _) = state.hits.settings_tabs[0];
+    let (last, _) = *state.hits.settings_tabs.last().unwrap();
+    assert_eq!(first.y, last.y, "compact nav should be on one row");
+}
+
+fn assert_no_overlap(rects: &[(Rect, usize)]) {
+    for (i, (a, _)) in rects.iter().enumerate() {
+        for (b, _) in rects.iter().skip(i + 1) {
+            let overlap =
+                a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+            assert!(!overlap, "overlapping hit rects: {a:?} and {b:?}");
+        }
+    }
+}
+
+#[test]
+fn settings_overlay_compact_72x18_shows_indicator_sound_toast_choices() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_settings_overlay();
+
+    for (expected, name) in [(2usize, "indicators"), (4usize, "sound"), (8usize, "toast")] {
+        state.handle_input_bytes(b"\t");
+        let frame = state.compose(72, 18).expect(name);
+        let mut close_count = 0usize;
+        let mut control_count = 0usize;
+        for (_, idx) in &state.hits.settings_choices {
+            if *idx == usize::MAX {
+                close_count += 1;
+            } else {
+                control_count += 1;
+            }
+        }
+        assert_eq!(close_count, 1, "{name} should expose one close sentinel");
+        assert_eq!(control_count, expected, "{name} control count");
+        assert_no_overlap(&state.hits.settings_choices);
+
+        if name == "indicators" {
+            let text = frame
+                .cells
+                .iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>();
+            assert!(
+                text.contains("Color dots"),
+                "indicators should show Color dots"
+            );
+            assert!(
+                text.contains("Distinct symbols"),
+                "indicators should show Distinct symbols"
+            );
+        }
+    }
+}
+
+#[test]
+fn settings_overlay_shows_save_error_hint() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_settings_overlay();
+    if let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_mut() {
+        settings.save_error = Some("failed to save config: permission denied".into());
+    } else {
+        panic!("settings overlay not open");
+    }
+    let frame = state.compose(106, 30).expect("settings error frame");
+    let text = frame
+        .cells
+        .iter()
+        .map(|cell| cell.symbol.as_str())
+        .collect::<String>();
+    assert!(text.contains("failed to save config: permission denied"));
+}
+
+#[test]
+fn settings_overlay_close_sentinel_present_on_all_pages_wide_and_compact() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_settings_overlay();
+
+    let names = ["theme", "indicators", "sound", "toast", "integrations"];
+    let expected_controls = [None, Some(2usize), Some(4usize), Some(8usize), Some(0usize)];
+
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            state.handle_input_bytes(b"\t");
+        }
+        for (cols, rows, label) in [(120u16, 36u16, "wide"), (72u16, 18u16, "compact")] {
+            state.compose(cols, rows).expect(name);
+            let mut close_hits = Vec::new();
+            let mut control_count = 0usize;
+            for (rect, idx) in &state.hits.settings_choices {
+                if *idx == usize::MAX {
+                    close_hits.push(*rect);
+                } else {
+                    control_count += 1;
+                }
+            }
+            assert_eq!(
+                close_hits.len(),
+                1,
+                "{name} {label} should expose one close hit"
+            );
+            let close = close_hits[0];
+            assert_eq!(close.width, 1, "{name} {label} close width");
+            assert_eq!(close.height, 1, "{name} {label} close height");
+            let popup = state.hits.settings_popup;
+            assert!(
+                close.x >= popup.right().saturating_sub(4),
+                "{name} {label} close should sit near popup right edge"
+            );
+            assert_eq!(close.y, popup.y + 1, "{name} {label} close row");
+            assert_no_overlap(&state.hits.settings_choices);
+
+            if let Some(expected) = expected_controls[i] {
+                assert_eq!(control_count, expected, "{name} {label} control count");
+            } else {
+                assert!(control_count > 0, "{name} {label} should expose controls");
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_overlay_close_sentinel_click_closes_on_non_theme_page() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_settings_overlay();
+    state.handle_input_bytes(b"\t"); // indicators (non-theme)
+    state.compose(120, 36).expect("indicators wide");
+
+    let (close, _) = state
+        .hits
+        .settings_choices
+        .iter()
+        .copied()
+        .find(|(_, idx)| *idx == usize::MAX)
+        .expect("close sentinel on indicators");
+    assert_eq!(close.width, 1);
+    assert_eq!(close.height, 1);
+
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: close.x,
+        row: close.y,
+        modifiers: KeyModifiers::NONE,
+    })]);
+    assert!(
+        !matches!(state.overlay, Some(ClientShellOverlay::Settings(_))),
+        "close sentinel click on non-theme page should close settings"
+    );
+}
+
+#[test]
+fn settings_overlay_wide_148x46_groups_show_titles_corners_and_hits_stay_off_borders() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_settings_overlay();
+
+    fn is_border(sym: &str) -> bool {
+        matches!(
+            sym,
+            "╭" | "╮" | "╰" | "╯" | "│" | "─" | "┤" | "├" | "┬" | "┴" | "┼"
+        )
+    }
+
+    let pages = [
+        (
+            "theme",
+            // Theme may initial-scroll; do not pin to a specific group. Preview is stable.
+            vec!["Preview"],
+        ),
+        ("indicators", vec!["Style", "Preview"]),
+        ("sound", vec!["Sound alerts", "Audition"]),
+        ("toast", vec!["Delivery", "Duration", "Example"]),
+        ("integrations", vec!["Integrations"]),
+    ];
+
+    for (i, (name, titles)) in pages.iter().enumerate() {
+        if i > 0 {
+            state.handle_input_bytes(b"\t");
+        }
+        let frame = state.compose(148, 46).expect(name);
+        let popup = state.hits.settings_popup;
+        assert!(popup.width > 0 && popup.height > 0, "{name}: popup missing");
+
+        for title in titles {
+            let marker = format!("[ {title} ]");
+            let mut found = false;
+            for y in popup.y..popup.bottom() {
+                let mut row = String::new();
+                let y_idx = y as usize;
+                let w = frame.width as usize;
+                let left = popup.x as usize;
+                let right = popup.right().min(frame.width) as usize;
+                for x in left..right {
+                    row.push_str(frame.cells[y_idx * w + x].symbol.as_str());
+                }
+                if row.contains(&marker) {
+                    assert!(
+                        row.contains('╭') && row.contains('╮'),
+                        "{name}: group title row should include corners and marker: {row:?}"
+                    );
+                    found = true;
+                    break;
+                }
+            }
+            assert!(
+                found,
+                "{name} should render group title {marker:?} inside popup at 148x46"
+            );
+        }
+
+        let mut close_count = 0usize;
+        let mut control_count = 0usize;
+        for (rect, idx) in &state.hits.settings_choices {
+            if *idx == usize::MAX {
+                close_count += 1;
+                continue;
+            }
+            control_count += 1;
+            assert!(
+                rect.x > popup.x
+                    && rect.x + rect.width < popup.right()
+                    && rect.y > popup.y
+                    && rect.y + rect.height < popup.bottom(),
+                "{name}: hit {idx} {:?} should stay inside popup border {:?}",
+                rect,
+                popup
+            );
+            let cell = &frame.cells[(rect.y as usize) * (frame.width as usize) + (rect.x as usize)];
+            let sym = cell.symbol.as_str();
+            assert!(
+                !is_border(sym),
+                "{name}: hit {idx} at ({},{}) landed on border char {:?}",
+                rect.x,
+                rect.y,
+                sym
+            );
+        }
+        assert_eq!(close_count, 1, "{name}: one close sentinel at 148x46");
+        assert!(
+            control_count > 0 || *name == "integrations",
+            "{name}: expected interactive controls at 148x46"
+        );
+        assert_no_overlap(&state.hits.settings_choices);
+    }
+}
+
+#[test]
+fn settings_overlay_compact_64x26_toasts_keep_all_controls() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_settings_overlay();
+
+    for _ in 0..3 {
+        state.handle_input_bytes(b"\t");
+    }
+    let frame = state.compose(64, 26).expect("toast 64x26");
+    let popup = state.hits.settings_popup;
+    assert!(popup.width > 0 && popup.height > 0, "popup missing");
+
+    let mut close_count = 0usize;
+    let mut control_count = 0usize;
+    for (rect, idx) in &state.hits.settings_choices {
+        if *idx == usize::MAX {
+            close_count += 1;
+            continue;
+        }
+        control_count += 1;
+        let cell = &frame.cells[(rect.y as usize) * (frame.width as usize) + (rect.x as usize)];
+        let sym = cell.symbol.as_str();
+        assert!(
+            !matches!(
+                sym,
+                "╭" | "╮" | "╰" | "╯" | "│" | "─" | "┤" | "├" | "┬" | "┴" | "┼"
+            ),
+            "toast 64x26: hit {idx} at ({},{}) landed on border char {:?}",
+            rect.x,
+            rect.y,
+            sym
+        );
+        assert!(
+            rect.x > popup.x
+                && rect.x + rect.width < popup.right()
+                && rect.y > popup.y
+                && rect.y + rect.height < popup.bottom(),
+            "toast 64x26: hit {idx} {:?} outside popup border {:?}",
+            rect,
+            popup
+        );
+    }
+
+    assert_eq!(
+        close_count, 1,
+        "toast 64x26 should expose one close sentinel"
+    );
+    assert_eq!(
+        control_count, 8,
+        "toast 64x26 should keep all 8 non-close controls (Delivery/Duration/Example)"
+    );
+    assert_no_overlap(&state.hits.settings_choices);
 }

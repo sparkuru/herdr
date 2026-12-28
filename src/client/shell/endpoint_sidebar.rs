@@ -187,40 +187,35 @@ pub(super) fn render_collapsed(
             } else {
                 Modifier::empty()
             };
+            let number_fg = if focused && !stale {
+                palette.text
+            } else {
+                palette.overlay0
+            };
+            let number_fg =
+                super::space_colors::protect_foreground(number_fg, automatic_background, 4.5);
             put_text(
                 buffer,
                 rect.x,
                 rect.y,
                 number_width,
                 &number,
-                Style::default()
-                    .fg(if focused && !stale {
-                        if active {
-                            super::space_colors::selected_foreground(
-                                palette.text,
-                                automatic_background,
-                            )
-                        } else {
-                            palette.text
-                        }
-                    } else {
-                        palette.overlay0
-                    })
-                    .add_modifier(dim),
+                Style::default().fg(number_fg).add_modifier(dim),
             );
+            let status_fg = if stale {
+                palette.overlay0
+            } else {
+                status_color(workspace.agent_status, palette)
+            };
+            let status_fg =
+                super::space_colors::protect_foreground(status_fg, automatic_background, 3.0);
             put_text(
                 buffer,
                 rect.x.saturating_add(number_width),
                 rect.y,
                 rect.width.saturating_sub(number_width),
                 status_icon(workspace.agent_status, config.status_indicators),
-                Style::default()
-                    .fg(if stale {
-                        palette.overlay0
-                    } else {
-                        status_color(workspace.agent_status, palette)
-                    })
-                    .add_modifier(dim),
+                Style::default().fg(status_fg).add_modifier(dim),
             );
             if active && automatic_background.is_some() {
                 super::space_colors::draw_marker(
@@ -268,13 +263,20 @@ pub(super) fn render_collapsed(
             1,
         )
     };
+    let toggle_fg = if palette.sidebar_bg == ratatui::style::Color::Reset {
+        super::space_colors::resolved_sidebar_bg_color(palette, config.space_color_host)
+            .map(|bg| super::space_colors::protect_foreground(palette.overlay0, Some(bg), 3.0))
+            .unwrap_or(palette.overlay0)
+    } else {
+        palette.overlay0
+    };
     put_text(
         buffer,
         hits.sidebar_toggle.x,
         hits.sidebar_toggle.y,
         hits.sidebar_toggle.width,
         "»",
-        Style::default().fg(palette.overlay0),
+        Style::default().fg(toggle_fg),
     );
 }
 
@@ -534,11 +536,25 @@ pub(super) fn render_expanded(
                     palette,
                 );
                 if endpoint.status != ClientEndpointStatus::Online {
+                    let stale_fg = if palette.sidebar_bg == ratatui::style::Color::Reset {
+                        super::space_colors::resolved_sidebar_bg_color(
+                            palette,
+                            config.space_color_host,
+                        )
+                        .map(|bg| {
+                            super::space_colors::protect_foreground(
+                                palette.overlay0,
+                                automatic_background.or(Some(bg)),
+                                3.0,
+                            )
+                        })
+                        .unwrap_or(palette.overlay0)
+                    } else {
+                        palette.overlay0
+                    };
                     buffer.set_style(
                         rect,
-                        Style::default()
-                            .fg(palette.overlay0)
-                            .add_modifier(Modifier::DIM),
+                        Style::default().fg(stale_fg).add_modifier(Modifier::DIM),
                     );
                 }
                 let group_toggle = super::sidebar::render_parent_group_toggle(
@@ -593,25 +609,47 @@ pub(super) fn render_expanded(
             render_add_button(buffer, add, palette);
         } else {
             let label = format!(" + · {}", active_endpoint_label(state));
+            let add_fg = if palette.sidebar_bg == ratatui::style::Color::Reset {
+                super::space_colors::resolved_sidebar_bg_color(palette, config.space_color_host)
+                    .map(|bg| {
+                        super::space_colors::protect_foreground(palette.overlay0, Some(bg), 4.5)
+                    })
+                    .unwrap_or(palette.overlay0)
+            } else {
+                palette.overlay0
+            };
             put_text(
                 buffer,
                 add.x,
                 add.y,
                 add.width,
                 &label,
-                Style::default().fg(palette.overlay0),
+                Style::default().fg(add_fg),
             );
         }
+        let menu_fg = if attention {
+            if palette.sidebar_bg == ratatui::style::Color::Reset {
+                super::space_colors::resolved_sidebar_bg_color(palette, config.space_color_host)
+                    .map(|bg| {
+                        super::space_colors::protect_foreground(palette.accent, Some(bg), 3.0)
+                    })
+                    .unwrap_or(palette.accent)
+            } else {
+                palette.accent
+            }
+        } else if palette.sidebar_bg == ratatui::style::Color::Reset {
+            super::space_colors::resolved_sidebar_bg_color(palette, config.space_color_host)
+                .map(|bg| super::space_colors::protect_foreground(palette.overlay0, Some(bg), 3.0))
+                .unwrap_or(palette.overlay0)
+        } else {
+            palette.overlay0
+        };
         put_right_text(
             buffer,
             hits.global_launcher,
             hits.global_launcher.y,
             if attention { "● menu" } else { "menu" },
-            Style::default().fg(if attention {
-                palette.accent
-            } else {
-                palette.overlay0
-            }),
+            Style::default().fg(menu_fg),
         );
     }
     super::endpoint_agents::render_expanded(
@@ -634,13 +672,20 @@ pub(super) fn render_expanded(
         u16::from(area.width > 1),
         u16::from(area.height > 0),
     );
+    let toggle_fg = if palette.sidebar_bg == ratatui::style::Color::Reset {
+        super::space_colors::resolved_sidebar_bg_color(palette, config.space_color_host)
+            .map(|bg| super::space_colors::protect_foreground(palette.overlay0, Some(bg), 3.0))
+            .unwrap_or(palette.overlay0)
+    } else {
+        palette.overlay0
+    };
     put_text(
         buffer,
         hits.sidebar_toggle.x,
         hits.sidebar_toggle.y,
         hits.sidebar_toggle.width,
         "«",
-        Style::default().fg(palette.overlay0),
+        Style::default().fg(toggle_fg),
     );
 }
 

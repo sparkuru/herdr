@@ -1014,6 +1014,9 @@ fn popup_preemption_cancels_settings_theme_preview() {
     let original_theme = state.config.theme_name.clone();
     let original_palette = state.config.palette.clone();
 
+    // Fixed(default)=1, Transparent=2, first theme name=3 (may equal default), second=4.
+    state.handle_input_bytes(b"j");
+    state.handle_input_bytes(b"j");
     state.handle_input_bytes(b"j");
     assert_ne!(state.config.theme_name, original_theme);
     assert_ne!(state.config.palette.accent, original_palette.accent);
@@ -1241,4 +1244,108 @@ fn retained_surface_patch_rejects_stale_base_without_mutating_surface() {
     });
     assert!(matches!(outcome, ClientPaneSurfacePatchOutcome::Rejected));
     assert_eq!(state.pane_surface, before);
+}
+
+#[test]
+fn retained_surface_patch_fast_path_maps_defaults_like_full_composition() {
+    fn make_state(transparent: bool, dark: bool) -> ClientShellState {
+        let mut config = ClientShellConfig::from_config(&Config::default());
+        config.reduced_motion = true;
+        config.theme_runtime.mode = if transparent {
+            crate::config::ThemeMode::Transparent
+        } else {
+            crate::config::ThemeMode::Fixed
+        };
+        config.theme_runtime.transparent = transparent;
+        config.palette.text = if dark {
+            ratatui::style::Color::Rgb(220, 221, 222)
+        } else {
+            ratatui::style::Color::Rgb(30, 31, 32)
+        };
+        config.palette.panel_bg = if dark {
+            ratatui::style::Color::Rgb(20, 21, 22)
+        } else {
+            ratatui::style::Color::Rgb(240, 241, 242)
+        };
+        let mut state = ClientShellState::new(config);
+        state.set_snapshot(Box::new(snapshot()));
+        state
+    }
+
+    fn cell(
+        symbol: &str,
+        fg: ratatui::style::Color,
+        bg: ratatui::style::Color,
+    ) -> crate::protocol::CellData {
+        crate::protocol::CellData {
+            symbol: symbol.into(),
+            fg: crate::protocol::color_to_u32(fg),
+            bg: crate::protocol::color_to_u32(bg),
+            modifier: 0,
+            skip: false,
+            hyperlink: None,
+        }
+    }
+
+    let reset = ratatui::style::Color::Reset;
+    let explicit_fg = ratatui::style::Color::Rgb(1, 2, 3);
+    let explicit_bg = ratatui::style::Color::Indexed(7);
+    let patch_row = vec![
+        cell(" ", reset, reset),
+        cell("Z", reset, explicit_bg),
+        cell("Y", explicit_fg, reset),
+        cell("界", explicit_fg, explicit_bg),
+    ];
+
+    for (transparent, dark) in [(false, true), (false, false), (true, true)] {
+        let mut state = make_state(transparent, dark);
+        let base = surface();
+        state.set_pane_surface(base.clone());
+        let composed = state.compose(100, 30).expect("initial composed frame");
+        let layout = state.layout(100, 30);
+
+        let patch = crate::protocol::PaneSurfacePatch {
+            boot_id: "boot-1".into(),
+            projection_revision: 1,
+            base_surface_revision: 1,
+            surface_revision: 2,
+            rows: vec![crate::protocol::PaneSurfacePatchRow {
+                x: 0,
+                y: 0,
+                cells: patch_row.clone(),
+            }],
+            panes: vec![crate::protocol::PaneSurfacePane {
+                content_revision: 2,
+                ..base.panes[0].clone()
+            }],
+            cursor: Some(crate::protocol::CursorState {
+                x: 1,
+                y: 0,
+                visible: true,
+                shape: 2,
+            }),
+        };
+
+        let ClientPaneSurfacePatchOutcome::Applied(Some(composed_patch)) =
+            state.apply_pane_surface_patch(patch)
+        else {
+            panic!("expected real fast retained patch path");
+        };
+        let patched =
+            apply_composed_surface_patch(&composed, composed_patch).expect("apply composed patch");
+        let full = state.compose(100, 30).expect("full recomposed frame");
+
+        for x in 0..4u16 {
+            let idx = usize::from(layout.pane_surface.y) * usize::from(patched.width)
+                + usize::from(layout.pane_surface.x + x);
+            assert_eq!(
+                patched.cells[idx], full.cells[idx],
+                "x={x} transparent={transparent} dark={dark}"
+            );
+        }
+        assert_eq!(patched.cursor, full.cursor);
+
+        let cached = state.pane_surface.as_ref().expect("cached surface");
+        assert_eq!(cached.frame.cells[..4], patch_row[..]);
+    }
 }

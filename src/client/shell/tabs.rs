@@ -15,7 +15,24 @@ pub(crate) fn render_tab_bar(
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
-    buffer.set_style(area, Style::default().bg(palette.panel_bg));
+    let transparent = super::config::effective_transparent_mode(config);
+    let bar_bg = if transparent {
+        ratatui::style::Color::Reset
+    } else {
+        palette.panel_bg
+    };
+    let chrome_bg = if transparent {
+        let mut source = palette.clone();
+        source.sidebar_bg = ratatui::style::Color::Reset;
+        super::super::space_colors::resolved_sidebar_bg_color(&source, config.space_color_host)
+    } else {
+        Some(bar_bg)
+    };
+    let inactive_fg =
+        super::super::space_colors::protect_foreground(palette.overlay0, chrome_bg, 4.5);
+    let inactive_secondary_fg =
+        super::super::space_colors::protect_foreground(palette.overlay1, chrome_bg, 4.5);
+    buffer.set_style(area, Style::default().bg(bar_bg));
     let tabs = snapshot
         .tabs
         .iter()
@@ -75,11 +92,11 @@ pub(crate) fn render_tab_bar(
             " < ",
             Style::default()
                 .fg(if *tab_scroll > 0 {
-                    palette.overlay1
+                    inactive_secondary_fg
                 } else {
-                    palette.overlay0
+                    inactive_fg
                 })
-                .bg(palette.surface0),
+                .bg(bar_bg),
         );
         x = hits.tab_scroll_left.right();
         content
@@ -106,9 +123,9 @@ pub(crate) fn render_tab_bar(
                 .bg(palette.accent)
                 .add_modifier(Modifier::BOLD)
         } else if tab.custom_label {
-            Style::default().fg(palette.overlay1).bg(palette.panel_bg)
+            Style::default().fg(inactive_secondary_fg).bg(bar_bg)
         } else {
-            Style::default().fg(palette.overlay0).bg(palette.panel_bg)
+            Style::default().fg(inactive_fg).bg(bar_bg)
         };
         let padding = width.saturating_sub(display_width(&name));
         let left = padding / 2;
@@ -139,11 +156,11 @@ pub(crate) fn render_tab_bar(
             " > ",
             Style::default()
                 .fg(if can_scroll_right {
-                    palette.overlay1
+                    inactive_secondary_fg
                 } else {
-                    palette.overlay0
+                    inactive_fg
                 })
-                .bg(palette.surface0),
+                .bg(bar_bg),
         );
         hits.new_tab = Rect::new(
             hits.tab_scroll_right.right(),
@@ -163,7 +180,9 @@ pub(crate) fn render_tab_bar(
         );
     }
     if mouse_chrome {
-        render_add_button(buffer, hits.new_tab, palette);
+        let mut chrome_palette = palette.clone();
+        chrome_palette.overlay1 = inactive_secondary_fg;
+        render_add_button(buffer, hits.new_tab, &chrome_palette);
     }
 
     if first_visible.is_some_and(|index| index > 0) {
@@ -178,7 +197,7 @@ pub(crate) fn render_tab_bar(
             area.y,
             u16::from(ellipsis_x < content.right()),
             "…",
-            Style::default().fg(palette.overlay0),
+            Style::default().fg(inactive_fg),
         );
     }
     if last_visible.is_some_and(|index| index + 1 < tabs.len()) {
@@ -193,7 +212,7 @@ pub(crate) fn render_tab_bar(
             area.y,
             u16::from(ellipsis_x >= content.x && ellipsis_x < content.right()),
             "…",
-            Style::default().fg(palette.overlay0),
+            Style::default().fg(inactive_fg),
         );
     }
 
@@ -209,7 +228,15 @@ pub(crate) fn render_tab_bar(
             );
         }
     }
-    render_tab_bar_status(buffer, area, snapshot, palette);
+    render_tab_bar_status(
+        buffer,
+        area,
+        snapshot,
+        palette,
+        inactive_fg,
+        inactive_secondary_fg,
+        bar_bg,
+    );
 }
 
 pub(crate) fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
@@ -248,6 +275,9 @@ fn render_tab_bar_status(
     area: Rect,
     snapshot: &ClientShellSnapshot,
     palette: &Palette,
+    inactive_fg: ratatui::style::Color,
+    inactive_secondary_fg: ratatui::style::Color,
+    bar_bg: ratatui::style::Color,
 ) {
     let Some(status) = tab_bar_status_area(snapshot, area) else {
         return;
@@ -262,7 +292,7 @@ fn render_tab_bar_status(
                 area.y,
                 separator_width,
                 &snapshot.tab_bar_right_separator,
-                Style::default().fg(palette.overlay0).bg(palette.panel_bg),
+                Style::default().fg(inactive_fg).bg(bar_bg),
             );
             x = x.saturating_add(separator_width);
         }
@@ -273,7 +303,7 @@ fn render_tab_bar_status(
                 .bg(palette.accent)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(palette.overlay1).bg(palette.panel_bg)
+            Style::default().fg(inactive_secondary_fg).bg(bar_bg)
         };
         put_text(buffer, x, area.y, width, &segment.text, style);
         x = x.saturating_add(width);

@@ -20,45 +20,54 @@ pub(in crate::client::shell) fn render_sidebar_background(
     palette: &Palette,
 ) {
     buffer.set_style(area, Style::default().bg(palette.sidebar_bg));
+    let separator_fg = super::space_colors::protect_foreground(
+        palette.surface_dim,
+        match palette.sidebar_bg {
+            ratatui::style::Color::Reset => None,
+            bg => Some(bg),
+        },
+        3.0,
+    );
     let separator_x = area.right().saturating_sub(1);
     for y in area.y..area.bottom() {
         if let Some(cell) = buffer.cell_mut((separator_x, y)) {
             cell.set_symbol("│");
-            cell.set_style(Style::default().fg(palette.surface_dim));
+            cell.set_style(Style::default().fg(separator_fg));
         }
     }
 }
 
 pub(super) fn section_title(buffer: &mut Buffer, row: Rect, title: &str, palette: &Palette) {
     let width = display_width(title).min(row.width);
+    let x = row.x + (row.width - width) / 2;
+    let bg = buffer.cell((x, row.y)).map(|cell| cell.bg);
+    let fg = super::space_colors::protect_foreground(palette.overlay0, bg, 4.5);
     put_text(
         buffer,
-        row.x + (row.width - width) / 2,
+        x,
         row.y,
         width,
         title,
-        Style::default()
-            .fg(palette.overlay0)
-            .add_modifier(Modifier::BOLD),
+        Style::default().fg(fg).add_modifier(Modifier::BOLD),
     );
 }
 
 pub(super) fn render_add_button(buffer: &mut Buffer, rect: Rect, palette: &Palette) {
     if !rect.is_empty() {
-        put_text(
-            buffer,
-            rect.x + rect.width / 2,
-            rect.y,
-            1,
-            "+",
-            Style::default().fg(palette.overlay1),
-        );
+        let x = rect.x + rect.width / 2;
+        let y = rect.y;
+        let bg = buffer.cell((x, y)).map(|cell| cell.bg);
+        let fg = super::space_colors::protect_foreground(palette.overlay1, bg, 3.0);
+        put_text(buffer, x, y, 1, "+", Style::default().fg(fg));
     }
 }
 
 pub(super) fn control_at(hits: &ShellHitMap, point: (u16, u16)) -> Option<HoverControl> {
     if super::contains(hits.new_workspace, point) {
         return Some(HoverControl::NewWorkspace);
+    }
+    if super::contains(hits.empty_workspace_action, point) {
+        return Some(HoverControl::EmptyWorkspaceAction);
     }
     if super::contains(hits.new_tab, point) {
         return Some(HoverControl::NewTab);
@@ -136,6 +145,37 @@ pub(super) fn render_sidebar_hover(
             }
         }
     }
+}
+
+pub(super) fn render_empty_workspace_action(
+    buffer: &mut Buffer,
+    area: Rect,
+    palette: &Palette,
+) -> Rect {
+    if area.width < 3 || area.height < 1 {
+        return Rect::default();
+    }
+    let label = if area.width >= 18 {
+        "  +  New Space  "
+    } else if area.width >= 13 {
+        " + New Space "
+    } else if area.width >= 3 {
+        " + "
+    } else {
+        "+"
+    };
+    let width = display_width(label).min(area.width);
+    let x = area.x + (area.width.saturating_sub(width)) / 2;
+    let y = area.y + area.height / 2;
+    if y >= area.bottom() {
+        return Rect::default();
+    }
+    let style = Style::default()
+        .fg(palette.text)
+        .bg(palette.surface0)
+        .add_modifier(Modifier::BOLD);
+    put_text(buffer, x, y, width, label, style);
+    Rect::new(x, y, width, 1)
 }
 
 pub(super) fn render_mode_bar(
@@ -447,6 +487,12 @@ pub(super) fn render_shell(
             &mut hits,
         );
     }
+    if snapshot.workspaces.is_empty() {
+        let rect = render_empty_workspace_action(buffer, layout.pane_surface, &config.palette);
+        if !rect.is_empty() {
+            hits.empty_workspace_action = rect;
+        }
+    }
     if !config.mouse_capture {
         hits.sections = sections::Hits::default();
         hits.sidebar_divider = Rect::default();
@@ -455,6 +501,7 @@ pub(super) fn render_shell(
         hits.agent_scrollbar = Rect::default();
         hits.agent_sort_toggle = Rect::default();
         hits.new_workspace = Rect::default();
+        hits.empty_workspace_action = Rect::default();
         hits.machines.clear();
         hits.workspaces.clear();
         hits.agents.clear();

@@ -232,7 +232,6 @@ fn endpoint_notice_and_multiline_diagnostic_cover_the_actual_rows() {
 
 #[test]
 fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
-    let palette = ClientShellConfig::from_config(&Config::default()).palette;
     let overlays = vec![
         ClientShellOverlay::Onboarding,
         ClientShellOverlay::ProductAnnouncement(crate::app::state::ProductAnnouncementState {
@@ -313,13 +312,34 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
         ClientShellOverlay::Settings(ClientSettingsOverlay {
             section: ClientSettingsSection::Theme,
             selected: 0,
-            original_theme_name: String::new(),
+            original_theme_name: "catppuccin".to_string(),
+            original_dark_name: "catppuccin".to_string(),
+            original_light_name: "catppuccin-latte".to_string(),
+            original_theme_mode: crate::config::ThemeMode::Fixed,
+            original_transparent: false,
             theme_preview: None,
-            original_palette: palette,
+            dark_preview: None,
+            light_preview: None,
+            mode_preview: None,
+            transparent_preview: None,
+            active_slot: crate::client::shell::state::ThemeSlot::Manual,
             integrations: Vec::new(),
             integration_messages: Vec::new(),
             loading_integrations: false,
             installing_integrations: false,
+            theme_cursor: 0,
+            save_error: None,
+            indicator_choice: 0,
+            sound_choice: 0,
+            toast_choice: 0,
+            duration_seconds: 0,
+            dirty: false,
+            hover_choice: None,
+            hover_section: None,
+            integration_scroll: 0,
+            gallery_scroll: None,
+            gallery_click: None,
+            host_light: None,
         }),
     ];
     for overlay in overlays {

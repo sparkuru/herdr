@@ -264,12 +264,17 @@ To let Herdr switch its own UI theme when the host terminal reports a light/dark
 ```toml
 [theme]
 name = "catppuccin"
-auto_switch = true
+mode = "auto"
+transparent = false
 light_name = "catppuccin-latte"
 dark_name = "catppuccin"
 ```
 
-`auto_switch` defaults to `false`, so existing theme configs keep manual behavior. If `light_name` or `dark_name` is omitted, Herdr uses the matching built-in sibling for the configured `name` when one exists, such as `tokyo-night`/`tokyo-night-day` or `gruvbox`/`gruvbox-light`. Manual theme selection in Settings disables `auto_switch`.
+New installations start in `auto` mode. Choose `fixed` to keep one theme. In either mode, set `transparent = true` to show the terminal background behind desktop controls and unused space. Older configurations with `mode = "transparent"` retain a fixed theme with transparency enabled by default. In solid mode, pane cells with default colors inherit the theme foreground and background. Explicit ANSI and RGB colors stay intact. If `mode` is omitted, the existing `auto_switch` setting applies (default `false`). Without `light_name` or `dark_name`, Herdr looks for a matching theme pair such as `tokyo-night` and `tokyo-night-day`. Press Esc to cancel a Settings preview.
+
+Open Settings with Ctrl+b then s. Use Tab to switch sections. Apply saves changes across sections. Press Esc or click × to discard the draft across all sections. Sound previews and integration installs are separate actions.
+
+In Theme, choose Auto to edit the light and dark themes separately or Fixed to use one theme. Solid and Transparent work in both modes. Hover over a card to inspect it in the sample pane. Scroll to browse without changing the desktop. Click to try a theme, or double-click to apply the Settings draft and close. The Terminal card uses the host colors. Auto uses the host appearance report when available and otherwise infers brightness from the reported background.
 
 You can override individual colors:
 
@@ -286,7 +291,7 @@ red = "#f38ba8"
 yellow = "#f9e2af"
 ```
 
-`sidebar_bg` optionally gives the desktop sidebar its own background. When omitted, the sidebar keeps the host terminal background. `active_row_bg` changes the active Space and focused Agent row background without affecting separators or scrollbar tracks. `selection_bg` changes the Navigate-mode cursor row background in the sidebar.
+`sidebar_bg` optionally gives the desktop sidebar its own background. By default, the sidebar uses the theme panel background in Auto and Fixed modes and the terminal background in Transparent mode. `active_row_bg` changes the active Space and focused Agent row background without affecting separators or scrollbar tracks. `selection_bg` changes the Navigate-mode cursor row background in the sidebar.
 
 Color values accept hex, named colors, `rgb(r,g,b)`, or reset aliases like `reset`, `default`, `none`, and `transparent`.
 
@@ -363,9 +368,9 @@ In the expanded Agents list, the default icons include `?` for a blocked agent a
 
 ### Sidebar background colors
 
-Spaces and their Agents share an automatically assigned background color in both expanded and compact desktop sidebars. Colors are tied to workspace IDs, so sorting, grouping, or adding Agents does not change them. The background covers every content row in an entry, including a Space's branch line, while preserving unselected text colors, status indicators, and layout.
+Space and Agent rows use the same hue for a given workspace in both compact and expanded desktop sidebars. Sorting, grouping and adding Agents leave the hue unchanged. Different Spaces can share a hue.
 
-On dark sidebars the colors subtly tint the existing background. With mouse capture enabled, hovering gently brightens the entry. The selected entry uses a brighter tint and, where a gutter is available, a thin workspace-colored marker on the left; its text may be lightened for contrast. Other Agents in that Space keep their normal background. Different Spaces can share a color. When the sidebar background cannot be determined, the original backgrounds remain in use. Automatic coloring is enabled by default. To restore the previous sidebar backgrounds:
+Herdr blends this hue into the sidebar background, including the branch line. Hovering with mouse capture enabled emphasizes the row. Selection uses a stronger tint and a thin marker where the gutter has room. Text and status colors can adjust for contrast. Other Agents in that Space keep their normal background. When the background is unknown, Herdr skips tinting. To turn off automatic coloring, set the following option.
 
 ```toml
 [ui.sidebar]
@@ -503,7 +508,10 @@ delay_seconds = 1
 
 [ui.toast.herdr]
 position = "bottom-right"
+duration_seconds = 0
 ```
+
+The Herdr toast duration starts when a notification becomes visible. Use 0 for event defaults or choose 3, 5 or 10 seconds in Settings. Terminal and system notifications use their own timing.
 
 Choose `herdr` for an in-app toast, `terminal` for an outer-terminal notification that also works over SSH, `system` for the local OS notification service, or `off` to disable popups. Herdr suppresses popups for the active tab. Search `ui.toast` in the [Config reference](/docs/config-reference/) for positions, delay behavior, and clipboard feedback settings.
 

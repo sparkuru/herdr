@@ -346,20 +346,45 @@ pub(super) fn render_agent_row(
     } else {
         Style::default()
     };
-    let name_style = if row.focused {
-        Style::default()
-            .fg(super::space_colors::selected_foreground(
-                palette.text,
-                automatic_background,
-            ))
-            .add_modifier(Modifier::BOLD)
+    let name_fg = if row.focused {
+        palette.text
     } else {
-        Style::default()
-            .fg(palette.subtext0)
-            .add_modifier(Modifier::BOLD)
+        palette.subtext0
     };
-    let status_style = Style::default().fg(status_color(row.status, palette));
-    let secondary = Style::default().fg(palette.overlay0);
+    let name_style = Style::default()
+        .fg(super::space_colors::protect_foreground(
+            name_fg,
+            automatic_background,
+            4.5,
+        ))
+        .add_modifier(Modifier::BOLD);
+    let status_fg = super::space_colors::protect_foreground(
+        status_color(row.status, palette),
+        automatic_background,
+        3.0,
+    );
+    let status_style = Style::default().fg(status_fg);
+    let mut secondary_fg =
+        super::space_colors::protect_foreground(palette.overlay0, automatic_background, 4.5);
+    if let Some(base) = automatic_background {
+        if row.status == crate::api::schema::AgentStatus::Working {
+            // agent_motion tints working rows up to 5% with status color.
+            if let Some(worst) =
+                super::space_colors::tint(base, status_color(row.status, palette), 5)
+            {
+                secondary_fg =
+                    super::space_colors::protect_foreground(secondary_fg, Some(worst), 4.5);
+                secondary_fg =
+                    super::space_colors::protect_foreground(secondary_fg, Some(base), 4.5);
+            }
+        }
+    }
+    let secondary = Style::default().fg(secondary_fg);
+    let icon_fg = super::space_colors::protect_foreground(
+        status_color(row.indicator_status, palette),
+        automatic_background,
+        3.0,
+    );
     let icon = (
         match (config.status_indicators, row.indicator_status) {
             (
@@ -368,7 +393,7 @@ pub(super) fn render_agent_row(
             ) => "?",
             _ => agent_icon(row.indicator_status, config.status_indicators),
         },
-        Style::default().fg(status_color(row.indicator_status, palette)),
+        Style::default().fg(icon_fg),
     );
     let rows = if row.rows.is_empty() {
         vec![vec![crate::ui::ResolvedToken {

@@ -123,9 +123,14 @@ fn focused_last_overflow_tab_shows_its_full_label() {
     let frame = state.compose(133, 20).expect("manual scroll left");
     assert_eq!(state.tab_scroll, end_scroll - 1);
     let right = state.hits.tab_scroll_right;
+    let enabled_fg = frame.cells[(right.y * frame.width + right.x + 1) as usize].fg;
     assert_eq!(
-        frame.cells[(right.y * frame.width + right.x + 1) as usize].fg,
-        crate::protocol::color_to_u32(state.config.palette.overlay1),
+        enabled_fg,
+        crate::protocol::color_to_u32(crate::client::shell::space_colors::protect_foreground(
+            state.config.palette.overlay1,
+            Some(state.config.palette.panel_bg),
+            4.5,
+        )),
         "right arrow stays enabled while the final tab is clipped"
     );
     state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
@@ -137,11 +142,17 @@ fn focused_last_overflow_tab_shows_its_full_label() {
     let frame = state.compose(133, 20).expect("manual scroll right");
     assert_eq!(state.tab_scroll, end_scroll);
     assert!(frame_rows(&frame)[0].contains("nvim test"));
+    let disabled_fg = frame.cells[(right.y * frame.width + right.x + 1) as usize].fg;
     assert_eq!(
-        frame.cells[(right.y * frame.width + right.x + 1) as usize].fg,
-        crate::protocol::color_to_u32(state.config.palette.overlay0),
+        disabled_fg,
+        crate::protocol::color_to_u32(crate::client::shell::space_colors::protect_foreground(
+            state.config.palette.overlay0,
+            Some(state.config.palette.panel_bg),
+            4.5,
+        )),
         "right arrow dims at the useful scroll limit"
     );
+    assert_ne!(disabled_fg, enabled_fg);
 }
 
 #[test]
@@ -199,6 +210,12 @@ fn client_owned_sidebar_dividers_resize_live() {
     state.compose(106, 30).expect("expanded sidebar");
     assert!(state.hits.machines.is_empty());
     let workspace_body = state.hits.workspace_body;
+    let _ = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: workspace_body.x,
+        row: workspace_body.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
     let needless_scroll =
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::ScrollDown,
@@ -558,4 +575,61 @@ fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_cl
         crate::api::schema::Method::WorkspaceClose(params)
             if params.workspace_id == "ws_1" && !params.close_group
     ));
+}
+
+#[test]
+fn tab_bar_background_respects_mode_without_leaking_custom_sidebar() {
+    for (mode, sidebar_bg) in [
+        (
+            crate::config::ThemeMode::Fixed,
+            ratatui::style::Color::Rgb(200, 100, 0),
+        ),
+        (
+            crate::config::ThemeMode::Transparent,
+            ratatui::style::Color::Rgb(200, 100, 0),
+        ),
+    ] {
+        let mut config = Config::default();
+        config.theme.mode = Some(mode);
+        let mut config = ClientShellConfig::from_config(&config);
+        config.palette.panel_bg = ratatui::style::Color::Rgb(20, 20, 20);
+        config.palette.sidebar_bg = sidebar_bg;
+        config.palette.accent = ratatui::style::Color::Rgb(120, 160, 255);
+        config.palette.accent_fg = Some(ratatui::style::Color::Rgb(10, 10, 10));
+        config.mouse_capture = false;
+        let expected_bg = match mode {
+            crate::config::ThemeMode::Transparent => ratatui::style::Color::Reset,
+            _ => config.palette.panel_bg,
+        };
+        let accent = config.palette.accent;
+
+        let mut state = ClientShellState::new(config);
+        let mut snap = snapshot();
+        let mut second_tab = snap.tabs[0].clone();
+        second_tab.tab_id = "tab_2".into();
+        second_tab.number = 2;
+        second_tab.label = "2".into();
+        second_tab.focused = false;
+        snap.tabs.push(second_tab);
+        state.set_snapshot(Box::new(snap));
+        state.set_pane_surface(surface());
+        let frame = state.compose(100, 40).unwrap().to_ratatui_buffer().unwrap();
+
+        let focused = state
+            .hits
+            .tabs
+            .iter()
+            .find(|(_, id)| id == "tab_1")
+            .expect("focused tab")
+            .0;
+        let inactive = state
+            .hits
+            .tabs
+            .iter()
+            .find(|(_, id)| id == "tab_2")
+            .expect("inactive tab")
+            .0;
+        assert_eq!(frame[(inactive.x, inactive.y)].bg, expected_bg);
+        assert_eq!(frame[(focused.x, focused.y)].bg, accent);
+    }
 }

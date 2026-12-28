@@ -1,26 +1,46 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+// Order is used by the theme picker grouping: dark themes first, then light variants.
 pub const THEME_NAMES: &[&str] = &[
     "catppuccin",
-    "catppuccin-latte",
     "terminal",
     "tokyo-night",
-    "tokyo-night-day",
     "dracula",
     "nord",
     "gruvbox",
-    "gruvbox-light",
     "one-dark",
-    "one-light",
     "solarized",
-    "solarized-light",
     "kanagawa",
-    "kanagawa-lotus",
     "rose-pine",
-    "rose-pine-dawn",
     "vesper",
+    "catppuccin-latte",
+    "tokyo-night-day",
+    "gruvbox-light",
+    "one-light",
+    "solarized-light",
+    "kanagawa-lotus",
+    "rose-pine-dawn",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    Auto,
+    #[default]
+    Fixed,
+    Transparent,
+}
+
+impl ThemeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Fixed => "fixed",
+            Self::Transparent => "transparent",
+        }
+    }
+}
 
 pub(crate) fn canonical_theme_name(name: &str) -> Option<&'static str> {
     match name.to_lowercase().replace([' ', '_'], "-").as_str() {
@@ -61,14 +81,45 @@ pub(crate) fn canonical_theme_name(name: &str) -> Option<&'static str> {
 pub struct ThemeConfig {
     /// Built-in theme name. Default: "catppuccin".
     pub name: Option<String>,
+    /// Display mode: auto/fixed/transparent. Missing means legacy auto_switch semantics.
+    pub mode: Option<ThemeMode>,
     /// Follow host terminal light/dark appearance and switch between theme names.
     pub auto_switch: bool,
     /// Theme name used when `auto_switch` selects a dark appearance.
     pub dark_name: Option<String>,
     /// Theme name used when `auto_switch` selects a light appearance.
     pub light_name: Option<String>,
+    /// Transparent background (orthogonal to auto/fixed). None uses legacy mode mapping.
+    pub transparent: Option<bool>,
     /// Custom overrides — applied on top of the selected base theme.
     pub custom: Option<CustomThemeColors>,
+}
+
+impl ThemeConfig {
+    /// Effective mode, preserving legacy configs where mode is absent.
+    /// Legacy `mode = "transparent"` maps to Fixed; transparency is orthogonal.
+    pub fn effective_mode(&self) -> ThemeMode {
+        match self.mode {
+            Some(ThemeMode::Transparent) => ThemeMode::Fixed,
+            Some(mode) => mode,
+            None if self.auto_switch => ThemeMode::Auto,
+            None => ThemeMode::Fixed,
+        }
+    }
+
+    /// Effective transparency, preserving legacy `mode = "transparent"`.
+    pub fn effective_transparent(&self) -> bool {
+        self.transparent
+            .unwrap_or(matches!(self.mode, Some(ThemeMode::Transparent)))
+    }
+
+    pub(crate) fn with_new_user_defaults(mut self) -> Self {
+        if self.mode.is_none() && !self.auto_switch {
+            self.mode = Some(ThemeMode::Auto);
+            self.auto_switch = true;
+        }
+        self
+    }
 }
 
 impl ThemeConfig {
@@ -345,9 +396,119 @@ active_row_bg = "#131415"
     fn theme_defaults_when_missing() {
         let config: Config = toml::from_str("").unwrap();
         assert!(config.theme.name.is_none());
+        assert!(config.theme.mode.is_none());
         assert!(!config.theme.auto_switch);
         assert!(config.theme.dark_name.is_none());
         assert!(config.theme.light_name.is_none());
         assert!(config.theme.custom.is_none());
+        assert_eq!(config.theme.effective_mode(), ThemeMode::Fixed);
+    }
+
+    #[test]
+    fn theme_mode_parses_and_preserves_legacy_auto_switch_meaning() {
+        let auto: Config = toml::from_str(
+            r#"
+[theme]
+auto_switch = true
+"#,
+        )
+        .unwrap();
+        assert_eq!(auto.theme.mode, None);
+        assert_eq!(auto.theme.effective_mode(), ThemeMode::Auto);
+        assert!(!auto.theme.effective_transparent());
+
+        let fixed: Config = toml::from_str(
+            r#"
+[theme]
+name = "tokyo-night"
+auto_switch = false
+"#,
+        )
+        .unwrap();
+        assert_eq!(fixed.theme.effective_mode(), ThemeMode::Fixed);
+        assert!(!fixed.theme.effective_transparent());
+
+        // Legacy mode = "transparent" maps to Fixed + transparent (orthogonal).
+        let explicit: Config = toml::from_str(
+            r#"
+[theme]
+mode = "transparent"
+name = "nord"
+auto_switch = true
+"#,
+        )
+        .unwrap();
+        assert_eq!(explicit.theme.mode, Some(ThemeMode::Transparent));
+        assert_eq!(explicit.theme.effective_mode(), ThemeMode::Fixed);
+        assert!(explicit.theme.effective_transparent());
+    }
+
+    #[test]
+    fn new_user_default_theme_is_auto() {
+        let theme = ThemeConfig::default().with_new_user_defaults();
+        assert_eq!(theme.mode, Some(ThemeMode::Auto));
+        assert!(theme.auto_switch);
+        assert_eq!(theme.effective_mode(), ThemeMode::Auto);
+        assert!(!theme.effective_transparent());
+    }
+
+    #[test]
+    fn theme_transparent_is_orthogonal_to_mode() {
+        let auto_transparent: Config = toml::from_str(
+            r#"
+[theme]
+mode = "auto"
+transparent = true
+name = "dracula"
+dark_name = "nord"
+light_name = "tokyo-night-day"
+auto_switch = true
+"#,
+        )
+        .unwrap();
+        assert_eq!(auto_transparent.theme.effective_mode(), ThemeMode::Auto);
+        assert!(auto_transparent.theme.effective_transparent());
+        assert_eq!(auto_transparent.theme.dark_name.as_deref(), Some("nord"));
+        assert_eq!(
+            auto_transparent.theme.light_name.as_deref(),
+            Some("tokyo-night-day")
+        );
+
+        let auto_solid: Config = toml::from_str(
+            r#"
+[theme]
+mode = "auto"
+transparent = false
+dark_name = "gruvbox"
+light_name = "gruvbox-light"
+"#,
+        )
+        .unwrap();
+        assert_eq!(auto_solid.theme.effective_mode(), ThemeMode::Auto);
+        assert!(!auto_solid.theme.effective_transparent());
+
+        let fixed_transparent: Config = toml::from_str(
+            r#"
+[theme]
+mode = "fixed"
+transparent = true
+name = "vesper"
+"#,
+        )
+        .unwrap();
+        assert_eq!(fixed_transparent.theme.effective_mode(), ThemeMode::Fixed);
+        assert!(fixed_transparent.theme.effective_transparent());
+
+        let fixed_solid: Config = toml::from_str(
+            r#"
+[theme]
+mode = "fixed"
+transparent = false
+name = "kanagawa"
+"#,
+        )
+        .unwrap();
+        assert_eq!(fixed_solid.theme.effective_mode(), ThemeMode::Fixed);
+        assert!(!fixed_solid.theme.effective_transparent());
     }
 }

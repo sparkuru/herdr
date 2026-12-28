@@ -90,14 +90,9 @@ fn draw_total(buffer: &mut Buffer, title: Rect, count: usize, end: u16, palette:
     let width = display_width(&text);
     let x = title.right().saturating_add(1);
     if x.saturating_add(width) <= end {
-        put_text(
-            buffer,
-            x,
-            title.y,
-            width,
-            &text,
-            Style::default().fg(palette.overlay1),
-        );
+        let bg = buffer.cell((x, title.y)).map(|cell| cell.bg);
+        let fg = super::super::space_colors::protect_foreground(palette.overlay1, bg, 4.5);
+        put_text(buffer, x, title.y, width, &text, Style::default().fg(fg));
     }
 }
 
@@ -110,13 +105,15 @@ fn bottom(area: &mut Rect, n: u16) -> Rect {
 fn divider(buffer: &mut Buffer, area: &mut Rect, palette: &Palette) -> Rect {
     let row = take(area, 1);
     if !row.is_empty() {
+        let bg = buffer.cell((row.x, row.y)).map(|cell| cell.bg);
+        let fg = super::super::space_colors::protect_foreground(palette.surface_dim, bg, 3.0);
         put_text(
             buffer,
             row.x,
             row.y,
             row.width,
             &"─".repeat(row.width.into()),
-            Style::default().fg(palette.surface_dim),
+            Style::default().fg(fg),
         );
     }
     row
@@ -188,13 +185,22 @@ impl HiddenRow<'_> {
             if let Some(name) = machine {
                 let width = display_width(name).min(rect.width / 3);
                 content.width -= width;
+                let chrome_bg = super::super::space_colors::resolved_sidebar_bg_color(
+                    palette,
+                    config.space_color_host,
+                );
+                let machine_fg = super::super::space_colors::protect_foreground(
+                    palette.overlay1,
+                    background.or(chrome_bg),
+                    4.5,
+                );
                 put_text(
                     buffer,
                     content.right(),
                     rect.y,
                     width,
                     name,
-                    Style::default().fg(palette.overlay1),
+                    Style::default().fg(machine_fg),
                 );
                 if let Some(bg) = background {
                     buffer.set_style(rect, Style::default().bg(bg));
@@ -230,9 +236,13 @@ impl HiddenRow<'_> {
         }
         buffer.set_style(rect, style);
         if self.ask {
-            let ask = Style::default()
-                .fg(palette.red)
-                .remove_modifier(Modifier::DIM);
+            let chrome_bg = super::super::space_colors::resolved_sidebar_bg_color(
+                palette,
+                config.space_color_host,
+            );
+            let ask_fg =
+                super::super::space_colors::protect_foreground(palette.red, chrome_bg, 3.0);
+            let ask = Style::default().fg(ask_fg).remove_modifier(Modifier::DIM);
             put_text(buffer, rect.x, rect.y, 1, "?", ask);
         }
     }
@@ -280,8 +290,15 @@ fn drawer_title(
     signals: &str,
     hits: &mut Hits,
     palette: &Palette,
+    config: &ClientShellConfig,
 ) -> Rect {
-    let rule = Style::default().fg(palette.overlay0);
+    let chrome_bg =
+        super::super::space_colors::resolved_sidebar_bg_color(palette, config.space_color_host);
+    let rule_fg = super::super::space_colors::protect_foreground(palette.overlay0, chrome_bg, 3.0);
+    let title_fg = super::super::space_colors::protect_foreground(palette.overlay1, chrome_bg, 4.5);
+    let ask_fg = super::super::space_colors::protect_foreground(palette.red, chrome_bg, 3.0);
+    let work_fg = super::super::space_colors::protect_foreground(palette.yellow, chrome_bg, 3.0);
+    let rule = Style::default().fg(rule_fg);
     let body = frame(buffer, rect, rule);
     let header = Rect::new(rect.x, rect.y, rect.width, 1);
     hits.drawers[index] = rect;
@@ -299,14 +316,7 @@ fn drawer_title(
     if pool && rect.width >= 5 {
         end -= 1;
         hits.refresh = Rect::new(end, rect.y, 1, 1);
-        put_text(
-            buffer,
-            end,
-            rect.y,
-            1,
-            "↻",
-            Style::default().fg(palette.overlay1),
-        );
+        put_text(buffer, end, rect.y, 1, "↻", Style::default().fg(title_fg));
     }
     let length = display_width(label) + display_width(signals);
     let x = left + (end - left).saturating_sub(length).min(2);
@@ -315,15 +325,11 @@ fn drawer_title(
         put_text(buffer, x - 1, rect.y, 1, " ", rule);
     }
     let (signal, signal_color) = if signals.contains('?') {
-        ("?", palette.red)
+        ("?", ask_fg)
     } else {
-        ("●", palette.yellow)
+        ("●", work_fg)
     };
-    for (part, color) in [
-        (label, palette.overlay1),
-        (signals, signal_color),
-        (" ", palette.overlay0),
-    ] {
+    for (part, color) in [(label, title_fg), (signals, signal_color), (" ", rule_fg)] {
         let width = display_width(part).min(end - cursor);
         put_text(
             buffer,
@@ -441,6 +447,7 @@ fn draw_hidden(
         signals,
         hits,
         palette,
+        config,
     );
     if list.is_empty() {
         return;
@@ -623,14 +630,19 @@ pub(in crate::client::shell) fn draw(
     } else {
         format!("{arrow} bg")
     };
-    let body = drawer_title(buffer, drawer, BACKGROUND, &label, "", hits, palette);
+    let body = drawer_title(
+        buffer, drawer, BACKGROUND, &label, "", hits, palette, config,
+    );
     if sections.pool_failed && !hits.refresh.is_empty() {
-        buffer.set_style(hits.refresh, Style::default().fg(palette.red));
+        let chrome_bg =
+            super::super::space_colors::resolved_sidebar_bg_color(palette, config.space_color_host);
+        let fg = super::super::space_colors::protect_foreground(palette.red, chrome_bg, 3.0);
+        buffer.set_style(hits.refresh, Style::default().fg(fg));
     }
     if !body.is_empty() {
         hits.lists[BACKGROUND] = body;
         if let Some(active) = active {
-            sections.draw_pool(buffer, body, active, hits, palette);
+            sections.draw_pool(buffer, body, active, hits, palette, config);
         }
     }
     (spaces, agents, footer)
@@ -678,7 +690,12 @@ impl ClientShellState {
     pub(in crate::client::shell) fn draw_section_hover(&self, buffer: &mut Buffer, rect: Rect) {
         let hits = &self.hits.sections;
         let palette = &self.config.palette;
-        let style = Style::default().fg(palette.accent);
+        let chrome_bg = super::super::space_colors::resolved_sidebar_bg_color(
+            palette,
+            self.config.space_color_host,
+        );
+        let accent = super::super::space_colors::protect_foreground(palette.accent, chrome_bg, 3.0);
+        let style = Style::default().fg(accent);
         if let Some(drawer) = hits
             .drawers
             .iter()

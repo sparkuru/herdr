@@ -62,11 +62,18 @@ impl Sections {
         endpoint: &ClientShellEndpoint,
         hits: &mut Hits,
         palette: &Palette,
+        config: &ClientShellConfig,
     ) {
         if area.is_empty() {
             return;
         }
-        let muted = Style::default().fg(palette.overlay1);
+        let chrome_bg =
+            super::super::space_colors::resolved_sidebar_bg_color(palette, config.space_color_host);
+        let muted = Style::default().fg(super::super::space_colors::protect_foreground(
+            palette.overlay1,
+            chrome_bg,
+            4.5,
+        ));
         if self.pool_failed || self.pool.is_empty() {
             let hints = if self.pool_failed {
                 &["Refresh failed"][..]
@@ -109,13 +116,18 @@ impl Sections {
             } else {
                 format!(" {name}")
             };
+            let status_fg = super::super::space_colors::protect_foreground(
+                status_color(member.agent_status, palette),
+                chrome_bg,
+                3.0,
+            );
             render::put_text(
                 buffer,
                 row.x,
                 row.y,
                 row.width,
                 &label,
-                Style::default().fg(status_color(member.agent_status, palette)),
+                Style::default().fg(status_fg),
             );
             if height > 1 {
                 let offset = render::display_width(&label);

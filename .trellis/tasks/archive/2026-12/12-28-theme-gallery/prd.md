@@ -1,0 +1,2 @@
+# Theme gallery
+确认 13:54:57 录屏方案。固定大小、有留白和微型终端的卡片，悬停和选中保留真实色样，仅边框/标记变化，System 单列 Terminal，Dark/Light 与人类可读名称。Auto / Fixed、Solid / Transparent 分段，Auto 才显示 Dark/Light 编辑目标，当前生效与编辑区分。右侧使用候选颜色展示微型 Herdr、Tabs、Spaces、Agents 状态、Git 和代码。悬停只改右预览、滚轮只滚内容、单击全局试用、双击同卡应用关闭，方向键按网格、Space 选择、Enter 应用，Tab 切页、Esc/×取消。未改弱化 Apply，Unsaved changes 放按钮旁。保持跨页草稿与失败信息。排查宿主外观跟随，用现有信号，不能推断 ElyTerminal 支持。保留其他页面、服务、未提交工作及用户配置。

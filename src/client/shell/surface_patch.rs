@@ -105,6 +105,23 @@ fn pane_geometry_matches(
         && left.pixel_height == right.pixel_height
 }
 
+fn map_patch_cells(
+    cells: &[crate::protocol::CellData],
+    opaque_defaults: Option<(u32, u32)>,
+) -> Vec<crate::protocol::CellData> {
+    match opaque_defaults {
+        Some((default_fg, default_bg)) => cells
+            .iter()
+            .map(|cell| {
+                let mut mapped = cell.clone();
+                super::map_terminal_default_cell(&mut mapped, default_fg, default_bg);
+                mapped
+            })
+            .collect(),
+        None => cells.to_vec(),
+    }
+}
+
 impl ClientShellState {
     pub(crate) fn apply_pane_surface_patch(
         &mut self,
@@ -183,30 +200,34 @@ impl ClientShellState {
             .filter(|area| {
                 current.frame.width <= area.width && current.frame.height <= area.height
             });
-        let composed_patch = fast_path_area.map(|area| ClientComposedSurfacePatch {
-            rows: patch
-                .rows
-                .iter()
-                .map(|row| crate::protocol::PaneSurfacePatchRow {
-                    x: area.x.saturating_add(row.x),
-                    y: area.y.saturating_add(row.y),
-                    cells: row.cells.clone(),
-                })
-                .collect(),
-            cursor: if self.dock_is_focused() {
-                let (cols, rows) = self.last_composed_size.unwrap_or_default();
-                self.dock_cursor(self.layout(cols, rows).dock_surface)
-            } else {
-                patch
-                    .cursor
-                    .clone()
-                    .map(|cursor| crate::protocol::CursorState {
-                        x: area.x.saturating_add(cursor.x),
-                        y: area.y.saturating_add(cursor.y),
-                        visible: cursor.visible,
-                        shape: cursor.shape,
+        let composed_patch = fast_path_area.map(|area| {
+            let terminal_defaults =
+                super::terminal_default_colors(self.effective_transparent(), &self.config.palette);
+            ClientComposedSurfacePatch {
+                rows: patch
+                    .rows
+                    .iter()
+                    .map(|row| crate::protocol::PaneSurfacePatchRow {
+                        x: area.x.saturating_add(row.x),
+                        y: area.y.saturating_add(row.y),
+                        cells: map_patch_cells(&row.cells, terminal_defaults),
                     })
-            },
+                    .collect(),
+                cursor: if self.dock_is_focused() {
+                    let (cols, rows) = self.last_composed_size.unwrap_or_default();
+                    self.dock_cursor(self.layout(cols, rows).dock_surface)
+                } else {
+                    patch
+                        .cursor
+                        .clone()
+                        .map(|cursor| crate::protocol::CursorState {
+                            x: area.x.saturating_add(cursor.x),
+                            y: area.y.saturating_add(cursor.y),
+                            visible: cursor.visible,
+                            shape: cursor.shape,
+                        })
+                },
+            }
         });
         if let Some(area) = fast_path_area {
             let applied = self

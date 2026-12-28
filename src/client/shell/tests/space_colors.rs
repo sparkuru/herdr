@@ -93,8 +93,18 @@ fn assert_original_content_preserved(
     colored: &Buffer,
     original: &Buffer,
     selected: &[Rect],
-    selected_text: ratatui::style::Color,
+    working_agents: &[Rect],
+    wave_color: ratatui::style::Color,
 ) {
+    fn rgb(color: ratatui::style::Color) -> Option<crate::terminal_theme::RgbColor> {
+        match color {
+            ratatui::style::Color::Rgb(r, g, b) => {
+                Some(crate::terminal_theme::RgbColor { r, g, b })
+            }
+            _ => None,
+        }
+    }
+
     for y in colored.area.y..colored.area.bottom() {
         for x in colored.area.x..colored.area.right() {
             let new = &colored[(x, y)];
@@ -106,14 +116,52 @@ fn assert_original_content_preserved(
                 continue;
             }
             assert_eq!(new.symbol(), old.symbol(), "{x},{y}");
-            // Only decorative wave ink is mixed against the changing Space base.
-            if new.fg != old.fg && !matches!(new.symbol(), "▁" | "▂" | "▃" | "▄" | "▅") {
+            assert_eq!(new.modifier, old.modifier, "{x},{y}");
+            // Decorative wave ink is mixed against the row background.
+            if new.fg == old.fg || matches!(new.symbol(), "▁" | "▂" | "▃" | "▄" | "▅") {
+                continue;
+            }
+            let (Some(fg_old), Some(fg_new), Some(bg)) = (rgb(old.fg), rgb(new.fg), rgb(new.bg))
+            else {
+                panic!("unexpected non-rgb foreground change at {x},{y}");
+            };
+            let is_status = matches!(
+                old.symbol(),
+                "●" | "○" | "◔" | "◑" | "◕" | "✓" | "×" | "◌" | "◐" | "◒" | "◓" | "◍"
+            );
+            let min = if is_status { 3.0 } else { 4.5 };
+            assert!(
+                fg_new.contrast_ratio(bg) >= min,
+                "changed fg not readable at {x},{y}: {}",
+                fg_new.contrast_ratio(bg)
+            );
+            let working_second_line = working_agents.iter().find_map(|rect| {
+                (rect.height >= 2 && y == rect.y + 1 && x >= rect.x && x < rect.right())
+                    .then_some(*rect)
+            });
+            if let Some(rect) = working_second_line {
+                let base = colored[(rect.x, y)].bg;
+                let worst = super::super::space_colors::tint(base, wave_color, 5).unwrap_or(base);
+                let Some(worst) = rgb(worst) else {
+                    panic!("working agent row must have rgb background at {x},{y}");
+                };
                 assert!(
-                    is_selected && old.fg == selected_text,
-                    "unexpected foreground at {x},{y}"
+                    fg_old.contrast_ratio(worst) < min,
+                    "unnecessary fg change at {x},{y}: old {} new {} base {:?} worst {:?}",
+                    fg_old.contrast_ratio(worst),
+                    fg_new.contrast_ratio(bg),
+                    bg,
+                    worst
+                );
+            } else {
+                assert!(
+                    fg_old.contrast_ratio(bg) < min,
+                    "unnecessary fg change at {x},{y}: old {} new {} bg {:?}",
+                    fg_old.contrast_ratio(bg),
+                    fg_new.contrast_ratio(bg),
+                    bg
                 );
             }
-            assert_eq!(new.modifier, old.modifier, "{x},{y}");
         }
     }
 }
@@ -215,11 +263,19 @@ fn space_colors_cover_entries_and_match_agents_without_changing_text() {
 
         state.config.auto_space_colors = false;
         let original = state.compose(100, 40).unwrap().to_ratatui_buffer().unwrap();
+        let working_agents = state
+            .hits
+            .agents
+            .iter()
+            .filter(|(rect, _)| rect.height >= 2)
+            .map(|(rect, _)| *rect)
+            .collect::<Vec<_>>();
         assert_original_content_preserved(
             &colored,
             &original,
             &[first, selected_agent],
-            state.config.palette.text,
+            &working_agents,
+            state.config.palette.yellow,
         );
         assert_eq!(
             original[(second.x, second.y)].bg,
@@ -407,6 +463,7 @@ fn space_colors_render_distinctly_with_a_light_theme_on_a_dark_terminal() {
 
     let mut config = Config::default();
     config.theme.name = Some("rose-pine-dawn".into());
+    config.theme.mode = Some(crate::config::ThemeMode::Transparent);
     config.ui.sidebar.spaces =
         toml::from_str(r#"rows = [["state_icon", "workspace"], ["branch"]]"#).unwrap();
     let mut projected = spaces_with_agents();
@@ -476,11 +533,19 @@ fn space_colors_render_distinctly_with_a_light_theme_on_a_dark_terminal() {
 
     state.config.auto_space_colors = false;
     let original = state.compose(100, 40).unwrap().to_ratatui_buffer().unwrap();
+    let working_agents = state
+        .hits
+        .agents
+        .iter()
+        .filter(|(rect, _)| rect.height >= 2)
+        .map(|(rect, _)| *rect)
+        .collect::<Vec<_>>();
     assert_original_content_preserved(
         &colored,
         &original,
         &[first, agent_rect(&state, "pane_1")],
-        state.config.palette.text,
+        &working_agents,
+        state.config.palette.yellow,
     );
     let selected_text = (first.x..first.right())
         .find(|&x| {
@@ -516,6 +581,7 @@ fn transparent_light_theme_waits_for_host_before_tinting() {
 
     let mut config = Config::default();
     config.theme.name = Some("rose-pine-dawn".into());
+    config.theme.mode = Some(crate::config::ThemeMode::Transparent);
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     state.set_snapshot(Box::new(spaces_with_agents()));
     state.set_pane_surface(surface());
@@ -583,6 +649,7 @@ fn terminal_theme_space_colors_follow_host_appearance_and_fallback_when_unknown(
     for compact in [false, true] {
         let mut config = Config::default();
         config.theme.name = Some("terminal".into());
+        config.theme.mode = Some(crate::config::ThemeMode::Transparent);
         let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
         state.sidebar_collapsed = compact;
         state.set_snapshot(Box::new(spaces_with_agents()));
@@ -658,11 +725,19 @@ fn terminal_theme_space_colors_follow_host_appearance_and_fallback_when_unknown(
                 assert_ne!(selected_color, previous);
             }
             last_color = Some(selected_color);
+            let working_agents = state
+                .hits
+                .agents
+                .iter()
+                .filter(|(rect, _)| rect.height >= 2)
+                .map(|(rect, _)| *rect)
+                .collect::<Vec<_>>();
             assert_original_content_preserved(
                 &rendered,
                 &original,
                 &[selected, agent_rect(&state, "pane_1")],
-                state.config.palette.text,
+                &working_agents,
+                state.config.palette.yellow,
             );
         }
 
@@ -870,4 +945,120 @@ fn agent_motion_done_settles_then_clears_only_on_presented_result() {
         seen.frame.cells[usize::from(rect.y) * 106 + usize::from(rect.x) + 1].symbol,
         "○"
     );
+}
+
+#[test]
+fn row_mix_levels_are_distinct_and_hover_is_intermediate() {
+    use crate::terminal_theme::{DefaultColorKind, RgbColor};
+    use ratatui::style::Color;
+
+    let mut config = Config::default();
+    config.theme.name = Some("rose-pine-dawn".into());
+    config.theme.mode = Some(crate::config::ThemeMode::Transparent);
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(spaces_with_agents()));
+    state.set_pane_surface(surface());
+    state.handle_raw_events(vec![RawInputEvent::HostDefaultColor {
+        kind: DefaultColorKind::Background,
+        color: RgbColor {
+            r: 35,
+            g: 38,
+            b: 39,
+        },
+    }]);
+    let frame = state.compose(100, 40).unwrap().to_ratatui_buffer().unwrap();
+    let normal = workspace_rect(&state, "ws_2");
+    let selected = workspace_rect(&state, "ws_1");
+    let normal_bg = frame[(normal.x, normal.y)].bg;
+    let selected_bg = frame[(selected.x, selected.y)].bg;
+    let hover_bg = super::super::space_colors::hover_background(normal_bg);
+    assert_ne!(normal_bg, selected_bg);
+    assert_ne!(normal_bg, hover_bg);
+    assert_ne!(selected_bg, hover_bg);
+
+    // The tinted row must keep known RGB text/status readable.
+    for (rect, bg_color) in [(normal, normal_bg), (selected, selected_bg)] {
+        let Color::Rgb(r, g, b) = bg_color else {
+            panic!("expected rgb row background");
+        };
+        let bg = RgbColor { r, g, b };
+        let Color::Rgb(hr, hg, hb) = super::super::space_colors::hover_background(bg_color) else {
+            panic!("expected rgb hover background");
+        };
+        let hover = RgbColor {
+            r: hr,
+            g: hg,
+            b: hb,
+        };
+        for x in rect.x..rect.right() {
+            for y in rect.y..rect.bottom() {
+                let cell = &frame[(x, y)];
+                let Color::Rgb(r, g, b) = cell.fg else {
+                    continue;
+                };
+                let fg = RgbColor { r, g, b };
+                if cell.symbol().trim().is_empty() || cell.symbol() == "▏" {
+                    continue;
+                }
+                let is_status = matches!(
+                    cell.symbol(),
+                    "●" | "○" | "◔" | "◑" | "◕" | "✓" | "×" | "◌" | "◐" | "◒" | "◓"
+                );
+                let min = if is_status { 3.0 } else { 4.5 };
+                assert!(
+                    fg.contrast_ratio(bg) >= min,
+                    "contrast {} < {} for {:?} at {x},{y}",
+                    fg.contrast_ratio(bg),
+                    min,
+                    cell.symbol()
+                );
+                assert!(
+                    fg.contrast_ratio(hover) >= min,
+                    "hover contrast {} < {} for {:?} at {x},{y}",
+                    fg.contrast_ratio(hover),
+                    min,
+                    cell.symbol()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn light_sidebar_mix_levels_keep_distinct_rows() {
+    use crate::terminal_theme::{DefaultColorKind, RgbColor};
+    use ratatui::style::Color;
+
+    let mut config = Config::default();
+    config.theme.name = Some("rose-pine-dawn".into());
+    config.theme.mode = Some(crate::config::ThemeMode::Transparent);
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(spaces_with_agents()));
+    state.set_pane_surface(surface());
+    state.handle_raw_events(vec![RawInputEvent::HostDefaultColor {
+        kind: DefaultColorKind::Background,
+        color: RgbColor {
+            r: 245,
+            g: 245,
+            b: 240,
+        },
+    }]);
+    let frame = state.compose(100, 40).unwrap().to_ratatui_buffer().unwrap();
+    let normal = workspace_rect(&state, "ws_2");
+    let selected = workspace_rect(&state, "ws_1");
+    let normal_bg = frame[(normal.x, normal.y)].bg;
+    let selected_bg = frame[(selected.x, selected.y)].bg;
+    let hover_bg = super::super::space_colors::hover_background(normal_bg);
+    assert_ne!(normal_bg, selected_bg);
+    assert_ne!(normal_bg, hover_bg);
+    assert_ne!(selected_bg, hover_bg);
+    for bg in [normal_bg, selected_bg, hover_bg] {
+        let Color::Rgb(r, g, b) = bg else {
+            panic!("expected rgb")
+        };
+        assert!(
+            RgbColor { r, g, b }.inferred_appearance()
+                == crate::terminal_theme::HostAppearance::Light
+        );
+    }
 }

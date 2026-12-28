@@ -8,23 +8,8 @@ const HUE_STEP: usize = 30;
 
 // Hues progress around the color wheel. Each set keeps a similar perceived
 // brightness so a hue change does not make the theme's foregrounds disappear.
-const LIGHT_BACKGROUNDS: [(u8, u8, u8); 12] = [
-    (255, 221, 239),
-    (255, 222, 215),
-    (255, 228, 197),
-    (255, 236, 190),
-    (230, 244, 196),
-    (203, 249, 213),
-    (180, 252, 237),
-    (172, 251, 255),
-    (183, 247, 255),
-    (210, 240, 255),
-    (242, 232, 255),
-    (255, 224, 255),
-];
-
-// Saturated versions of the same hue stops. Interpolate these directly:
-// recovering hue from the pastel colors compresses blue/cyan into one tint.
+// Saturated hue stops. Interpolate these directly: recovering hue from
+// pastel colors compresses blue/cyan into one tint.
 const ACCENTS: [(u8, u8, u8); 12] = [
     (220, 50, 140),
     (220, 80, 50),
@@ -72,7 +57,7 @@ fn rgb(color: Color) -> Option<RgbColor> {
     }
 }
 
-fn background_base(palette: &Palette, host: ColorHost) -> Option<RgbColor> {
+pub(super) fn background_base(palette: &Palette, host: ColorHost) -> Option<RgbColor> {
     if let Some(sidebar) = rgb(palette.sidebar_bg) {
         return Some(sidebar);
     }
@@ -85,6 +70,10 @@ fn background_base(palette: &Palette, host: ColorHost) -> Option<RgbColor> {
     // Appearance alone does not reveal its actual RGB value; wait for the
     // corresponding host background rather than guessing a visibly wrong base.
     host.background
+}
+
+pub(super) fn resolved_sidebar_bg_color(palette: &Palette, host: ColorHost) -> Option<Color> {
+    background_base(palette, host).map(color)
 }
 
 // A transparent sidebar can sit on a terminal of the opposite appearance
@@ -130,10 +119,14 @@ pub(super) fn workspace_palette(source: &Palette, host: ColorHost) -> Palette {
         color(target)
     };
     palette.text = readable(source.text, 4.5);
+    palette.subtext0 = readable(source.subtext0, 4.5);
     palette.blue = readable(source.blue, 3.0);
+    palette.green = readable(source.green, 3.0);
     palette.yellow = readable(source.yellow, 3.0);
+    palette.red = readable(source.red, 3.0);
     palette.overlay0 = readable(source.overlay0, 3.0);
     palette.overlay1 = readable(source.overlay1, 3.0);
+    palette.surface_dim = readable(source.surface_dim, 3.0);
     palette.accent = readable(source.accent, 3.0);
     if palette.accent != source.accent {
         palette.accent_fg = rgb(palette.accent).map(|accent| color(contrast(accent)));
@@ -180,29 +173,19 @@ pub(super) fn background_for_index(
 ) -> Option<Color> {
     let base = background_base(palette, host)?;
     let accent = accent_rgb(index);
-    if base.inferred_appearance() == HostAppearance::Dark {
-        return Some(color(mix_rgb(base, accent, if selected { 20 } else { 10 })));
-    }
-    // Keep the existing readable light-theme treatment on light sidebars.
-    let light = light_rgb(index);
-    let color = if selected {
-        mix_rgb(
-            light,
-            RgbColor {
-                r: 255,
-                g: 255,
-                b: 255,
-            },
-            60,
-        )
-    } else {
-        light
-    };
-    Some(self::color(color))
+    let weight = mix_weight(base, selected);
+    Some(color(mix_rgb(base, accent, weight)))
 }
 
-fn light_rgb(index: usize) -> RgbColor {
-    interpolate(&LIGHT_BACKGROUNDS, index)
+fn mix_weight(base: RgbColor, selected: bool) -> u16 {
+    // R2: keep the same hue per project; vary only the accent mix by state and
+    // host lightness. Initial values from design, calibrated for contrast.
+    match (base.inferred_appearance(), selected) {
+        (HostAppearance::Dark, false) => 10,
+        (HostAppearance::Dark, true) => 24,
+        (HostAppearance::Light, false) => 8,
+        (HostAppearance::Light, true) => 20,
+    }
 }
 
 fn accent_rgb(index: usize) -> RgbColor {
@@ -245,38 +228,68 @@ pub(super) fn tint(base: Color, ink: Color, percent: u16) -> Option<Color> {
 }
 
 pub(super) fn hover_background(background: Color) -> Color {
-    rgb(background).map_or(background, |background| {
-        color(mix_rgb(
-            background,
-            RgbColor {
+    rgb(background).map_or(background, |bg| {
+        let (target, weight) = match bg.inferred_appearance() {
+            // Move toward the pole that preserves readable-foreground contrast.
+            // Pure black/white need the opposite pole to remain visible.
+            HostAppearance::Dark => (RgbColor { r: 0, g: 0, b: 0 }, 6),
+            HostAppearance::Light => (
+                RgbColor {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                },
+                6,
+            ),
+        };
+        let mixed = mix_rgb(bg, target, weight);
+        if mixed != bg {
+            return color(mixed);
+        }
+        let fallback = match bg.inferred_appearance() {
+            HostAppearance::Dark => RgbColor {
                 r: 255,
                 g: 255,
                 b: 255,
             },
-            6,
-        ))
+            HostAppearance::Light => RgbColor { r: 0, g: 0, b: 0 },
+        };
+        color(mix_rgb(bg, fallback, weight))
     })
 }
 
-pub(super) fn selected_foreground(foreground: Color, background: Option<Color>) -> Color {
-    let (Some(foreground_rgb), Some(background_rgb)) = (rgb(foreground), background.and_then(rgb))
-    else {
+pub(super) fn protect_foreground(
+    foreground: Color,
+    background: Option<Color>,
+    min_ratio: f64,
+) -> Color {
+    let (Some(fg_rgb), Some(bg_rgb)) = (rgb(foreground), background.and_then(rgb)) else {
         return foreground;
     };
-    if background_rgb.inferred_appearance() != HostAppearance::Dark
-        || foreground_rgb.contrast_ratio(background_rgb) >= 3.0
-    {
+    if fg_rgb.contrast_ratio(bg_rgb) >= min_ratio {
         return foreground;
     }
-    color(mix_rgb(
-        foreground_rgb,
-        RgbColor {
-            r: 255,
-            g: 255,
-            b: 255,
-        },
-        65,
-    ))
+    let white = RgbColor {
+        r: 255,
+        g: 255,
+        b: 255,
+    };
+    let black = RgbColor::default();
+    let target = if white.contrast_ratio(bg_rgb) >= black.contrast_ratio(bg_rgb) {
+        white
+    } else {
+        black
+    };
+    let other = if target.r == 255 { black } else { white };
+    for target in [target, other] {
+        for weight in [20, 35, 50, 65, 80, 100] {
+            let candidate = mix_rgb(fg_rgb, target, weight);
+            if candidate.contrast_ratio(bg_rgb) >= min_ratio {
+                return color(candidate);
+            }
+        }
+    }
+    color(target)
 }
 
 pub(super) fn draw_marker(buffer: &mut Buffer, area: Rect, index: usize) {
@@ -287,7 +300,8 @@ pub(super) fn draw_marker(buffer: &mut Buffer, area: Rect, index: usize) {
     for y in area.y..area.bottom() {
         if let Some(cell) = buffer.cell_mut((area.x, y)) {
             if cell.symbol() == " " {
-                cell.set_symbol("▏").set_fg(accent);
+                let fg = protect_foreground(accent, Some(cell.bg), 3.0);
+                cell.set_symbol("▏").set_fg(fg);
             }
         }
     }
@@ -354,10 +368,6 @@ mod tests {
     fn background_for_index(index: usize, palette: &Palette, selected: bool) -> Color {
         super::background_for_index(index, palette, reported_host(palette), selected)
             .expect("built-in palette")
-    }
-
-    fn background_base(palette: &Palette) -> RgbColor {
-        super::background_base(palette, reported_host(palette)).expect("built-in palette")
     }
 
     #[test]
@@ -527,28 +537,8 @@ mod tests {
             let selected =
                 super::background(&ClientEndpointId::Local, id, &palette, host, true).unwrap();
             assert_eq!(rgb(normal), Some(mix_rgb(base, accent_rgb(index), 10)));
-            assert_eq!(rgb(selected), Some(mix_rgb(base, accent_rgb(index), 20)));
+            assert_eq!(rgb(selected), Some(mix_rgb(base, accent_rgb(index), 24)));
             assert_ne!(normal, selected);
-        }
-    }
-
-    #[test]
-    fn reported_light_theme_keeps_labels_and_blue_status_readable() {
-        let palette = Palette::rose_pine_dawn();
-        for id in ["w8F", "w8D", "w5C", "w8Z", "w93", "w9K", "w9P"] {
-            for selected in [false, true] {
-                let background =
-                    rgb(background(&ClientEndpointId::Local, id, &palette, selected)).unwrap();
-                for (foreground, minimum) in [
-                    (palette.text, 7.0),
-                    (palette.subtext0, 3.3),
-                    (palette.overlay0, 2.2),
-                    (palette.green, 4.5),
-                ] {
-                    let ratio = rgb(foreground).unwrap().contrast_ratio(background);
-                    assert!(ratio >= minimum, "{id}, selected={selected}: ratio={ratio}");
-                }
-            }
         }
     }
 
@@ -576,53 +566,77 @@ mod tests {
         assert!(u16::from(lr) + u16::from(lg) + u16::from(lb) > 3 * 128);
     }
 
-    #[test]
-    fn dark_theme_text_and_status_colors_remain_readable() {
-        let palette = Palette::catppuccin();
+    fn assert_palette_rows_readable_after_protection(
+        palette: &Palette,
+        foregrounds: &[(Color, f64)],
+    ) {
         for index in 0..HUE_COUNT {
             for selected in [false, true] {
-                let background = rgb(background_for_index(index, &palette, selected)).unwrap();
-                for foreground in [
-                    palette.text,
-                    palette.subtext0,
-                    palette.red,
-                    palette.green,
-                    palette.yellow,
-                ] {
+                let background = background_for_index(index, palette, selected);
+                let bg = rgb(background).unwrap();
+                for (foreground, min_ratio) in foregrounds.iter().copied() {
+                    let corrected =
+                        super::protect_foreground(foreground, Some(background), min_ratio);
+                    let corrected_rgb = rgb(corrected).unwrap();
+                    let original = rgb(foreground).unwrap();
                     assert!(
-                        rgb(foreground).unwrap().contrast_ratio(background) >= 3.0,
-                        "palette index {index}, selected={selected}, foreground={foreground:?}"
+                        corrected_rgb.contrast_ratio(bg) >= min_ratio,
+                        "index {index}, selected={selected}, fg={foreground:?}, ratio={}",
+                        corrected_rgb.contrast_ratio(bg)
                     );
-                }
-                assert!(rgb(palette.overlay0).unwrap().contrast_ratio(background) >= 2.0);
-            }
-        }
-    }
-
-    #[test]
-    fn light_theme_preserves_most_of_the_existing_text_and_status_contrast() {
-        for palette in [Palette::catppuccin_latte(), Palette::rose_pine_dawn()] {
-            let base = background_base(&palette);
-            for index in 0..HUE_COUNT {
-                for selected in [false, true] {
-                    let background = rgb(background_for_index(index, &palette, selected)).unwrap();
-                    for foreground in [
-                        palette.text,
-                        palette.subtext0,
-                        palette.overlay0,
-                        palette.red,
-                        palette.green,
-                        palette.yellow,
-                    ] {
-                        let foreground = rgb(foreground).unwrap();
-                        assert!(
-                            foreground.contrast_ratio(background)
-                                >= foreground.contrast_ratio(base) * 0.85,
-                            "palette index {index}, selected={selected}, foreground={foreground:?}"
+                    if original.contrast_ratio(bg) >= min_ratio {
+                        assert_eq!(
+                            corrected, foreground,
+                            "already-passing foreground changed at index {index}, selected={selected}"
                         );
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn dark_theme_rows_keep_text_and_status_readable_after_protection() {
+        let palette = Palette::catppuccin();
+        assert_palette_rows_readable_after_protection(
+            &palette,
+            &[
+                (palette.text, 4.5),
+                (palette.subtext0, 4.5),
+                (palette.overlay0, 4.5),
+                (palette.blue, 3.0),
+                (palette.red, 3.0),
+                (palette.green, 3.0),
+                (palette.yellow, 3.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn light_theme_rows_keep_text_and_status_readable_after_protection() {
+        for palette in [Palette::catppuccin_latte(), Palette::rose_pine_dawn()] {
+            assert_palette_rows_readable_after_protection(
+                &palette,
+                &[
+                    (palette.text, 4.5),
+                    (palette.subtext0, 4.5),
+                    (palette.overlay0, 4.5),
+                    (palette.blue, 3.0),
+                    (palette.red, 3.0),
+                    (palette.green, 3.0),
+                    (palette.yellow, 3.0),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn protect_foreground_lifts_real_rose_pine_dawn_chrome_contrast() {
+        let bg = Color::Rgb(250, 244, 237);
+        let title = protect_foreground(Color::Rgb(152, 147, 165), Some(bg), 4.5);
+        let divider = protect_foreground(Color::Rgb(242, 233, 225), Some(bg), 3.0);
+        let bg_rgb = rgb(bg).unwrap();
+        assert!(rgb(title).unwrap().contrast_ratio(bg_rgb) >= 4.5);
+        assert!(rgb(divider).unwrap().contrast_ratio(bg_rgb) >= 3.0);
     }
 }

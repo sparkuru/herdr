@@ -84,8 +84,11 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 #                  vesper
 # name = "catppuccin"
 
-# Follow host terminal light/dark appearance and switch Herdr UI themes.
-# Existing manual behavior is unchanged unless this is true.
+# mode: "auto" follows host light/dark; "fixed" keeps one theme.
+# transparent is orthogonal: true uses the host background in either mode.
+# When mode is missing, legacy auto_switch decides (false = fixed). New installs default to auto.
+# mode = "auto"
+# transparent = false
 # auto_switch = false
 # dark_name = "catppuccin"
 # light_name = "catppuccin-latte"

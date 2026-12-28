@@ -47,6 +47,7 @@ mod state;
 mod surface_patch;
 mod terminal_link;
 mod text_editor;
+mod theme_gallery;
 mod word_selection;
 mod worktrees;
 pub(super) use text_editor::TextEditor;
@@ -238,6 +239,41 @@ fn status_color(
 }
 
 fn blit_pane_surface(target: &mut FrameData, source: &FrameData, area: Rect) {
+    blit_pane_surface_with_defaults(target, source, area, None);
+}
+
+fn terminal_default_colors(
+    transparent: bool,
+    palette: &crate::app::state::Palette,
+) -> Option<(u32, u32)> {
+    (!transparent).then(|| {
+        (
+            crate::protocol::color_to_u32(palette.text),
+            crate::protocol::color_to_u32(palette.panel_bg),
+        )
+    })
+}
+
+fn map_terminal_default_cell(
+    cell: &mut crate::protocol::CellData,
+    default_fg: u32,
+    default_bg: u32,
+) {
+    let reset = crate::protocol::color_to_u32(ratatui::style::Color::Reset);
+    if cell.fg == reset {
+        cell.fg = default_fg;
+    }
+    if cell.bg == reset {
+        cell.bg = default_bg;
+    }
+}
+
+pub(super) fn blit_pane_surface_with_defaults(
+    target: &mut FrameData,
+    source: &FrameData,
+    area: Rect,
+    opaque_defaults: Option<(u32, u32)>,
+) {
     let copy_width = source.width.min(area.width);
     let copy_height = source.height.min(area.height);
     let hyperlink_base = target.hyperlinks.len() as u32;
@@ -259,6 +295,9 @@ fn blit_pane_surface(target: &mut FrameData, source: &FrameData, area: Rect) {
             target_cell.hyperlink = source_cell.hyperlink.and_then(|index| {
                 ((index as usize) < source.hyperlinks.len()).then_some(hyperlink_base + index)
             });
+            if let Some((default_fg, default_bg)) = opaque_defaults {
+                map_terminal_default_cell(target_cell, default_fg, default_bg);
+            }
         }
     }
 

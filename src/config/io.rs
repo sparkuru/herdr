@@ -83,8 +83,10 @@ impl Config {
         let content = match read_optional_config(&path) {
             Ok(Some(content)) => content,
             Ok(None) => {
+                let mut config = Self::default();
+                config.theme = config.theme.with_new_user_defaults();
                 return LoadedConfig {
-                    config: Self::default(),
+                    config,
                     diagnostics: Vec::new(),
                     invalid_sections: Vec::new(),
                 };
@@ -197,8 +199,10 @@ pub fn load_live_config() -> Result<LoadedConfig, Vec<String>> {
     let content = match read_optional_config(&path) {
         Ok(Some(content)) => content,
         Ok(None) => {
+            let mut config = Config::default();
+            config.theme = config.theme.with_new_user_defaults();
             return Ok(LoadedConfig {
-                config: Config::default(),
+                config,
                 diagnostics: Vec::new(),
                 invalid_sections: Vec::new(),
             });

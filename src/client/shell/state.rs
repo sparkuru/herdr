@@ -45,14 +45,17 @@ pub(crate) struct ClientShellConfig {
     pub(super) reduced_motion: bool,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
     pub(super) sound_enabled: bool,
+    pub(super) sound_config: crate::config::SoundConfig,
     pub(super) toast_delivery: crate::config::ToastDelivery,
     pub(super) toast_delay_seconds: u64,
+    pub(super) toast_duration_seconds: u64,
     pub(super) toast_position: crate::config::ToastHerdrPosition,
     pub(super) copy_on_select: bool,
     pub(super) clipboard_toast_enabled: bool,
     pub(super) clipboard_toast_position: crate::config::ToastClipboardPosition,
     pub(super) theme_name: String,
     pub(super) theme_runtime: crate::app::state::ThemeRuntimeConfig,
+    pub(super) preview_transparent: Option<bool>,
     pub(super) palette: Palette,
     pub(super) keybinds: LiveKeybindConfig,
     pub(super) local_keys: crate::config::KeysConfig,
@@ -110,6 +113,7 @@ pub(super) enum HoverControl {
     Section(Rect),
     Divider(Rect),
     NewWorkspace,
+    EmptyWorkspaceAction,
     NewTab,
     Tab(usize),
 }
@@ -142,6 +146,7 @@ pub(super) struct ShellHitMap {
     pub(super) dock_divider: Rect,
     pub(super) dock_surface: Rect,
     pub(super) new_workspace: Rect,
+    pub(super) empty_workspace_action: Rect,
     pub(super) new_tab: Rect,
     pub(super) tab_scroll_left: Rect,
     pub(super) tab_scroll_right: Rect,
@@ -473,17 +478,45 @@ impl ClientSettingsSection {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ThemeSlot {
+    Dark,
+    Light,
+    Manual,
+}
+
 #[derive(Debug)]
 pub(super) struct ClientSettingsOverlay {
     pub(super) section: ClientSettingsSection,
     pub(super) selected: usize,
     pub(super) original_theme_name: String,
-    pub(super) original_palette: Palette,
+    pub(super) original_dark_name: String,
+    pub(super) original_light_name: String,
+    pub(super) original_theme_mode: crate::config::ThemeMode,
+    pub(super) original_transparent: bool,
     pub(super) theme_preview: Option<String>,
+    pub(super) dark_preview: Option<String>,
+    pub(super) light_preview: Option<String>,
+    pub(super) mode_preview: Option<crate::config::ThemeMode>,
+    pub(super) transparent_preview: Option<bool>,
+    pub(super) active_slot: ThemeSlot,
     pub(super) integrations: Vec<crate::api::schema::IntegrationInfo>,
     pub(super) integration_messages: Vec<String>,
     pub(super) loading_integrations: bool,
     pub(super) installing_integrations: bool,
+    pub(super) theme_cursor: usize,
+    pub(super) indicator_choice: usize,
+    pub(super) sound_choice: usize,
+    pub(super) toast_choice: usize,
+    pub(super) duration_seconds: u64,
+    pub(super) dirty: bool,
+    pub(super) hover_choice: Option<usize>,
+    pub(super) hover_section: Option<ClientSettingsSection>,
+    pub(super) integration_scroll: usize,
+    pub(super) save_error: Option<String>,
+    pub(super) gallery_scroll: Option<usize>,
+    pub(super) gallery_click: Option<(usize, std::time::Instant)>,
+    pub(super) host_light: Option<bool>,
 }
 
 #[derive(Debug)]

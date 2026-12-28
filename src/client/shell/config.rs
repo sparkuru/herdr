@@ -4,39 +4,152 @@ pub(super) fn merged_config_diagnostic(
     local: Option<&str>,
     endpoint: Option<&str>,
 ) -> Option<String> {
+    fn is_unknown_keys(message: &str) -> bool {
+        message.contains("unknown keys")
+    }
     match (local, endpoint) {
         (Some(local), Some(endpoint)) if local == endpoint => {
             Some(format!("client + endpoint: {local}"))
         }
         (Some(local), Some(endpoint)) => Some(format!("client: {local}\nendpoint: {endpoint}")),
-        (Some(local), None) => Some(local.to_owned()),
-        (None, Some(endpoint)) => Some(endpoint.to_owned()),
+        (Some(local), None) => {
+            if is_unknown_keys(local) {
+                Some(format!("client: {local}"))
+            } else {
+                Some(local.to_owned())
+            }
+        }
+        (None, Some(endpoint)) => {
+            if is_unknown_keys(endpoint) {
+                Some(format!("endpoint: {endpoint}"))
+            } else {
+                Some(endpoint.to_owned())
+            }
+        }
         (None, None) => None,
     }
 }
 
+pub(super) fn effective_transparent_mode(config: &ClientShellConfig) -> bool {
+    config
+        .preview_transparent
+        .unwrap_or_else(|| config.theme_runtime.is_transparent())
+}
+
 impl ClientShellState {
+    pub(super) fn effective_transparent(&self) -> bool {
+        if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_ref() {
+            if let Some(transparent) = settings.transparent_preview {
+                return transparent;
+            }
+        }
+        effective_transparent_mode(&self.config)
+    }
+
     pub(super) fn refresh_host_palette(&mut self) -> bool {
-        let effective = crate::app::client_palette_for_appearance(
-            &self.config.theme_runtime,
-            self.host_appearance,
-            &self.host_theme,
-        );
-        let preview = if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
-            settings
-                .original_theme_name
-                .clone_from(&self.config.theme_runtime.manual_name);
-            settings.original_palette = effective.clone();
-            settings.theme_preview.as_deref()
-        } else {
-            None
+        let draft = match self.overlay.as_ref() {
+            Some(ClientShellOverlay::Settings(settings)) => {
+                let has_draft = settings.mode_preview.is_some()
+                    || settings.transparent_preview.is_some()
+                    || settings.theme_preview.is_some()
+                    || settings.dark_preview.is_some()
+                    || settings.light_preview.is_some();
+                has_draft.then_some((
+                    settings.theme_preview.clone(),
+                    settings.dark_preview.clone(),
+                    settings.light_preview.clone(),
+                    settings.mode_preview,
+                    settings.transparent_preview,
+                    settings.active_slot,
+                ))
+            }
+            _ => None,
         };
-        let palette = if let Some(name) = preview {
-            self.config.theme_name = name.to_owned();
-            crate::app::client_palette_for_theme(&self.config.theme_runtime, name, &self.host_theme)
+        if draft.is_none() {
+            self.config.preview_transparent = None;
+        }
+
+        let (display_name, palette) = if let Some((
+            manual_preview,
+            dark_preview,
+            light_preview,
+            mode_preview,
+            transparent_preview,
+            active_slot,
+        )) = draft
+        {
+            let mut runtime = self.config.theme_runtime.clone();
+            if let Some(name) = manual_preview {
+                runtime.manual_name = name;
+            }
+            if let Some(name) = dark_preview {
+                runtime.dark_name = name;
+            }
+            if let Some(name) = light_preview {
+                runtime.light_name = name;
+            }
+
+            let base_mode = match mode_preview.unwrap_or(runtime.mode) {
+                crate::config::ThemeMode::Auto => crate::config::ThemeMode::Auto,
+                crate::config::ThemeMode::Fixed | crate::config::ThemeMode::Transparent => {
+                    crate::config::ThemeMode::Fixed
+                }
+            };
+            let transparent = transparent_preview.unwrap_or(runtime.is_transparent());
+
+            runtime.mode = base_mode;
+            runtime.auto_switch = base_mode == crate::config::ThemeMode::Auto;
+            runtime.transparent = transparent;
+            self.config.preview_transparent = Some(transparent);
+
+            let display_name = match active_slot {
+                super::state::ThemeSlot::Dark if base_mode == crate::config::ThemeMode::Auto => {
+                    runtime.dark_name.clone()
+                }
+                super::state::ThemeSlot::Light if base_mode == crate::config::ThemeMode::Auto => {
+                    runtime.light_name.clone()
+                }
+                _ => runtime.manual_name.clone(),
+            };
+
+            let palette = if base_mode == crate::config::ThemeMode::Auto {
+                crate::app::client_palette_for_appearance(
+                    &runtime,
+                    self.host_appearance,
+                    &self.host_theme,
+                )
+            } else {
+                crate::app::client_palette_for_theme(&runtime, &display_name, &self.host_theme)
+            };
+            (display_name, palette)
         } else {
-            effective
+            let palette = crate::app::client_palette_for_appearance(
+                &self.config.theme_runtime,
+                self.host_appearance,
+                &self.host_theme,
+            );
+            (self.config.theme_runtime.manual_name.clone(), palette)
         };
+
+        if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
+            // Reload may have updated the real config; keep rollback current.
+            settings.original_theme_name = self.config.theme_runtime.manual_name.clone();
+            settings.original_dark_name = self.config.theme_runtime.dark_name.clone();
+            settings.original_light_name = self.config.theme_runtime.light_name.clone();
+            settings.original_theme_mode = match self.config.theme_runtime.mode {
+                crate::config::ThemeMode::Auto => crate::config::ThemeMode::Auto,
+                crate::config::ThemeMode::Fixed | crate::config::ThemeMode::Transparent => {
+                    crate::config::ThemeMode::Fixed
+                }
+            };
+            settings.original_transparent = self.config.theme_runtime.is_transparent();
+            settings.host_light = self
+                .host_appearance
+                .map(|appearance| appearance == crate::terminal_theme::HostAppearance::Light);
+        }
+
+        self.config.theme_name = display_name;
+
         let host_appearance = self.host_appearance.or_else(|| {
             self.host_theme
                 .background
@@ -129,11 +242,32 @@ impl ClientShellState {
         match crate::config::load_live_config() {
             Ok(loaded) => {
                 let agent_panel_sort = self.config.agent_panel_sort;
+                let old_indicator = super::settings::indicator_index(self.config.status_indicators);
+                let old_sound = usize::from(!self.config.sound_enabled);
+                let old_toast = super::settings::toast_index(self.config.toast_delivery);
+                let old_duration = self.config.toast_duration_seconds;
                 let diagnostics = self.config.apply_live_config(
                     &loaded.config,
                     &loaded.diagnostics,
                     &loaded.invalid_sections,
                 );
+                if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
+                    if settings.indicator_choice == old_indicator {
+                        settings.indicator_choice =
+                            super::settings::indicator_index(self.config.status_indicators);
+                    }
+                    if settings.sound_choice == old_sound {
+                        settings.sound_choice = usize::from(!self.config.sound_enabled);
+                    }
+                    if settings.toast_choice == old_toast {
+                        settings.toast_choice =
+                            super::settings::toast_index(self.config.toast_delivery);
+                    }
+                    if settings.duration_seconds == old_duration {
+                        settings.duration_seconds = self.config.toast_duration_seconds;
+                    }
+                    settings.dirty = Self::settings_dirty(settings, &self.config);
+                }
                 self.refresh_host_palette();
                 if !self.sidebar_width_manual {
                     self.sidebar_width = self.config.sidebar_width;
@@ -181,14 +315,17 @@ impl ClientShellConfig {
             status_indicators: config.ui.status_indicators,
             reduced_motion: config.ui.reduced_motion,
             sound_enabled: config.ui.sound.enabled,
+            sound_config: config.ui.sound.clone(),
             toast_delivery: config.ui.toast.delivery,
             toast_delay_seconds: config.ui.toast.delay_seconds,
+            toast_duration_seconds: config.ui.toast.herdr.duration_seconds,
             toast_position: config.ui.toast.herdr.position,
             copy_on_select: config.ui.copy_on_select,
             clipboard_toast_enabled: config.ui.toast.clipboard.enabled,
             clipboard_toast_position: config.ui.toast.clipboard.position,
             theme_name: theme_runtime.manual_name.clone(),
             theme_runtime,
+            preview_transparent: None,
             palette: crate::app::client_palette_from_config(config),
             keybinds: config
                 .live_keybinds_with_diagnostics()
@@ -410,8 +547,10 @@ impl ClientShellConfig {
                 self.status_indicators = ui.status_indicators;
                 self.reduced_motion = ui.reduced_motion;
                 self.sound_enabled = ui.sound.enabled;
+                self.sound_config = ui.sound.clone();
                 self.toast_delivery = ui.toast.delivery;
                 self.toast_delay_seconds = ui.toast.delay_seconds;
+                self.toast_duration_seconds = ui.toast.herdr.duration_seconds;
                 self.toast_position = ui.toast.herdr.position;
                 self.copy_on_select = ui.copy_on_select;
                 self.clipboard_toast_enabled = ui.toast.clipboard.enabled;
@@ -668,5 +807,75 @@ mod tests {
             shell.keybinds.prefix,
             vec![(KeyCode::Char('x'), KeyModifiers::CONTROL)]
         );
+    }
+
+    #[test]
+    fn auto_edit_host_events_follow_actual_appearance_and_sync_host_light() {
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        state.config.theme_runtime.auto_switch = true;
+        state.config.theme_runtime.mode = crate::config::ThemeMode::Auto;
+        state.open_settings_overlay();
+
+        {
+            let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_mut() else {
+                panic!("settings overlay");
+            };
+            // Simulate an active edit so refresh_host_palette takes the draft path.
+            settings.dark_preview = Some("catppuccin-mocha".to_owned());
+        }
+
+        let dark = crate::app::client_palette_for_appearance(
+            &state.config.theme_runtime,
+            Some(crate::terminal_theme::HostAppearance::Dark),
+            &state.host_theme,
+        );
+        let light = crate::app::client_palette_for_appearance(
+            &state.config.theme_runtime,
+            Some(crate::terminal_theme::HostAppearance::Light),
+            &state.host_theme,
+        );
+
+        state.host_appearance = Some(crate::terminal_theme::HostAppearance::Dark);
+        let repaint = state.refresh_host_palette();
+        let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
+            panic!("settings overlay");
+        };
+        assert_eq!(settings.host_light, Some(false));
+        assert!(repaint);
+        assert_eq!(state.config.palette, dark);
+
+        let outcome = state.handle_raw_events(vec![
+            crate::raw_input::RawInputEvent::HostColorSchemeChanged(
+                crate::terminal_theme::HostAppearance::Light,
+            ),
+        ]);
+        let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
+            panic!("settings overlay");
+        };
+        assert!(outcome.repaint);
+        assert!(outcome.query_host_theme);
+        assert_eq!(settings.host_light, Some(true));
+        assert_eq!(state.config.palette, light);
+
+        // Explicit host appearance report stays authoritative during Auto edits.
+        let _ignored =
+            state.handle_raw_events(vec![crate::raw_input::RawInputEvent::HostDefaultColor {
+                kind: crate::terminal_theme::DefaultColorKind::Background,
+                color: crate::terminal_theme::RgbColor {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                },
+            }]);
+        let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_ref() else {
+            panic!("settings overlay");
+        };
+        assert!(state.host_appearance_explicit);
+        assert_eq!(
+            state.host_appearance,
+            Some(crate::terminal_theme::HostAppearance::Light)
+        );
+        assert_eq!(settings.host_light, Some(true));
+        assert_eq!(state.config.palette, light);
     }
 }

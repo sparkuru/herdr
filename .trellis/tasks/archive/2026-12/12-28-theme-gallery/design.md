@@ -1,0 +1,1 @@
+客户端 Settings 专属展示和输入。禁止协议变更、每帧 I/O、全屏额外扫描。基线 7af52c10 加前三轮未提交结果，备份 .local/theme-gallery/before。保护 tests/input.rs settings_* 热重载与取消、startup_overlays 宽窄命中、graphics 叠层、Fixed 不随宿主。各工作者审阅相关边界并汇报风险。MA 远端 linux x86_64 验证，真实 SSH 隔离配置验收，保留默认安装。
