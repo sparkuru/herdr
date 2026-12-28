@@ -194,4 +194,16 @@ Live handoff is experimental and opt-in:
 herdr --remote workbox --handoff
 ```
 
+Check the current session with `herdr status` or `herdr --remote workbox status`. Add `--json` to read `server.live_handoff_readiness`. The local command `herdr status server --json` places `live_handoff_readiness` at the root. These checks do not start a server.
+
+The `live_handoff` capability describes platform support. Servers with `live_handoff_preflight_v1` also check the current session.
+
+| State | Meaning |
+| --- | --- |
+| `ready` | The current terminal bindings pass preflight. The server checks them again before disconnecting clients. Later steps can still fail. |
+| `blocked` | The `reason` identifies the obstacle. For example, `mixed_pty_ownership` means the session contains both directly managed and independently supervised terminals. |
+| `unknown` | The server is stopped, the server or remote CLI lacks preflight support, or the check failed or returned an invalid response. |
+
+When replacement is necessary, `--handoff` proceeds only for a ready session. A refusal or failed attempt never triggers a fallback stop. If the connection drops during an attempt, check the running server again before retrying.
+
 Replacing the local executable manually does not stop a compatible running server. Plain `herdr --remote workbox` also keeps a compatible remote server running across version differences. Use `--handoff` when remote setup needs to replace a supported running server without losing its pane processes.

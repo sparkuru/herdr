@@ -6764,6 +6764,38 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "server.live_handoff_preflight",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "server.live_handoff_checked",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/ServerLiveHandoffParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -8245,6 +8277,30 @@
               "type": "object"
             }
           ]
+        },
+        "LiveHandoffReadiness": {
+          "properties": {
+            "reason": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "$ref": "#/schemas/success_response/$defs/LiveHandoffReadinessState",
+              "default": "unknown"
+            }
+          },
+          "type": "object"
+        },
+        "LiveHandoffReadinessState": {
+          "enum": [
+            "ready",
+            "blocked",
+            "unknown"
+          ],
+          "type": "string"
         },
         "NotificationShowReason": {
           "enum": [
@@ -11203,6 +11259,19 @@
                 "terminals"
               ],
               "type": "object"
+            },
+            {
+              "$ref": "#/schemas/success_response/$defs/LiveHandoffReadiness",
+              "properties": {
+                "type": {
+                  "const": "live_handoff_readiness",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -11230,6 +11299,9 @@
               "type": "boolean"
             },
             "live_handoff": {
+              "type": "boolean"
+            },
+            "live_handoff_preflight_v1": {
               "type": "boolean"
             },
             "ssh_agent_registration": {

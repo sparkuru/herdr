@@ -8,6 +8,7 @@ pub mod integrations;
 pub(crate) mod operations;
 pub mod panes;
 pub mod plugins;
+pub(crate) mod readiness;
 pub mod response;
 pub mod server;
 pub mod session;
@@ -23,6 +24,7 @@ pub use events::*;
 pub use integrations::*;
 pub use panes::*;
 pub use plugins::*;
+pub(crate) use readiness::*;
 pub use response::*;
 pub use server::*;
 pub use session::*;
@@ -162,6 +164,8 @@ operations::define_operations! {
     GroupTakeover(GroupTakeoverParams) => "group.takeover.v1", true, false;
     TabMoveV1(TabMoveV1Params) => "tab.move.v1", true, true;
     PaneRelocate(PaneRelocateParams) => "pane.relocate.v1", true, true;
+    ServerLiveHandoffPreflight(EmptyParams) => "server.live_handoff_preflight", false, false;
+    ServerLiveHandoffChecked(ServerLiveHandoffParams) => "server.live_handoff_checked", false, false;
 }
 
 #[cfg(test)]

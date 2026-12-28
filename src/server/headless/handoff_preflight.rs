@@ -1,0 +1,253 @@
+use super::*;
+use crate::api::schema::LiveHandoffReadiness;
+#[cfg(unix)]
+use crate::api::schema::LiveHandoffReadinessState;
+
+/// Stable reason codes returned by `server.live_handoff_preflight` and
+/// consumed by status and update clients. Keep them free of paths, credentials
+/// and tickets.
+pub(super) const REASON_UNSUPPORTED_PLATFORM: &str = "unsupported_platform";
+#[cfg(unix)]
+pub(super) const REASON_BACKGROUND_POOL: &str = "background_pool";
+#[cfg(unix)]
+pub(super) const REASON_MIXED_PTY_OWNERSHIP: &str = "mixed_pty_ownership";
+#[cfg(unix)]
+pub(super) const REASON_UNBOUND_TERMINAL: &str = "unbound_terminal";
+#[cfg(unix)]
+pub(super) const REASON_MISSING_MAPPING: &str = "missing_mapping";
+#[cfg(unix)]
+pub(super) const REASON_DUPLICATE_MAPPING: &str = "duplicate_mapping";
+#[cfg(unix)]
+pub(super) const REASON_HANDOFF_IN_PROGRESS: &str = "handoff_in_progress";
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct LiveHandoffObservations {
+    pub(super) background_pool: bool,
+    pub(super) duplicate_mapping: bool,
+    pub(super) missing_mapping: bool,
+    pub(super) unbound_terminal: bool,
+    pub(super) direct_terminals: usize,
+    pub(super) supervised_terminals: usize,
+}
+
+#[cfg(unix)]
+impl LiveHandoffObservations {
+    pub(super) fn readiness(&self) -> LiveHandoffReadiness {
+        if self.background_pool {
+            return LiveHandoffReadiness::blocked(REASON_BACKGROUND_POOL);
+        }
+        if self.duplicate_mapping {
+            return LiveHandoffReadiness::blocked(REASON_DUPLICATE_MAPPING);
+        }
+        if self.missing_mapping {
+            return LiveHandoffReadiness::blocked(REASON_MISSING_MAPPING);
+        }
+        if self.unbound_terminal {
+            return LiveHandoffReadiness::blocked(REASON_UNBOUND_TERMINAL);
+        }
+        if self.direct_terminals > 0 && self.supervised_terminals > 0 {
+            return LiveHandoffReadiness::blocked(REASON_MIXED_PTY_OWNERSHIP);
+        }
+        LiveHandoffReadiness::ready()
+    }
+}
+
+#[cfg(unix)]
+pub(super) struct LiveHandoffPlan {
+    pub(super) pane_by_terminal: HashMap<crate::terminal::TerminalId, u32>,
+}
+
+#[cfg(unix)]
+pub(super) fn live_handoff_refusal_message(readiness: &LiveHandoffReadiness) -> String {
+    let message = match readiness.reason.as_deref() {
+        Some(REASON_BACKGROUND_POOL) => "use server handoff for background terminals",
+        Some(REASON_UNBOUND_TERMINAL) => "use deferred handoff for unbound terminals",
+        Some(REASON_MIXED_PTY_OWNERSHIP) => "mixed PTY handoff is unavailable",
+        Some(REASON_MISSING_MAPPING) => "live handoff mapping is missing a pane or terminal",
+        Some(REASON_DUPLICATE_MAPPING) => {
+            "live handoff mapping has duplicate pane-to-terminal bindings"
+        }
+        Some(REASON_UNSUPPORTED_PLATFORM) => "live handoff is only supported on Unix",
+        Some(REASON_HANDOFF_IN_PROGRESS) => "server is already stopping or transferring",
+        _ => "live handoff is blocked for this session",
+    };
+    match readiness.reason.as_deref() {
+        Some(reason) => format!("{message} ({reason})"),
+        None => message.to_string(),
+    }
+}
+
+impl HeadlessServer {
+    #[cfg(not(unix))]
+    pub(super) fn live_handoff_readiness(&self) -> LiveHandoffReadiness {
+        LiveHandoffReadiness::blocked(REASON_UNSUPPORTED_PLATFORM)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn live_handoff_readiness(&self) -> LiveHandoffReadiness {
+        match self.live_handoff_plan() {
+            Ok(_) => LiveHandoffReadiness::ready(),
+            Err(readiness) => readiness,
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn live_handoff_plan(&self) -> Result<LiveHandoffPlan, LiveHandoffReadiness> {
+        if self.shutting_down
+            || self.app.state.should_quit
+            || self.server_stop.is_requested()
+            || self.host_shutdown_requested()
+            || self.handoff_in_progress
+        {
+            return Err(LiveHandoffReadiness::blocked(REASON_HANDOFF_IN_PROGRESS));
+        }
+        let (observations, pane_by_terminal) = self.live_handoff_observations();
+        let readiness = observations.readiness();
+        if readiness.state != LiveHandoffReadinessState::Ready {
+            return Err(readiness);
+        }
+        Ok(LiveHandoffPlan { pane_by_terminal })
+    }
+
+    #[cfg(unix)]
+    fn live_handoff_observations(
+        &self,
+    ) -> (
+        LiveHandoffObservations,
+        HashMap<crate::terminal::TerminalId, u32>,
+    ) {
+        let mut observations = LiveHandoffObservations {
+            background_pool: !self.app.state.pool_routes.is_empty(),
+            ..LiveHandoffObservations::default()
+        };
+        let mut pane_by_terminal = HashMap::new();
+        for workspace in &self.app.state.workspaces {
+            for tab in &workspace.tabs {
+                for (pane_id, pane) in &tab.panes {
+                    let terminal_id = &pane.attached_terminal_id;
+                    if pane_by_terminal
+                        .insert(terminal_id.clone(), pane_id.raw())
+                        .is_some()
+                    {
+                        observations.duplicate_mapping = true;
+                    }
+                    match self.app.state.terminals.get(terminal_id) {
+                        None => observations.missing_mapping = true,
+                        Some(terminal) => {
+                            if self.app.terminal_runtimes.get(terminal_id).is_none()
+                                && terminal.pending_agent_resume_plan.is_none()
+                            {
+                                observations.missing_mapping = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (terminal_id, runtime) in self.app.terminal_runtimes.iter() {
+            if !pane_by_terminal.contains_key(terminal_id) {
+                observations.unbound_terminal = true;
+            }
+            if !self.app.state.terminals.contains_key(terminal_id) {
+                observations.missing_mapping = true;
+            }
+            #[cfg(herdr_pty_supervisor)]
+            if runtime.supervisor().is_some() {
+                observations.supervised_terminals += 1;
+            } else {
+                observations.direct_terminals += 1;
+            }
+            #[cfg(not(herdr_pty_supervisor))]
+            {
+                let _ = runtime;
+                observations.direct_terminals += 1;
+            }
+        }
+        (observations, pane_by_terminal)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_and_supervised_sessions_are_ready() {
+        let direct = LiveHandoffObservations {
+            direct_terminals: 2,
+            ..LiveHandoffObservations::default()
+        };
+        assert_eq!(direct.readiness(), LiveHandoffReadiness::ready());
+
+        let supervised = LiveHandoffObservations {
+            supervised_terminals: 3,
+            ..LiveHandoffObservations::default()
+        };
+        assert_eq!(supervised.readiness(), LiveHandoffReadiness::ready());
+    }
+
+    #[test]
+    fn blockers_use_stable_reason_codes() {
+        let cases = [
+            (
+                LiveHandoffObservations {
+                    background_pool: true,
+                    ..LiveHandoffObservations::default()
+                },
+                REASON_BACKGROUND_POOL,
+            ),
+            (
+                LiveHandoffObservations {
+                    duplicate_mapping: true,
+                    ..LiveHandoffObservations::default()
+                },
+                REASON_DUPLICATE_MAPPING,
+            ),
+            (
+                LiveHandoffObservations {
+                    missing_mapping: true,
+                    ..LiveHandoffObservations::default()
+                },
+                REASON_MISSING_MAPPING,
+            ),
+            (
+                LiveHandoffObservations {
+                    unbound_terminal: true,
+                    ..LiveHandoffObservations::default()
+                },
+                REASON_UNBOUND_TERMINAL,
+            ),
+            (
+                LiveHandoffObservations {
+                    direct_terminals: 1,
+                    supervised_terminals: 1,
+                    ..LiveHandoffObservations::default()
+                },
+                REASON_MIXED_PTY_OWNERSHIP,
+            ),
+        ];
+        for (observations, reason) in cases {
+            let readiness = observations.readiness();
+            assert_eq!(readiness.state, LiveHandoffReadinessState::Blocked);
+            assert_eq!(readiness.reason.as_deref(), Some(reason));
+            assert!(live_handoff_refusal_message(&readiness).contains(reason));
+        }
+    }
+
+    #[test]
+    fn background_pool_takes_precedence_over_other_blockers() {
+        let observations = LiveHandoffObservations {
+            background_pool: true,
+            duplicate_mapping: true,
+            missing_mapping: true,
+            unbound_terminal: true,
+            direct_terminals: 1,
+            supervised_terminals: 1,
+        };
+        assert_eq!(
+            observations.readiness().reason.as_deref(),
+            Some(REASON_BACKGROUND_POOL)
+        );
+    }
+}

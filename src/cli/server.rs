@@ -1,6 +1,6 @@
 use super::projection::{self, ParseError};
 use crate::api::schema::server::ServerLiveHandoffProjection;
-use crate::api::schema::{EmptyParams, Method, Request, ServerLiveHandoffParams};
+use crate::api::schema::{EmptyParams, Method, PingParams, Request, ServerLiveHandoffParams};
 
 pub(super) fn run_server_command(args: &[String]) -> std::io::Result<Option<i32>> {
     #[cfg(windows)]
@@ -279,10 +279,7 @@ fn server_live_handoff(args: &[String]) -> std::io::Result<i32> {
 
     // Live handoff is itself a protocol-mismatch recovery path, so it must
     // reach the running server without the normal CLI compatibility guard.
-    let response = super::send_request_unchecked(&Request {
-        id: "cli:server:live-handoff".into(),
-        method: Method::ServerLiveHandoff(params),
-    })?;
+    let response = checked_live_handoff(&params, super::send_request_unchecked)?;
     if response.get("error").is_some() {
         let rendered = serde_json::to_string(&response).unwrap_or_else(|err| {
             format!(
@@ -300,6 +297,38 @@ fn server_live_handoff(args: &[String]) -> std::io::Result<i32> {
             .display()
     );
     Ok(0)
+}
+
+fn checked_live_handoff(
+    params: &ServerLiveHandoffParams,
+    mut send_request: impl FnMut(&Request) -> std::io::Result<serde_json::Value>,
+) -> std::io::Result<serde_json::Value> {
+    let probe = send_request(&Request {
+        id: "cli:server:live-handoff-probe".into(),
+        method: Method::Ping(PingParams::default()),
+    })?;
+    if probe.get("error").is_some() {
+        return Ok(probe);
+    }
+    let supported =
+        probe["result"]["capabilities"]["live_handoff_preflight_v1"].as_bool() == Some(true);
+    if !supported {
+        return Ok(serde_json::json!({
+            "id": "cli:server:live-handoff",
+            "error": {
+                "code": "live_handoff_preflight_unsupported",
+                "message": "the running server does not support live handoff preflight; no handoff was attempted and the running server and terminals were left unchanged"
+            }
+        }));
+    }
+
+    // Only the checked method may execute handoff. It rechecks the running
+    // server and session after this capability probe, so a server replacement
+    // between the two requests cannot turn a check into an unchecked handoff.
+    send_request(&Request {
+        id: "cli:server:live-handoff".into(),
+        method: Method::ServerLiveHandoffChecked(params.clone()),
+    })
 }
 
 fn parse_live_handoff_params(args: &[String]) -> Result<ServerLiveHandoffParams, ParseError> {
@@ -447,5 +476,121 @@ mod tests {
         );
         assert_eq!(params.expected_protocol, Some(9));
         assert_eq!(params.expected_version.as_deref(), Some("0.6.2"));
+    }
+
+    #[test]
+    fn live_handoff_checks_running_capability_then_calls_checked_method() {
+        let params = ServerLiveHandoffParams {
+            import_exe: Some("/opt/herdr".into()),
+            expected_protocol: Some(23),
+            expected_version: Some("0.7.1".into()),
+        };
+        let mut requests = Vec::new();
+        let response = checked_live_handoff(&params, |request| {
+            requests.push(request.method.clone());
+            match &request.method {
+                Method::Ping(_) => Ok(serde_json::json!({
+                    "id": request.id,
+                    "result": {
+                        "type": "pong",
+                        "version": "0.7.1",
+                        "protocol": 22,
+                        "capabilities": {"live_handoff_preflight_v1": true}
+                    }
+                })),
+                Method::ServerLiveHandoffChecked(received) => {
+                    assert_eq!(received, &params);
+                    Ok(serde_json::json!({
+                        "id": request.id,
+                        "result": {"type": "ok"}
+                    }))
+                }
+                other => panic!("unexpected live handoff request: {other:?}"),
+            }
+        })
+        .unwrap();
+
+        assert_eq!(response["result"]["type"], "ok");
+        assert_eq!(
+            requests,
+            vec![
+                Method::Ping(PingParams::default()),
+                Method::ServerLiveHandoffChecked(params)
+            ]
+        );
+    }
+
+    #[test]
+    fn live_handoff_refuses_running_old_server_without_unchecked_or_checked_call() {
+        for capabilities in [
+            serde_json::json!({}),
+            serde_json::json!({"live_handoff": true}),
+            serde_json::json!({"live_handoff_preflight_v1": false}),
+        ] {
+            let mut requests = Vec::new();
+            let response = checked_live_handoff(&ServerLiveHandoffParams::default(), |request| {
+                requests.push(request.method.clone());
+                Ok(serde_json::json!({
+                    "id": request.id,
+                    "result": {
+                        "type": "pong",
+                        "version": "0.7.0",
+                        "protocol": 22,
+                        "capabilities": capabilities.clone()
+                    }
+                }))
+            })
+            .unwrap();
+
+            assert_eq!(
+                response["error"]["code"],
+                "live_handoff_preflight_unsupported"
+            );
+            let message = response["error"]["message"]
+                .as_str()
+                .expect("error message");
+            assert!(message.contains("no handoff was attempted"));
+            assert!(!message.contains("restart"));
+            assert_eq!(requests, vec![Method::Ping(PingParams::default())]);
+        }
+    }
+
+    #[test]
+    fn live_handoff_preserves_checked_server_error_and_probe_failure() {
+        let checked_error =
+            checked_live_handoff(
+                &ServerLiveHandoffParams::default(),
+                |request| match &request.method {
+                    Method::Ping(_) => Ok(serde_json::json!({
+                        "id": request.id,
+                        "result": {
+                            "type": "pong",
+                            "version": "0.7.1",
+                            "protocol": 22,
+                            "capabilities": {"live_handoff_preflight_v1": true}
+                        }
+                    })),
+                    Method::ServerLiveHandoffChecked(_) => Ok(serde_json::json!({
+                        "id": request.id,
+                        "error": {
+                            "code": "handoff_failed",
+                            "message": "mixed pty ownership"
+                        }
+                    })),
+                    other => panic!("unexpected live handoff request: {other:?}"),
+                },
+            )
+            .unwrap();
+        assert_eq!(checked_error["error"]["code"], "handoff_failed");
+
+        let probe_error = checked_live_handoff(&ServerLiveHandoffParams::default(), |request| {
+            assert!(matches!(request.method, Method::Ping(_)));
+            Ok(serde_json::json!({
+                "id": request.id,
+                "error": {"code": "unavailable", "message": "stopped"}
+            }))
+        })
+        .unwrap();
+        assert_eq!(probe_error["error"]["code"], "unavailable");
     }
 }

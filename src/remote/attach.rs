@@ -16,6 +16,7 @@ use std::io::{self, IsTerminal, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
+use crate::api::schema::{parse_handoff_readiness_value, LiveHandoffReadiness};
 #[cfg(unix)]
 use interprocess::local_socket::traits::Listener as _;
 #[cfg(test)]
@@ -216,6 +217,8 @@ pub(crate) struct RemoteStatusServer {
     pub version: Option<String>,
     pub protocol: Option<u32>,
     pub capabilities: Option<crate::api::schema::ServerCapabilities>,
+    #[serde(default, deserialize_with = "deserialize_optional_handoff_readiness")]
+    pub live_handoff_readiness: Option<LiveHandoffReadiness>,
 }
 
 pub(crate) fn check_saved_ssh(target: &str, session: &str) -> io::Result<()> {
@@ -2520,6 +2523,8 @@ enum RemoteServerStatus {
         surface_interest: bool,
         health_check: bool,
         live_handoff: bool,
+        live_handoff_preflight_v1: bool,
+        live_handoff_readiness: LiveHandoffReadiness,
         detached_server_daemon: bool,
     },
     NotRunning,
@@ -2557,6 +2562,8 @@ fn ensure_remote_server_ready(
         surface_interest,
         health_check,
         live_handoff,
+        live_handoff_preflight_v1,
+        live_handoff_readiness,
         detached_server_daemon,
     } = status
     else {
@@ -2573,14 +2580,31 @@ fn ensure_remote_server_ready(
         return Ok(());
     };
 
-    if live_handoff_enabled && live_handoff {
-        match live_handoff_remote_server(ssh, remote_herdr) {
-            Ok(()) => return Ok(()),
-            Err(err) => {
-                eprintln!("remote live handoff failed: {err}");
-                eprintln!("falling back to remote server restart.");
-            }
+    if live_handoff_enabled {
+        if let Some(unavailable) = remote_live_handoff_unavailable(
+            live_handoff,
+            live_handoff_preflight_v1,
+            &live_handoff_readiness,
+        ) {
+            return Err(io::Error::other(format!(
+                "cannot live-hand off the remote herdr server on {}: {}; the running server was left untouched and was not stopped",
+                ssh.target(),
+                unavailable.describe()
+            )));
         }
+        // The checked remote CLI method revalidates the same session before
+        // disconnecting clients. A rejection or failure never falls back to stop.
+        return match live_handoff_remote_server(ssh, remote_herdr) {
+            Ok(()) => Ok(()),
+            Err(err) => Err(io::Error::new(
+                err.kind(),
+                format!(
+                    "remote live handoff failed on {}: {err}; no stop request was sent afterward. Check `herdr --remote {} status` before retrying",
+                    ssh.target(),
+                    ssh.target()
+                ),
+            )),
+        };
     }
 
     if stop_after_install_approved {
@@ -2592,6 +2616,16 @@ fn ensure_remote_server_ready(
         stop_remote_server(ssh, remote_herdr)?;
     }
     Ok(())
+}
+
+fn handoff_unavailable_install_error(
+    target: &str,
+    unavailable: &RemoteHandoffUnavailable,
+) -> String {
+    format!(
+        "remote herdr server on {target} cannot be live-handed off: {}; the running server was left untouched and was not stopped. Run without --handoff to approve a normal restart",
+        unavailable.describe()
+    )
 }
 
 fn confirm_remote_install_with_running_server(
@@ -2610,6 +2644,14 @@ fn confirm_remote_install_with_running_server(
                 return Err(io::Error::new(
                     err.kind(),
                     format!("cannot install on {target}: {err}"),
+                ));
+            }
+            if live_handoff_enabled {
+                return Err(io::Error::new(
+                    err.kind(),
+                    format!(
+                        "could not verify remote live handoff readiness on {target} before installing: {err}; the running server was left untouched and was not stopped"
+                    ),
                 ));
             }
             if !io::stdin().is_terminal() {
@@ -2641,6 +2683,8 @@ fn confirm_remote_install_with_running_server(
         surface_interest,
         health_check,
         live_handoff,
+        live_handoff_preflight_v1,
+        live_handoff_readiness,
         detached_server_daemon,
     } = &status
     else {
@@ -2652,43 +2696,46 @@ fn confirm_remote_install_with_running_server(
         *surface_interest,
         *health_check,
         *live_handoff,
+        *live_handoff_preflight_v1,
+        live_handoff_readiness,
         live_handoff_enabled,
         require_surface_interest,
     );
 
-    if plan == RemoteInstallRunningServerPlan::KeepRunning {
-        if io::stdin().is_terminal() {
-            eprintln!("remote herdr server on {target} is already compatible:");
-            eprintln!("  server: v{}", version_label(version.as_deref()));
-            eprintln!(
-                "Herdr will install {} without stopping the running remote server.",
-                current_version()
-            );
+    match plan {
+        RemoteInstallRunningServerPlan::KeepRunning => {
+            if io::stdin().is_terminal() {
+                eprintln!("remote herdr server on {target} is already compatible:");
+                eprintln!("  server: v{}", version_label(version.as_deref()));
+                eprintln!(
+                    "Herdr will install {} without stopping the running remote server.",
+                    current_version()
+                );
+            }
+            return Ok(false);
         }
-        return Ok(false);
-    }
-
-    if !io::stdin().is_terminal() {
-        match plan {
-            RemoteInstallRunningServerPlan::LiveHandoff => return Ok(false),
-            RemoteInstallRunningServerPlan::StopRequired(_) => {
+        RemoteInstallRunningServerPlan::HandoffUnavailable(unavailable) => {
+            return Err(io::Error::other(handoff_unavailable_install_error(
+                &target,
+                &unavailable,
+            )));
+        }
+        RemoteInstallRunningServerPlan::LiveHandoff => {
+            if io::stdin().is_terminal() {
+                eprintln!("remote herdr server on {target} is currently running:");
+                eprintln!("  server: v{}", version_label(version.as_deref()));
+                eprintln!("Herdr will install {} and hand off live pane processes to the prepared server.", current_version());
+            }
+            return Ok(false);
+        }
+        RemoteInstallRunningServerPlan::StopRequired(_) => {
+            if !io::stdin().is_terminal() {
                 return Err(io::Error::other(format!(
                     "remote herdr server on {target} is running v{}; run from an interactive terminal to approve stopping it for the update",
                     version_label(version.as_deref())
                 )));
             }
-            RemoteInstallRunningServerPlan::KeepRunning => return Ok(false),
         }
-    }
-
-    if plan == RemoteInstallRunningServerPlan::LiveHandoff {
-        eprintln!("remote herdr server on {target} is currently running:");
-        eprintln!("  server: v{}", version_label(version.as_deref()));
-        eprintln!(
-            "Herdr will install {} and hand off live pane processes to the prepared server.",
-            current_version()
-        );
-        return Ok(false);
     }
 
     eprintln!("remote herdr server on {target} is currently running:");
@@ -2870,11 +2917,15 @@ struct RemoteServerStatusJson {
     running: bool,
     version: Option<String>,
     capabilities: Option<RemoteServerCapabilitiesJson>,
+    #[serde(default, deserialize_with = "deserialize_optional_handoff_readiness")]
+    live_handoff_readiness: Option<LiveHandoffReadiness>,
 }
 
 #[derive(Debug, Deserialize)]
 struct RemoteServerCapabilitiesJson {
     live_handoff: bool,
+    #[serde(default)]
+    live_handoff_preflight_v1: bool,
     #[serde(default)]
     detached_server_daemon: bool,
     #[serde(default)]
@@ -2883,6 +2934,19 @@ struct RemoteServerCapabilitiesJson {
     surface_interest: bool,
     #[serde(default)]
     health_check: bool,
+}
+
+fn deserialize_optional_handoff_readiness<'de, D>(
+    deserializer: D,
+) -> Result<Option<LiveHandoffReadiness>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(parse_handoff_readiness_value(&value)))
 }
 
 fn parse_client_status_json(status: &str) -> Option<RemoteClientStatusJson> {
@@ -2925,6 +2989,10 @@ fn parse_remote_server_status_json(status: &str) -> io::Result<RemoteServerStatu
         live_handoff: capabilities
             .as_ref()
             .is_some_and(|capabilities| capabilities.live_handoff),
+        live_handoff_preflight_v1: capabilities
+            .as_ref()
+            .is_some_and(|capabilities| capabilities.live_handoff_preflight_v1),
+        live_handoff_readiness: parsed.live_handoff_readiness.unwrap_or_default(),
         detached_server_daemon: capabilities
             .as_ref()
             .is_some_and(|capabilities| capabilities.detached_server_daemon),
@@ -4242,6 +4310,7 @@ pub(crate) use maintenance::run_remote_uninstall;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::schema::LiveHandoffReadinessState;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -6845,7 +6914,9 @@ function Get-Process {
         for (live_capabilities, expected) in [
             (
                 running_binary.endpoint_capabilities,
-                RemoteInstallRunningServerPlan::LiveHandoff,
+                RemoteInstallRunningServerPlan::HandoffUnavailable(
+                    RemoteHandoffUnavailable::PreflightUnsupported,
+                ),
             ),
             (
                 installed.endpoint_capabilities,
@@ -6861,6 +6932,8 @@ function Get-Process {
                 surface_interest,
                 health_check,
                 live_handoff,
+                live_handoff_preflight_v1,
+                live_handoff_readiness,
                 detached_server_daemon,
                 ..
             } = parse_remote_server_status_json(
@@ -6878,6 +6951,8 @@ function Get-Process {
                     surface_interest,
                     health_check,
                     live_handoff,
+                    live_handoff_preflight_v1,
+                    &live_handoff_readiness,
                     true,
                     true,
                 ),
@@ -6932,9 +7007,124 @@ function Get-Process {
                 surface_interest: true,
                 health_check: true,
                 live_handoff: true,
+                live_handoff_preflight_v1: false,
+                live_handoff_readiness: LiveHandoffReadiness::default(),
                 detached_server_daemon: true
             }
         );
+    }
+
+    #[test]
+    fn parse_remote_server_status_json_reads_handoff_preflight_readiness() {
+        for (readiness_json, expected_state, expected_reason) in [
+            (
+                r#"{"state":"ready","reason":null}"#,
+                LiveHandoffReadinessState::Ready,
+                None,
+            ),
+            (
+                r#"{"state":"blocked","reason":"mixed_pty_ownership"}"#,
+                LiveHandoffReadinessState::Blocked,
+                Some("mixed_pty_ownership"),
+            ),
+            (
+                r#"{"state":"unknown","reason":"query_failed"}"#,
+                LiveHandoffReadinessState::Unknown,
+                Some("query_failed"),
+            ),
+        ] {
+            let status = parse_remote_server_status_json(&format!(
+                r#"{{"status":"running","running":true,"version":"0.8.2","protocol":22,"capabilities":{{"live_handoff":true,"live_handoff_preflight_v1":true,"detached_server_daemon":true,"endpoint_protocol_generation":1,"surface_interest":true,"health_check":true}},"live_handoff_readiness":{readiness_json}}}"#
+            ))
+            .unwrap();
+            let RemoteServerStatus::Running {
+                live_handoff_preflight_v1,
+                live_handoff_readiness,
+                ..
+            } = status
+            else {
+                panic!("expected running server");
+            };
+            assert!(live_handoff_preflight_v1);
+            assert_eq!(live_handoff_readiness.state, expected_state);
+            assert_eq!(live_handoff_readiness.reason.as_deref(), expected_reason);
+        }
+    }
+
+    #[test]
+    fn parse_remote_server_status_json_degrades_malformed_readiness_to_unknown() {
+        for readiness_json in [
+            r#""ready""#,
+            r#"{}"#,
+            r#"{"state":"future_state","reason":"x"}"#,
+            r#"{"state":"ready"}"#,
+            r#"{"state":"ready","reason":"unexpected"}"#,
+            r#"{"state":"blocked","reason":null}"#,
+            r#"{"state":"blocked","reason":"bad\u001breason"}"#,
+            r#"{"state":"ready","reason":7}"#,
+        ] {
+            let status = parse_remote_server_status_json(&format!(
+                r#"{{"status":"running","running":true,"version":"0.8.2","protocol":22,"capabilities":{{"live_handoff":true,"live_handoff_preflight_v1":true}},"live_handoff_readiness":{readiness_json}}}"#
+            ))
+            .unwrap();
+            let RemoteServerStatus::Running {
+                live_handoff_readiness,
+                ..
+            } = status
+            else {
+                panic!("expected running server");
+            };
+            assert_eq!(
+                live_handoff_readiness.state,
+                LiveHandoffReadinessState::Unknown,
+                "{readiness_json}"
+            );
+            assert_eq!(
+                live_handoff_readiness.reason.as_deref(),
+                Some("invalid_response"),
+                "{readiness_json}"
+            );
+        }
+    }
+
+    #[test]
+    fn remote_status_report_carries_readiness_and_preflight_capability() {
+        let report: RemoteStatusReport = serde_json::from_str(
+            r#"{
+                "client":{"version":"0.8.2","protocol":22,"endpoint_protocol_generation":1},
+                "server":{
+                    "running":true,
+                    "version":"0.8.1",
+                    "protocol":22,
+                    "capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true},
+                    "live_handoff_readiness":{"state":"blocked","reason":"background_pool"}
+                }
+            }"#,
+        )
+        .unwrap();
+        assert!(report
+            .server
+            .capabilities
+            .as_ref()
+            .is_some_and(|capabilities| capabilities.live_handoff_preflight_v1));
+        let readiness = report
+            .server
+            .live_handoff_readiness
+            .as_ref()
+            .expect("reported readiness");
+        assert_eq!(readiness.state, LiveHandoffReadinessState::Blocked);
+        assert_eq!(readiness.reason.as_deref(), Some("background_pool"));
+
+        let old: RemoteStatusReport = serde_json::from_str(
+            r#"{"client":{},"server":{"running":true,"version":"0.7.0","protocol":22,"capabilities":{"live_handoff":true}}}"#,
+        )
+        .unwrap();
+        assert!(old.server.live_handoff_readiness.is_none());
+        assert!(!old
+            .server
+            .capabilities
+            .as_ref()
+            .is_some_and(|capabilities| capabilities.live_handoff_preflight_v1));
     }
 
     #[test]
@@ -6950,6 +7140,8 @@ function Get-Process {
                 surface_interest: false,
                 health_check: false,
                 live_handoff: false,
+                live_handoff_preflight_v1: false,
+                live_handoff_readiness: LiveHandoffReadiness::default(),
                 detached_server_daemon: false
             }
         );

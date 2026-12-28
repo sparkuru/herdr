@@ -72,6 +72,7 @@ fn default_capabilities() -> Option<ServerCapabilities> {
         terminal_discovery_v1: cfg!(herdr_pty_supervisor),
         deferred_handoff_v1: cfg!(herdr_pty_supervisor),
         live_handoff: crate::platform::capabilities().live_handoff,
+        live_handoff_preflight_v1: true,
         detached_server_daemon: crate::platform::current_process_is_detached_server_daemon(),
         endpoint_protocol_generation: Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
         surface_interest: true,
@@ -1410,6 +1411,7 @@ mod tests {
                 terminal_discovery_v1: false,
                 deferred_handoff_v1: false,
                 live_handoff: true,
+                live_handoff_preflight_v1: false,
                 detached_server_daemon: true,
                 endpoint_protocol_generation: Some(
                     crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,

@@ -8594,3 +8594,280 @@ async fn agent_pool_private_source_rejects_direct_control_and_preserves_binding_
     assert!(server.app.integration_event_source(&pane).is_none());
     server.app.state.assert_invariants_for_test();
 }
+
+#[cfg(unix)]
+fn handoff_preflight_test_server() -> (
+    HeadlessServer,
+    crate::layout::PaneId,
+    crate::terminal::TerminalId,
+    tokio::sync::mpsc::Receiver<Bytes>,
+) {
+    let mut server = test_headless_server();
+    let workspace = crate::workspace::Workspace::test_new("handoff-preflight");
+    let pane_id = workspace.tabs[0].root_pane;
+    let terminal_id = workspace
+        .terminal_id(pane_id)
+        .expect("workspace pane terminal")
+        .clone();
+    server.app.state.workspaces = vec![workspace];
+    server.app.state.active = Some(0);
+    server.app.state.selected = 0;
+    server.app.state.mode = crate::app::Mode::Terminal;
+    server.app.state.ensure_test_terminals();
+    let (runtime, rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+    server
+        .app
+        .terminal_runtimes
+        .insert(terminal_id.clone(), runtime);
+    (server, pane_id, terminal_id, rx)
+}
+
+#[cfg(unix)]
+fn send_headless_handoff_request(
+    server: &mut HeadlessServer,
+    id: &str,
+    method: api::schema::Method,
+) -> serde_json::Value {
+    let (respond_to, response_rx) = std::sync::mpsc::channel();
+    server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
+        request: api::schema::Request {
+            id: id.into(),
+            method,
+        },
+        respond_to,
+        response_write_complete: None,
+    });
+    let response = response_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("preflight response");
+    serde_json::from_str(&response).expect("preflight response json")
+}
+
+#[cfg(unix)]
+fn send_headless_handoff_success(
+    server: &mut HeadlessServer,
+    id: &str,
+    method: api::schema::Method,
+) -> api::schema::SuccessResponse {
+    let response = send_headless_handoff_request(server, id, method);
+    serde_json::from_value(response).expect("preflight success response")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_handoff_preflight_returns_direct_readiness_object() {
+    let (mut server, _pane, _terminal, _rx) = handoff_preflight_test_server();
+
+    let response = send_headless_handoff_success(
+        &mut server,
+        "preflight-ready",
+        api::schema::Method::ServerLiveHandoffPreflight(api::schema::EmptyParams::default()),
+    );
+
+    assert_eq!(response.id, "preflight-ready");
+    assert_eq!(
+        response.result,
+        api::schema::ResponseResult::LiveHandoffReadiness(
+            api::schema::LiveHandoffReadiness::ready()
+        )
+    );
+    shutdown_test_runtimes(&mut server);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_handoff_preflight_reports_session_blockers() {
+    // Background pool.
+    let (mut server, _pane, _terminal, _rx) = handoff_preflight_test_server();
+    let pooled_terminal = crate::terminal::TerminalId::alloc();
+    server.app.state.terminals.insert(
+        pooled_terminal.clone(),
+        crate::terminal::TerminalState::new(pooled_terminal.clone(), std::env::temp_dir()),
+    );
+    server.app.state.pool_routes.insert(
+        crate::layout::PaneId::alloc(),
+        crate::app::state::PoolRoute {
+            terminal_id: pooled_terminal,
+            origin_workspace: None,
+            origin_tab: None,
+            aliases: Vec::new(),
+            raw_aliases: Vec::new(),
+            right_click_passthrough: false,
+        },
+    );
+    let response = send_headless_handoff_success(
+        &mut server,
+        "pool",
+        api::schema::Method::ServerLiveHandoffPreflight(api::schema::EmptyParams::default()),
+    );
+    assert_eq!(
+        response.result,
+        api::schema::ResponseResult::LiveHandoffReadiness(
+            api::schema::LiveHandoffReadiness::blocked("background_pool")
+        )
+    );
+    shutdown_test_runtimes(&mut server);
+
+    // Missing pane-to-terminal state mapping.
+    let (mut server, _pane, terminal, _rx) = handoff_preflight_test_server();
+    server.app.state.terminals.remove(&terminal);
+    let response = send_headless_handoff_success(
+        &mut server,
+        "missing",
+        api::schema::Method::ServerLiveHandoffPreflight(api::schema::EmptyParams::default()),
+    );
+    assert_eq!(
+        response.result,
+        api::schema::ResponseResult::LiveHandoffReadiness(
+            api::schema::LiveHandoffReadiness::blocked("missing_mapping")
+        )
+    );
+    shutdown_test_runtimes(&mut server);
+
+    // Duplicate pane-to-terminal binding.
+    let (mut server, _pane, terminal, _rx) = handoff_preflight_test_server();
+    let second_tab = server.app.state.workspaces[0].test_add_tab(Some("duplicate"));
+    let second_pane = server.app.state.workspaces[0].tabs[second_tab].root_pane;
+    server.app.state.workspaces[0].tabs[second_tab]
+        .panes
+        .get_mut(&second_pane)
+        .expect("second pane")
+        .attached_terminal_id = terminal;
+    let response = send_headless_handoff_success(
+        &mut server,
+        "duplicate",
+        api::schema::Method::ServerLiveHandoffPreflight(api::schema::EmptyParams::default()),
+    );
+    assert_eq!(
+        response.result,
+        api::schema::ResponseResult::LiveHandoffReadiness(
+            api::schema::LiveHandoffReadiness::blocked("duplicate_mapping")
+        )
+    );
+    shutdown_test_runtimes(&mut server);
+
+    // Unbound terminal runtime.
+    let (mut server, _pane, _terminal, _rx) = handoff_preflight_test_server();
+    let unbound = crate::terminal::TerminalId::alloc();
+    server.app.state.terminals.insert(
+        unbound.clone(),
+        crate::terminal::TerminalState::new(unbound.clone(), std::env::temp_dir()),
+    );
+    server.app.terminal_runtimes.insert(
+        unbound,
+        crate::terminal::TerminalRuntime::test_with_screen_bytes(80, 24, b""),
+    );
+    let response = send_headless_handoff_success(
+        &mut server,
+        "unbound",
+        api::schema::Method::ServerLiveHandoffPreflight(api::schema::EmptyParams::default()),
+    );
+    assert_eq!(
+        response.result,
+        api::schema::ResponseResult::LiveHandoffReadiness(
+            api::schema::LiveHandoffReadiness::blocked("unbound_terminal")
+        )
+    );
+    shutdown_test_runtimes(&mut server);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rejected_live_handoff_after_preflight_keeps_clients_and_shell_io() {
+    let (mut server, pane_id, terminal_id, mut rx) = handoff_preflight_test_server();
+    let (_control, _render) = connect_matching_test_shell(&mut server, 11);
+    assert!(server
+        .clients
+        .get(&11)
+        .is_some_and(|client| client.is_active_shell_client()));
+    let public_pane_id = server
+        .app
+        .public_pane_id(0, pane_id)
+        .expect("public pane id");
+
+    let ready = send_headless_handoff_success(
+        &mut server,
+        "preflight-before-change",
+        api::schema::Method::ServerLiveHandoffPreflight(api::schema::EmptyParams::default()),
+    );
+    assert_eq!(
+        ready.result,
+        api::schema::ResponseResult::LiveHandoffReadiness(
+            api::schema::LiveHandoffReadiness::ready()
+        )
+    );
+
+    // The session changes after the CLI preflight query.
+    let pooled_terminal = crate::terminal::TerminalId::alloc();
+    server.app.state.terminals.insert(
+        pooled_terminal.clone(),
+        crate::terminal::TerminalState::new(pooled_terminal.clone(), std::env::temp_dir()),
+    );
+    server.app.state.pool_routes.insert(
+        crate::layout::PaneId::alloc(),
+        crate::app::state::PoolRoute {
+            terminal_id: pooled_terminal,
+            origin_workspace: None,
+            origin_tab: None,
+            aliases: Vec::new(),
+            raw_aliases: Vec::new(),
+            right_click_passthrough: false,
+        },
+    );
+
+    let changed = send_headless_handoff_success(
+        &mut server,
+        "preflight-after-change",
+        api::schema::Method::ServerLiveHandoffPreflight(api::schema::EmptyParams::default()),
+    );
+    assert_eq!(
+        changed.result,
+        api::schema::ResponseResult::LiveHandoffReadiness(
+            api::schema::LiveHandoffReadiness::blocked("background_pool")
+        )
+    );
+
+    for (id, method) in [
+        (
+            "legacy-handoff",
+            api::schema::Method::ServerLiveHandoff(api::schema::ServerLiveHandoffParams::default()),
+        ),
+        (
+            "checked-handoff",
+            api::schema::Method::ServerLiveHandoffChecked(
+                api::schema::ServerLiveHandoffParams::default(),
+            ),
+        ),
+    ] {
+        let response = send_headless_handoff_request(&mut server, id, method);
+        assert_eq!(response["error"]["code"], "handoff_failed");
+        assert!(response["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("background_pool")));
+        assert!(server
+            .clients
+            .get(&11)
+            .is_some_and(|client| { client.is_active_shell_client() }));
+        assert!(!server.shutting_down);
+        assert!(!server.handoff_in_progress);
+        assert!(server.app.terminal_runtimes.get(&terminal_id).is_some());
+        assert_eq!(
+            server.app.public_pane_id(0, pane_id).as_deref(),
+            Some(public_pane_id.as_str())
+        );
+    }
+
+    let sent = send_headless_handoff_request(
+        &mut server,
+        "shell-after-rejection",
+        api::schema::Method::PaneSendInput(api::schema::PaneSendInputParams {
+            pane_id: public_pane_id,
+            text: "still-alive".into(),
+            keys: vec!["Enter".into()],
+        }),
+    );
+    assert_eq!(sent["result"]["type"], "ok");
+    let bytes = rx.try_recv().expect("pane input remains writable");
+    assert!(String::from_utf8_lossy(&bytes).contains("still-alive"));
+    shutdown_test_runtimes(&mut server);
+}

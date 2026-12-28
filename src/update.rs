@@ -3363,6 +3363,7 @@ mod tests {
                 terminal_discovery_v1: false,
                 deferred_handoff_v1: false,
                 live_handoff: true,
+                live_handoff_preflight_v1: false,
                 detached_server_daemon: true,
                 endpoint_protocol_generation: Some(
                     crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
@@ -3441,6 +3442,7 @@ mod tests {
                     terminal_discovery_v1: false,
                     deferred_handoff_v1: false,
                     live_handoff: true,
+                    live_handoff_preflight_v1: false,
                     detached_server_daemon: true,
                     endpoint_protocol_generation: Some(
                         crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
@@ -3703,6 +3705,7 @@ mod tests {
                     terminal_discovery_v1: false,
                     deferred_handoff_v1: false,
                     live_handoff: true,
+                    live_handoff_preflight_v1: false,
                     detached_server_daemon: true,
                     endpoint_protocol_generation: Some(
                         crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,

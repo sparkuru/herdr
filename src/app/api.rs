@@ -1039,7 +1039,17 @@ impl App {
                     "session takeover requires compatible supervised headless servers",
                 );
             }
-            Method::ServerLiveHandoff(_) | Method::ServerHandoff(_) => {
+            Method::ServerLiveHandoffPreflight(_) => {
+                return responses::encode_success(
+                    request.id,
+                    ResponseResult::LiveHandoffReadiness(
+                        crate::api::schema::LiveHandoffReadiness::unknown("not_headless"),
+                    ),
+                );
+            }
+            Method::ServerLiveHandoff(_)
+            | Method::ServerLiveHandoffChecked(_)
+            | Method::ServerHandoff(_) => {
                 let response = ErrorResponse {
                     id: request.id,
                     error: ErrorBody {

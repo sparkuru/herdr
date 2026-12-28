@@ -61,6 +61,8 @@ pub struct ServerCapabilities {
     #[serde(default, skip_serializing_if = "crate::api::schema::is_false")]
     pub deferred_handoff_v1: bool,
     pub live_handoff: bool,
+    #[serde(default, skip_serializing_if = "crate::api::schema::is_false")]
+    pub live_handoff_preflight_v1: bool,
     #[serde(default)]
     pub detached_server_daemon: bool,
     /// Stable client-owned endpoint generation supported by this server.
@@ -78,6 +80,48 @@ pub struct ServerCapabilities {
     /// Absent on servers predating native workspace file support.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_files: Option<WorkspaceFileCapabilities>,
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveHandoffReadinessState {
+    Ready,
+    Blocked,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct LiveHandoffReadiness {
+    #[serde(default)]
+    pub state: LiveHandoffReadinessState,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+impl LiveHandoffReadiness {
+    pub fn ready() -> Self {
+        Self {
+            state: LiveHandoffReadinessState::Ready,
+            reason: None,
+        }
+    }
+
+    pub fn blocked(reason: impl Into<String>) -> Self {
+        Self {
+            state: LiveHandoffReadinessState::Blocked,
+            reason: Some(reason.into()),
+        }
+    }
+
+    pub fn unknown(reason: impl Into<String>) -> Self {
+        Self {
+            state: LiveHandoffReadinessState::Unknown,
+            reason: Some(reason.into()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -310,6 +310,16 @@ For example, run `herdr --session review agent takeover "$terminal" --from defau
 
 Use `tests/pty_supervisor.rs`, `tests/live_handoff.rs`, `tests/windows_supervisor.rs` and the native probes in `scripts/server-lab/handoff_acceptance.*`. Verify single ownership across crashes, PID and TTY continuity where available, detached progress, resize, callbacks, one-time input and a new boot with only the destination conversation restored.
 
+### Immediate live handoff preflight
+
+1. **Scope.** Apply this to immediate server replacement, including SSH setup with `--handoff`. Keep deferred `server handoff` and explicit stop independent.
+2. **Signatures.** Advertise `capabilities.live_handoff_preflight_v1` on the JSON API. Query `server.live_handoff_preflight` with empty parameters. Return a standard success result tagged `live_handoff_readiness` with `state` and nullable `reason`. Project only the latter two fields in CLI status. New callers use `server.live_handoff_checked` with the existing import parameters so an old server cannot silently ignore a new safety flag.
+3. **Contract.** Keep `live_handoff` as platform capability. Project current session readiness separately as `live_handoff_readiness` in server status. A ready observation expires immediately. Recheck the current bindings in both immediate execution methods before disconnecting clients, rejecting connections or pausing readers.
+4. **Errors.** Missing support, an unavailable probe or an unfamiliar state cannot authorize replacement. Mixed PTY ownership, pooled terminals and inconsistent bindings block immediate handoff. A failed request must never fall through to SSH stop, even after installation approval.
+5. **Cases.** Reuse compatible servers. For a required replacement, allow an explicit attempt only with positive evidence. A 0070 or 0071 sender may advertise live handoff while unable to preflight the session.
+6. **Tests.** Exercise CLI protocol negotiation, machine setup with affirmative input, and legacy and checked requests after a topology change. For known blockers verify both client connections, pane identities and Shell I/O survive. Keep successful direct and supervised cases.
+7. **Wrong vs correct.** A cached capability bit cannot establish readiness. Query the running server and let the sender validate its own current state again at execution.
+
 ### Linux x86_64 supervised output
 
 1. **Scope.** Use the private supervisor connection for an ordinary supervised terminal. The helper owns the PTY master. UI visibility never controls whether the terminal consumes output.

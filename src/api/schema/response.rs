@@ -313,6 +313,7 @@ pub enum ResponseResult {
     TerminalHostList {
         terminals: Vec<super::server::TerminalHostInfo>,
     },
+    LiveHandoffReadiness(super::server::LiveHandoffReadiness),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

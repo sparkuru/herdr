@@ -92,6 +92,8 @@ case "$script" in
     *'status server --json'*)
         if [ -f "$FAKE_ROOT/stopped" ]; then
             echo '{"running":false}'
+        elif [ -n "$FAKE_SERVER_STATUS" ]; then
+            printf '%s\n' "$FAKE_SERVER_STATUS"
         elif [ "$FAKE_STRICT_HOST_KEY_FAILURE" = yes ]; then
             echo '{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"detached_server_daemon":true,"endpoint_protocol_generation":1,"surface_interest":true,"health_check":true}}'
         else
@@ -129,6 +131,7 @@ struct SetupOptions<'a> {
     sessions: Option<&'a str>,
     selection: &'a [u8],
     explicit_session: Option<&'a str>,
+    server_status: Option<&'a str>,
     noninteractive: bool,
     windows: bool,
     windows_transport_failure: bool,
@@ -222,6 +225,10 @@ fn setup_options(
     command.env(
         "FAKE_STRICT_HOST_KEY_FAILURE",
         if strict_host_key_failure { "yes" } else { "no" },
+    );
+    command.env(
+        "FAKE_SERVER_STATUS",
+        options.server_status.unwrap_or_default(),
     );
     command.env("FAKE_WINDOWS", if options.windows { "yes" } else { "no" });
     let fake_version = serde_json::from_slice::<serde_json::Value>(&status.stdout)
@@ -402,6 +409,13 @@ fn remote_status_is_read_only_and_uses_the_requested_session() {
     assert_eq!(json["target"]["compatible"], false);
     assert_eq!(json["server"]["running"], false);
     assert_eq!(json["server"]["session"], "studio");
+    assert_eq!(
+        json["server"]["live_handoff_readiness"],
+        serde_json::json!({
+            "state": "unknown",
+            "reason": "server_not_running"
+        })
+    );
     let files = &json["extensions"][0]["children"][0];
     assert_eq!(files["name"], "files");
     assert_eq!(files["status"], "unknown");
@@ -423,8 +437,45 @@ fn remote_status_is_read_only_and_uses_the_requested_session() {
         text.contains("? image  server did not report image preview"),
         "{text}"
     );
+    assert!(text.contains("live_handoff: no\n"), "{text}");
+    assert!(text.contains("live_handoff_preflight: no\n"), "{text}");
+    assert!(
+        text.contains(
+            "live_handoff_readiness: unknown (unsupported: live handoff readiness could not be confirmed)\n"
+        ),
+        "{text}"
+    );
     assert!(!text.contains('\x1b'));
     assert!(!text.contains("workspace_files:"));
+
+    let blocked_status = r#"{"client":{"version":"0.9.5","endpoint_protocol_generation":1},"server":{"running":true,"version":"test","capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true,"endpoint_protocol_generation":1,"workspace_files":{"files":true,"preview":true,"git":true,"search":false}},"live_handoff_readiness":{"state":"blocked","reason":"background_pool"}}}"#;
+    let blocked = query("new", blocked_status, &["--json"]);
+    assert!(blocked.status.success(), "{blocked:?}");
+    let json: serde_json::Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(
+        json["server"]["live_handoff_readiness"],
+        serde_json::json!({
+            "state": "blocked",
+            "reason": "background_pool"
+        })
+    );
+    assert_eq!(
+        json["server"]["capabilities"]["live_handoff_preflight_v1"],
+        true
+    );
+    assert_eq!(json["server"]["capabilities"]["live_handoff"], true);
+    let text = query("new", blocked_status, &[]);
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("live_handoff: yes\n"), "{text}");
+    assert!(text.contains("live_handoff_preflight: yes\n"), "{text}");
+    assert!(
+        text.contains(
+            "live_handoff_readiness: blocked (background_pool: live handoff cannot proceed for this session)\n"
+        ),
+        "{text}"
+    );
+
     assert!(!root.join("actions").exists());
     fs::remove_dir_all(root).unwrap();
 }
@@ -769,17 +820,161 @@ fn machine_setup_new_install_old_server_approval_stops_then_starts_without_insta
     let result = setup("new", "y\n", false);
     assert_eq!(result.prompts, 1, "{}", result.output);
     assert_eq!(result.actions, "stop\nstart\n", "{}", result.output);
-}
-
-#[test]
-fn machine_setup_explicit_remote_handoff_remains_available_but_restart_fallback_defaults_to_no() {
-    let result = setup("new", "\n", true);
-    assert_eq!(result.actions, "handoff\n", "{}", result.output);
-    assert_eq!(result.command_order, "single\n", "{}", result.output);
     assert!(
         result
             .output
             .contains("This stops active remote pane processes"),
+        "{}",
+        result.output
+    );
+}
+
+#[test]
+fn machine_setup_update_without_handoff_keeps_stop_approval_for_ready_server() {
+    let server_status = r#"{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true,"detached_server_daemon":true},"live_handoff_readiness":{"state":"ready","reason":null}}"#;
+    let result = setup_options(
+        "new",
+        "y\n",
+        false,
+        false,
+        SetupOptions {
+            server_status: Some(server_status),
+            ..Default::default()
+        },
+    );
+    assert_eq!(result.prompts, 1, "{}", result.output);
+    assert_eq!(result.actions, "stop\nstart\n", "{}", result.output);
+    assert!(
+        result
+            .output
+            .contains("This stops active remote pane processes"),
+        "{}",
+        result.output
+    );
+}
+
+#[test]
+fn machine_setup_explicit_handoff_old_server_unknown_readiness_does_not_attempt_or_stop() {
+    let result = setup("new", "y\n", true);
+    assert!(!result.success, "{}", result.output);
+    assert_eq!(result.prompts, 0, "{}", result.output);
+    assert!(result.actions.is_empty(), "{}", result.output);
+    assert_eq!(result.command_order, "single\n", "{}", result.output);
+    assert!(
+        result
+            .output
+            .contains("does not support live handoff preflight"),
+        "{}",
+        result.output
+    );
+    assert!(
+        result
+            .output
+            .contains("was left untouched and was not stopped"),
+        "{}",
+        result.output
+    );
+    assert!(
+        !result
+            .output
+            .contains("This stops active remote pane processes"),
+        "{}",
+        result.output
+    );
+    assert!(
+        !result
+            .output
+            .contains("falling back to remote server restart"),
+        "{}",
+        result.output
+    );
+}
+
+#[test]
+fn machine_setup_explicit_handoff_blocked_session_reports_reason_without_stop() {
+    let server_status = r#"{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true,"detached_server_daemon":true},"live_handoff_readiness":{"state":"blocked","reason":"mixed_pty_ownership"}}"#;
+    let result = setup_options(
+        "new",
+        "y\n",
+        true,
+        false,
+        SetupOptions {
+            server_status: Some(server_status),
+            ..Default::default()
+        },
+    );
+    assert!(!result.success, "{}", result.output);
+    assert_eq!(result.prompts, 0, "{}", result.output);
+    assert!(result.actions.is_empty(), "{}", result.output);
+    assert_eq!(result.command_order, "single\n", "{}", result.output);
+    assert!(
+        result
+            .output
+            .contains("live handoff is blocked (mixed_pty_ownership)"),
+        "{}",
+        result.output
+    );
+    assert!(
+        result
+            .output
+            .contains("was left untouched and was not stopped"),
+        "{}",
+        result.output
+    );
+    assert!(
+        !result
+            .output
+            .contains("This stops active remote pane processes"),
+        "{}",
+        result.output
+    );
+}
+
+#[test]
+fn machine_setup_explicit_handoff_ready_server_failure_never_stops_even_with_yes() {
+    let server_status = r#"{"running":true,"version":"0.8.2","capabilities":{"live_handoff":true,"live_handoff_preflight_v1":true,"detached_server_daemon":true},"live_handoff_readiness":{"state":"ready","reason":null}}"#;
+    let result = setup_options(
+        "new",
+        "y\ny\n",
+        true,
+        false,
+        SetupOptions {
+            server_status: Some(server_status),
+            ..Default::default()
+        },
+    );
+    assert!(!result.success, "{}", result.output);
+    assert_eq!(result.prompts, 0, "{}", result.output);
+    assert_eq!(result.actions, "handoff\n", "{}", result.output);
+    assert_eq!(result.command_order, "single\n", "{}", result.output);
+    assert!(
+        result.output.contains("remote live handoff failed"),
+        "{}",
+        result.output
+    );
+    assert!(
+        result.output.contains("no stop request was sent afterward"),
+        "{}",
+        result.output
+    );
+    assert!(
+        result
+            .output
+            .contains("Check `herdr --remote fake-host status`"),
+        "{}",
+        result.output
+    );
+    assert!(
+        !result
+            .output
+            .contains("This stops active remote pane processes"),
+        "{}",
+        result.output
+    );
+    assert!(
+        !result
+            .output
+            .contains("falling back to remote server restart"),
         "{}",
         result.output
     );

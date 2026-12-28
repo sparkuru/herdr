@@ -724,6 +724,7 @@ fn success_response_round_trips() {
                 terminal_discovery_v1: false,
                 deferred_handoff_v1: false,
                 live_handoff: true,
+                live_handoff_preflight_v1: true,
                 detached_server_daemon: true,
                 endpoint_protocol_generation: Some(1),
                 surface_interest: true,
@@ -1469,4 +1470,41 @@ fn pane_link_resolve_round_trips() {
 fn read_choices_cover_every_api_value() {
     crate::cli::projection::assert_choices_cover_api_enum(READ_SOURCES);
     crate::cli::projection::assert_choices_cover_api_enum(READ_FORMATS);
+}
+
+#[test]
+fn live_handoff_preflight_methods_round_trip_and_capability_defaults_false() {
+    let preflight = Request {
+        id: "preflight".into(),
+        method: Method::ServerLiveHandoffPreflight(EmptyParams::default()),
+    };
+    let json = serde_json::to_value(&preflight).unwrap();
+    assert_eq!(json["method"], "server.live_handoff_preflight");
+    assert_eq!(serde_json::from_value::<Request>(json).unwrap(), preflight);
+
+    let checked = Request {
+        id: "checked".into(),
+        method: Method::ServerLiveHandoffChecked(ServerLiveHandoffParams::default()),
+    };
+    let json = serde_json::to_value(&checked).unwrap();
+    assert_eq!(json["method"], "server.live_handoff_checked");
+    assert_eq!(serde_json::from_value::<Request>(json).unwrap(), checked);
+
+    let capabilities: ServerCapabilities = serde_json::from_value(serde_json::json!({
+        "live_handoff": true
+    }))
+    .unwrap();
+    assert!(!capabilities.live_handoff_preflight_v1);
+    let encoded = serde_json::to_value(&capabilities).unwrap();
+    assert!(encoded.get("live_handoff_preflight_v1").is_none());
+
+    let readiness = LiveHandoffReadiness::blocked("background_pool");
+    assert_eq!(
+        serde_json::to_value(&readiness).unwrap(),
+        serde_json::json!({"state": "blocked", "reason": "background_pool"})
+    );
+    assert_eq!(
+        serde_json::to_value(LiveHandoffReadiness::ready()).unwrap(),
+        serde_json::json!({"state": "ready", "reason": null})
+    );
 }

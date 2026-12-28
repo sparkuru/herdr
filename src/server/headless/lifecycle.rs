@@ -26,6 +26,15 @@ impl HeadlessServer {
         &mut self,
         params: crate::api::schema::ServerLiveHandoffParams,
     ) -> io::Result<()> {
+        // Recompute readiness on the execution path before binding a private
+        // socket, disconnecting clients or pausing readers. A query result is
+        // only an observation; the sender stays authoritative here.
+        let plan = self.live_handoff_plan().map_err(|readiness| {
+            io::Error::other(super::handoff_preflight::live_handoff_refusal_message(
+                &readiness,
+            ))
+        })?;
+        let pane_by_terminal = plan.pane_by_terminal;
         info!("starting live handoff");
         let import_exe = params.import_exe.as_deref().map(std::path::PathBuf::from);
         let socket_path = crate::server::handoff::handoff_socket_path();
@@ -45,30 +54,6 @@ impl HeadlessServer {
             }
         };
 
-        if !self.app.state.pool_routes.is_empty() {
-            self.rollback_handoff_before_commit(&socket_path, &[]);
-            return Err(io::Error::other(
-                "use server handoff for background terminals",
-            ));
-        }
-        let mut pane_by_terminal = HashMap::new();
-        for ws in &self.app.state.workspaces {
-            for tab in &ws.tabs {
-                for (pane_id, pane) in &tab.panes {
-                    pane_by_terminal.insert(pane.attached_terminal_id.clone(), pane_id.raw());
-                }
-            }
-        }
-
-        #[cfg(herdr_pty_supervisor)]
-        if self.app.terminal_runtimes.iter().any(|(id, runtime)| {
-            runtime.supervisor().is_some() && !pane_by_terminal.contains_key(id)
-        }) {
-            self.rollback_handoff_before_commit(&socket_path, &[]);
-            return Err(io::Error::other(
-                "use deferred handoff for unbound terminals",
-            ));
-        }
         self.handoff_in_progress = true;
         self.disconnect_all_clients_for_handoff();
         let _ = reject_pending_client_connections(&self.client_listener);

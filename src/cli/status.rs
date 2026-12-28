@@ -3,7 +3,13 @@ use std::io::IsTerminal;
 
 use crate::api;
 use crate::api::client::ApiClientError;
+use crate::api::schema::{
+    parse_handoff_readiness_value, EmptyParams, LiveHandoffReadiness, LiveHandoffReadinessState,
+    Method, Request, ServerCapabilities,
+};
 use crate::extension_capabilities::{Capability, Node, Workspace};
+
+const LIVE_HANDOFF_PREFLIGHT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(super) fn run_status_command(args: &[String]) -> std::io::Result<i32> {
     let Some((scope, json)) = parse_status_args(args) else {
@@ -77,8 +83,65 @@ enum ServerRuntimeStatus {
         version: Option<String>,
         protocol: Option<u32>,
         capabilities: Option<crate::api::schema::ServerCapabilities>,
+        live_handoff_readiness: LiveHandoffReadiness,
     },
     NotRunning,
+}
+
+fn supports_live_handoff_preflight(capabilities: Option<&ServerCapabilities>) -> bool {
+    capabilities.is_some_and(|capabilities| {
+        capabilities.live_handoff && capabilities.live_handoff_preflight_v1
+    })
+}
+
+fn send_live_handoff_preflight(
+    capabilities: Option<&ServerCapabilities>,
+    mut send: impl FnMut(&Request) -> Result<serde_json::Value, ()>,
+) -> LiveHandoffReadiness {
+    if !supports_live_handoff_preflight(capabilities) {
+        return LiveHandoffReadiness::unknown("unsupported");
+    }
+    let request = Request {
+        id: "cli:status:live-handoff-preflight".into(),
+        method: Method::ServerLiveHandoffPreflight(EmptyParams::default()),
+    };
+    let Ok(response) = send(&request) else {
+        return LiveHandoffReadiness::unknown("query_failed");
+    };
+    if response.get("error").is_some() {
+        return LiveHandoffReadiness::unknown("query_failed");
+    }
+    let Some(result) = response.get("result") else {
+        return LiveHandoffReadiness::invalid_response();
+    };
+    parse_handoff_readiness_value(result)
+}
+
+fn remote_live_handoff_readiness(
+    capabilities: Option<&ServerCapabilities>,
+    reported: Option<&LiveHandoffReadiness>,
+) -> LiveHandoffReadiness {
+    if !supports_live_handoff_preflight(capabilities) {
+        return LiveHandoffReadiness::unknown("unsupported");
+    }
+    reported
+        .cloned()
+        .unwrap_or_else(LiveHandoffReadiness::invalid_response)
+}
+
+fn query_live_handoff_readiness(capabilities: Option<&ServerCapabilities>) -> LiveHandoffReadiness {
+    if !supports_live_handoff_preflight(capabilities) {
+        return LiveHandoffReadiness::unknown("unsupported");
+    }
+    // A stale remote bridge may have been replaced by the status probe's retry.
+    let Ok(client) = super::target::api_client() else {
+        return LiveHandoffReadiness::unknown("query_failed");
+    };
+    send_live_handoff_preflight(capabilities, |request| {
+        client
+            .request_value_with_timeout(request, LIVE_HANDOFF_PREFLIGHT_TIMEOUT)
+            .map_err(|_| ())
+    })
 }
 
 #[derive(Serialize)]
@@ -127,11 +190,20 @@ pub(crate) fn run_remote_status(
             return Ok(super::CommandOutcome::Handled(1));
         }
     };
+    let readiness = if remote.server.running {
+        remote_live_handoff_readiness(
+            remote.server.capabilities.as_ref(),
+            remote.server.live_handoff_readiness.as_ref(),
+        )
+    } else {
+        LiveHandoffReadiness::unknown("server_not_running")
+    };
     let server = if remote.server.running {
         ServerRuntimeStatus::Running {
             version: remote.server.version,
             protocol: remote.server.protocol,
             capabilities: remote.server.capabilities,
+            live_handoff_readiness: readiness,
         }
     } else {
         ServerRuntimeStatus::NotRunning
@@ -329,11 +401,32 @@ fn print_server_status_body(server: &ServerRuntimeStatus, indent: &str, socket: 
             version,
             protocol,
             capabilities,
+            live_handoff_readiness,
         } => {
             println!("{indent}status: running");
             println!(
                 "{indent}version: {}",
                 safe_label(option_label(version.as_deref()))
+            );
+            println!(
+                "{indent}live_handoff: {}",
+                yes_no(
+                    capabilities
+                        .as_ref()
+                        .map(|capabilities| capabilities.live_handoff)
+                )
+            );
+            println!(
+                "{indent}live_handoff_preflight: {}",
+                yes_no(
+                    capabilities
+                        .as_ref()
+                        .map(|capabilities| capabilities.live_handoff_preflight_v1)
+                )
+            );
+            println!(
+                "{indent}live_handoff_readiness: {}",
+                format_live_handoff_readiness(live_handoff_readiness)
             );
             println!(
                 "{indent}endpoint_compatible: {}",
@@ -347,19 +440,52 @@ fn print_server_status_body(server: &ServerRuntimeStatus, indent: &str, socket: 
             println!("{indent}socket: {}", safe_label(socket));
         }
         ServerRuntimeStatus::NotRunning => {
+            let readiness = LiveHandoffReadiness::unknown("server_not_running");
             println!("{indent}status: not running");
+            println!("{indent}live_handoff: unknown");
+            println!("{indent}live_handoff_preflight: unknown");
+            println!(
+                "{indent}live_handoff_readiness: {}",
+                format_live_handoff_readiness(&readiness)
+            );
             println!("{indent}socket: {}", safe_label(socket));
         }
     }
 }
 
+fn format_live_handoff_readiness(readiness: &LiveHandoffReadiness) -> String {
+    let (state, hint) = match readiness.state {
+        LiveHandoffReadinessState::Ready => ("ready", "live handoff is ready"),
+        LiveHandoffReadinessState::Blocked => {
+            ("blocked", "live handoff cannot proceed for this session")
+        }
+        LiveHandoffReadinessState::Unknown => {
+            ("unknown", "live handoff readiness could not be confirmed")
+        }
+    };
+    match readiness
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+    {
+        Some(reason) => format!("{state} ({}: {hint})", safe_label(reason)),
+        None => format!("{state} ({hint})"),
+    }
+}
+
 fn read_server_runtime_status() -> std::io::Result<ServerRuntimeStatus> {
-    match super::target::server_status(&super::target::api_client()?) {
-        Ok(status) => Ok(ServerRuntimeStatus::Running {
-            version: status.version,
-            protocol: status.protocol,
-            capabilities: status.capabilities,
-        }),
+    let client = super::target::api_client()?;
+    match super::target::server_status(&client) {
+        Ok(status) => {
+            let live_handoff_readiness = query_live_handoff_readiness(status.capabilities.as_ref());
+            Ok(ServerRuntimeStatus::Running {
+                version: status.version,
+                protocol: status.protocol,
+                capabilities: status.capabilities,
+                live_handoff_readiness,
+            })
+        }
         Err(err) if super::target::is_remote() => Err(super::target::remote_error(
             super::api_client_error_to_io(err),
         )),
@@ -442,6 +568,7 @@ struct ServerStatusJson {
     capabilities: Option<ServerCapabilitiesJson>,
     compatible: Option<bool>,
     endpoint_compatible: Option<bool>,
+    live_handoff_readiness: LiveHandoffReadiness,
     socket: String,
     session: Option<String>,
     restart_needed: Option<bool>,
@@ -453,6 +580,7 @@ struct ServerCapabilitiesJson {
     terminal_discovery_v1: bool,
     deferred_handoff_v1: bool,
     live_handoff: bool,
+    live_handoff_preflight_v1: bool,
     detached_server_daemon: bool,
     endpoint_protocol_generation: Option<u32>,
     surface_interest: bool,
@@ -492,6 +620,7 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
             version,
             protocol,
             capabilities,
+            live_handoff_readiness,
         } => ServerStatusJson {
             status: "running",
             running: true,
@@ -503,6 +632,7 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
                     terminal_discovery_v1: capabilities.terminal_discovery_v1,
                     deferred_handoff_v1: capabilities.deferred_handoff_v1,
                     live_handoff: capabilities.live_handoff,
+                    live_handoff_preflight_v1: capabilities.live_handoff_preflight_v1,
                     detached_server_daemon: capabilities.detached_server_daemon,
                     endpoint_protocol_generation: capabilities.endpoint_protocol_generation,
                     surface_interest: capabilities.surface_interest,
@@ -516,6 +646,7 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
                     generation == crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION
                 })
             }),
+            live_handoff_readiness: live_handoff_readiness.clone(),
             socket: api::socket_path().display().to_string(),
             session: crate::session::active_name(),
             restart_needed: restart_needed_bool(server),
@@ -529,6 +660,7 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
             capabilities: None,
             compatible: None,
             endpoint_compatible: None,
+            live_handoff_readiness: LiveHandoffReadiness::unknown("server_not_running"),
             socket: api::socket_path().display().to_string(),
             session: crate::session::active_name(),
             restart_needed: Some(false),
@@ -589,24 +721,32 @@ fn print_status_help() {
 mod tests {
     use super::*;
 
+    fn capabilities_with_preflight(preflight: bool) -> ServerCapabilities {
+        ServerCapabilities {
+            terminal_discovery_v1: false,
+            deferred_handoff_v1: false,
+            live_handoff: true,
+            live_handoff_preflight_v1: preflight,
+            detached_server_daemon: true,
+            endpoint_protocol_generation: None,
+            surface_interest: true,
+            health_check: true,
+            ssh_agent_registration: false,
+            workspace_files: None,
+        }
+    }
+
     fn running_server(
         version: Option<&str>,
         endpoint_generation: Option<u32>,
     ) -> ServerRuntimeStatus {
+        let mut capabilities = capabilities_with_preflight(false);
+        capabilities.endpoint_protocol_generation = endpoint_generation;
         ServerRuntimeStatus::Running {
             version: version.map(str::to_owned),
             protocol: Some(crate::protocol::PROTOCOL_VERSION),
-            capabilities: Some(crate::api::schema::ServerCapabilities {
-                terminal_discovery_v1: false,
-                deferred_handoff_v1: false,
-                live_handoff: true,
-                detached_server_daemon: true,
-                endpoint_protocol_generation: endpoint_generation,
-                surface_interest: true,
-                health_check: true,
-                ssh_agent_registration: false,
-                workspace_files: None,
-            }),
+            capabilities: Some(capabilities),
+            live_handoff_readiness: LiveHandoffReadiness::unknown("unsupported"),
         }
     }
 
@@ -716,5 +856,157 @@ mod tests {
 
         assert_eq!(restart_needed_bool(&server), Some(true));
         assert_eq!(server_binary_stale_bool(&server), Some(false));
+    }
+
+    #[test]
+    fn status_json_exposes_live_handoff_capability_and_readiness_shape() {
+        let mut server = running_server(Some("test"), None);
+        let ServerRuntimeStatus::Running {
+            capabilities,
+            live_handoff_readiness,
+            ..
+        } = &mut server
+        else {
+            panic!("expected running server");
+        };
+        capabilities
+            .as_mut()
+            .expect("capabilities")
+            .live_handoff_preflight_v1 = true;
+        let expected = LiveHandoffReadiness {
+            state: LiveHandoffReadinessState::Blocked,
+            reason: Some("mixed_pty_ownership".into()),
+        };
+        *live_handoff_readiness = expected.clone();
+
+        let value = serde_json::to_value(server_status_json(&server)).unwrap();
+        assert_eq!(value["capabilities"]["live_handoff_preflight_v1"], true);
+        assert_eq!(
+            value["live_handoff_readiness"],
+            serde_json::json!({
+                "state": "blocked",
+                "reason": "mixed_pty_ownership"
+            })
+        );
+
+        let text = format_live_handoff_readiness(&expected);
+        assert!(text.contains("blocked"));
+        assert!(text.contains("mixed_pty_ownership"));
+        assert!(text.contains("cannot proceed"));
+    }
+
+    #[test]
+    fn status_reports_unknown_readiness_when_server_is_not_running() {
+        let value =
+            serde_json::to_value(server_status_json(&ServerRuntimeStatus::NotRunning)).unwrap();
+        assert_eq!(
+            value["live_handoff_readiness"],
+            serde_json::json!({
+                "state": "unknown",
+                "reason": "server_not_running"
+            })
+        );
+        assert!(
+            format_live_handoff_readiness(&LiveHandoffReadiness::unknown("server_not_running"))
+                .contains("could not be confirmed")
+        );
+    }
+
+    #[test]
+    fn preflight_queries_only_capable_servers_and_degrades_unknown() {
+        let unsupported = capabilities_with_preflight(false);
+        let supported = capabilities_with_preflight(true);
+
+        let mut queries = Vec::new();
+        let unsupported_readiness = send_live_handoff_preflight(Some(&unsupported), |request| {
+            queries.push(request.method.clone());
+            Ok(serde_json::json!({"result": {"state": "ready", "reason": null}}))
+        });
+        assert!(queries.is_empty());
+        assert_eq!(
+            serde_json::to_value(&unsupported_readiness).unwrap(),
+            serde_json::json!({"state": "unknown", "reason": "unsupported"})
+        );
+
+        let ready = send_live_handoff_preflight(Some(&supported), |request| {
+            assert_eq!(
+                request.method,
+                Method::ServerLiveHandoffPreflight(EmptyParams::default())
+            );
+            Ok(serde_json::json!({"result": {"state": "ready", "reason": null}}))
+        });
+        assert_eq!(
+            serde_json::to_value(&ready).unwrap(),
+            serde_json::json!({"state": "ready", "reason": null})
+        );
+
+        let failed = send_live_handoff_preflight(Some(&supported), |_| Err(()));
+        assert_eq!(
+            serde_json::to_value(&failed).unwrap(),
+            serde_json::json!({"state": "unknown", "reason": "query_failed"})
+        );
+        let error_response = send_live_handoff_preflight(Some(&supported), |_| {
+            Ok(serde_json::json!({"error": {"code": "failed", "message": "no"}}))
+        });
+        assert_eq!(error_response.state, LiveHandoffReadinessState::Unknown);
+        assert_eq!(error_response.reason.as_deref(), Some("query_failed"));
+
+        for invalid in [
+            serde_json::json!({"result": {}}),
+            serde_json::json!({"result": {"state": "ready"}}),
+            serde_json::json!({"result": {"state": "ready", "reason": "x"}}),
+            serde_json::json!({"result": {"state": "blocked", "reason": null}}),
+            serde_json::json!({"result": {"state": "blocked", "reason": "bad\nreason"}}),
+            serde_json::json!({"result": {"state": "bogus", "reason": null}}),
+            serde_json::json!({"result": {"state": "ready", "reason": 4}}),
+            serde_json::json!({"result": []}),
+        ] {
+            let readiness = send_live_handoff_preflight(Some(&supported), |_| Ok(invalid.clone()));
+            assert_eq!(readiness.state, LiveHandoffReadinessState::Unknown);
+            assert_eq!(readiness.reason.as_deref(), Some("invalid_response"));
+        }
+
+        let unknown = send_live_handoff_preflight(Some(&supported), |_| {
+            Ok(serde_json::json!({"result": {"state": "unknown", "reason": "partial_mapping"}}))
+        });
+        assert_eq!(unknown.state, LiveHandoffReadinessState::Unknown);
+        assert_eq!(unknown.reason.as_deref(), Some("partial_mapping"));
+    }
+
+    #[test]
+    fn remote_readiness_requires_capability_and_accepts_shared_type() {
+        let reported = LiveHandoffReadiness {
+            state: LiveHandoffReadinessState::Ready,
+            reason: None,
+        };
+        let unsupported = capabilities_with_preflight(false);
+        assert_eq!(
+            remote_live_handoff_readiness(Some(&unsupported), Some(&reported)),
+            LiveHandoffReadiness {
+                state: LiveHandoffReadinessState::Unknown,
+                reason: Some("unsupported".into()),
+            }
+        );
+        let mut missing_platform_capability = capabilities_with_preflight(true);
+        missing_platform_capability.live_handoff = false;
+        assert_eq!(
+            remote_live_handoff_readiness(Some(&missing_platform_capability), Some(&reported)),
+            LiveHandoffReadiness {
+                state: LiveHandoffReadinessState::Unknown,
+                reason: Some("unsupported".into()),
+            }
+        );
+        let supported = capabilities_with_preflight(true);
+        assert_eq!(
+            remote_live_handoff_readiness(Some(&supported), Some(&reported)),
+            reported
+        );
+        assert_eq!(
+            remote_live_handoff_readiness(Some(&supported), None),
+            LiveHandoffReadiness::invalid_response()
+        );
+
+        let value = serde_json::to_value(&reported).unwrap();
+        assert_eq!(parse_handoff_readiness_value(&value), reported);
     }
 }

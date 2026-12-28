@@ -84,6 +84,7 @@ mod takeover;
 pub(super) use takeover::reconcile_takeover;
 mod endpoint_requests;
 pub(crate) mod files;
+mod handoff_preflight;
 pub(crate) mod image_receipt;
 mod lifecycle;
 mod native_graphics;
@@ -3098,6 +3099,21 @@ impl HeadlessServer {
             return self.deferred_handoff(params.clone(), msg);
         }
 
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::ServerLiveHandoffPreflight(_)
+        ) {
+            let response = serde_json::to_string(&api::schema::SuccessResponse {
+                id: msg.request.id.clone(),
+                result: api::schema::ResponseResult::LiveHandoffReadiness(
+                    self.live_handoff_readiness(),
+                ),
+            })
+            .unwrap_or_else(|_| "{}".to_string());
+            let _ = msg.respond_to.send(response);
+            return false;
+        }
+
         let frozen_alt_screen_read = match self.alt_screen_read_conflict(&msg.request) {
             AltScreenReadConflict::None => None,
             AltScreenReadConflict::Frozen(snapshot) => Some(snapshot),
@@ -3108,8 +3124,13 @@ impl HeadlessServer {
         };
 
         let metadata_expired = self.app.expire_due_metadata(Instant::now());
-        if let api::schema::Method::ServerLiveHandoff(params) = &msg.request.method {
-            let handoff_result = self.perform_live_handoff(params.clone());
+        let live_handoff_params = match &msg.request.method {
+            api::schema::Method::ServerLiveHandoff(params)
+            | api::schema::Method::ServerLiveHandoffChecked(params) => Some(params.clone()),
+            _ => None,
+        };
+        if let Some(params) = live_handoff_params {
+            let handoff_result = self.perform_live_handoff(params);
             let handoff_succeeded = handoff_result.is_ok();
             let response = match handoff_result {
                 Ok(()) => serde_json::to_string(&api::schema::SuccessResponse {
@@ -3161,7 +3182,9 @@ impl HeadlessServer {
         let skip_default_workspace = skip_default_workspace_for_request
             || matches!(
                 &msg.request.method,
-                api::schema::Method::ServerStop(_) | api::schema::Method::ServerLiveHandoff(_)
+                api::schema::Method::ServerStop(_)
+                    | api::schema::Method::ServerLiveHandoff(_)
+                    | api::schema::Method::ServerLiveHandoffChecked(_)
             );
         let internal_changed = self.drain_all_internal_events_with_forwarding();
         if internal_changed {
