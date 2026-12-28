@@ -98,3 +98,4 @@
 - [Terminal patch color verification](tasks/archive/2026-12/12-28-opaque-patch/verification.md) documents the solid-background regression, SSH captures and retained versus full-frame color parity.
 
 - [0071 release verification](tasks/archive/2026-12/12-28-prepare-0071/verification.md) covers commit `e4146ac8`, compatibility with 0070, performance and all 14 published assets.
+- [Live handoff preflight](tasks/archive/2026-12/12-28-handoff-preflight/verification.md) covers safe rejection before disconnect, old servers and SSH restart protection in `f114b2eb`. Mixed PTY transfer remains blocked.

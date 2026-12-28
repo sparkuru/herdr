@@ -1214,3 +1214,34 @@ Published 0071 as Latest from the approved tag. Verified seven packages and thei
 ### Status
 
 [OK] **Completed**
+
+
+## Session 45: 在线交接前置检查与 SSH 失败保护
+<!-- trellis-session: v=2 fp=368da3bcf6e8a361 -->
+
+**Date**: 2026-12-28
+**Task**: 在线交接前置检查与 SSH 失败保护
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+在断开客户端前检查终端托管状态，阻止未知或失败的在线交接转入停服。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `f114b2eb` | fix: preflight live handoff before disconnecting clients and prevent SSH restart fallback |
+
+### Testing
+
+- [OK] Linux 4855 通过，21 跳过。响应类型调整后 88 项专项与 5 个隔离场景通过。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 规划混合 PTY 移交与所有权恢复。
