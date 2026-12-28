@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 43
+- **Total Sessions**: 44
 - **Last Active**: 2026-12-28
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1193 | Active |
+| `journal-1.md` | ~1216 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 44 | 2026-12-28 | Publish Herdr 0071 and verify release assets | `e4146ac8` | `master` |
 | 43 | 2026-12-28 | 修复实色终端增量输出与清屏残影 | - | `master` |
 | 42 | 2026-12-28 | Settings 圆角分组与内嵌标题 | - | `master` |
 | 41 | 2026-12-28 | 统一 Settings 浮窗与分段控件 | - | `master` |

@@ -96,3 +96,5 @@
 - [Unified Settings verification](tasks/archive/2026-12/12-28-settings-unify/verification.md) covers five sections, row focus, close targets and responsive previews.
 - [Rounded Settings groups](tasks/archive/2026-12/12-28-settings-groups/verification.md) covers gallery clipping, border hit targets, five pages and SSH checks at two sizes.
 - [Terminal patch color verification](tasks/archive/2026-12/12-28-opaque-patch/verification.md) documents the solid-background regression, SSH captures and retained versus full-frame color parity.
+
+- [0071 release verification](tasks/archive/2026-12/12-28-prepare-0071/verification.md) covers commit `e4146ac8`, compatibility with 0070, performance and all 14 published assets.

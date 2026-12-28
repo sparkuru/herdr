@@ -1191,3 +1191,26 @@ Validated five targets and fourteen local assets. Publication awaits separate ap
 ### Status
 
 [OK] **Completed**
+
+
+## Session 44: Publish Herdr 0071 and verify release assets
+<!-- trellis-session: v=2 fp=87aba9de21fb48c3 -->
+
+**Date**: 2026-12-28
+**Task**: Publish Herdr 0071 and verify release assets
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Published 0071 as Latest from the approved tag. Verified seven packages and their checksums, bidirectional compatibility with 0070 and 60-second performance samples.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e4146ac8` | feat: unify desktop themes and settings and fix terminal redraw colors |
+
+### Status
+
+[OK] **Completed**

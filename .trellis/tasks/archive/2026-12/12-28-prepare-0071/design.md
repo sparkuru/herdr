@@ -1,0 +1,1 @@
+采用 .release 和 fork-release.md。原工作区 master 基于 7af52c105617cc16fa69a077917a6fa2bb520642。预检未发现本地或 origin 同名标签。保留 Cargo 基础版本 0.9.5，稳定构建传 HERDR_FORK_VERSION=0.7.1。仓库不含 GitHub 工作流。复用已核验的 0070 工具和离线缓存，旧产物只读。隔离远端构建与性能会话，不动默认服务，不在本机编译测试。macOS 无真机时只报告静态验证。任何失败不标为通过。
