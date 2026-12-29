@@ -1,0 +1,7 @@
+# Commit and Archive Policy
+
+Follow `AGENTS.md`: propose a lowercase conventional commit message and obtain alignment before committing; do not add AI co-author lines. This project instruction takes precedence over generic Trellis Plus attribution guidance. Preserve the user's Git identity, existing history and unrelated changes; do not stage personal platform configuration or use broad or forced staging.
+
+The installed `./.heap/bin/heap task archive --help` supports `--no-commit` and `--skip-branch-validation`. Automatic commits for archives and journals are disabled in `.heap/config.yaml`. For an approved completed task, inspect the task, review gate, hooks, Git status and candidate paths first. When automatic commit is not authorized, use the supported `--no-commit` route only after acceptance is met; add `--skip-branch-validation` only for a task without a PR branch. Verify the archive path, `status`, `completedAt`, active task list and any references after the move. A moved task with a pending required archive commit is not a fully delivered initialization.
+
+Prepare any separately authorized archive commit with explicit reviewed project paths only. Inspect `git status --short`, `git diff --check`, the staged path list and, after committing, the commit message and changed paths. If a move succeeded but its commit failed, inspect the archive and history before retrying the pending commit; do not archive twice or rewrite history. `./.heap/bin/heap session` is a separate journal operation; inspect its options and authorization before running it.

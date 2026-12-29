@@ -1,0 +1,6 @@
+#!/bin/sh
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "Heap requires Python 3.9+. Install Python and add python3 to PATH, then retry." >&2
+  exit 127
+fi
+exec python3 -IS "${0%/*}/../scripts/heap.py" "$@"

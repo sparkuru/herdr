@@ -1,0 +1,4 @@
+/bin/heap text eol=lf
+/bin/heap.cmd text eol=lf
+/scripts/**/*.py text eol=lf
+/scripts/runtime.json text eol=lf
