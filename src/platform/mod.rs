@@ -279,6 +279,31 @@ pub(crate) fn apply_pane_runtime_marker(command: &mut portable_pty::CommandBuild
     apply_pane_runtime_marker_platform(command);
 }
 
+pub(crate) const CODEX_RESUME_TOKEN_ENV: &str = "OSC7577_TOKEN";
+
+pub(crate) fn apply_codex_resume_env(command: &mut portable_pty::CommandBuilder) {
+    #[cfg(target_os = "linux")]
+    {
+        linux::codex_resume::apply_codex_resume_env(command);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        command.env_remove(CODEX_RESUME_TOKEN_ENV);
+    }
+}
+
+pub(crate) fn verified_codex_resume(shell_pid: u32, payload: &[u8]) -> Option<Option<String>> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::codex_resume::verified_codex_resume(shell_pid, payload)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (shell_pid, payload);
+        None
+    }
+}
+
 pub(crate) fn prepare_paste_text_for_pty(text: String) -> String {
     prepare_paste_text_for_pty_platform(text)
 }

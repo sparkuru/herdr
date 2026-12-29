@@ -91,6 +91,11 @@ pub enum AppEvent {
     },
     /// The current Codex input screen is visible during managed startup.
     CodexPromptObserved { pane_id: PaneId, ready: bool },
+    /// The verified foreground Codex in this PTY reported its current session or revoked it.
+    CodexResumeReported {
+        pane_id: PaneId,
+        session_id: Option<String>,
+    },
     /// An independent live question indication changed without changing lifecycle status.
     PendingQuestionChanged {
         pane_id: PaneId,

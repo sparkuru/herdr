@@ -405,6 +405,7 @@ impl App {
             | AppEvent::StateChanged { pane_id, .. }
             | AppEvent::HookStateReported { pane_id, .. }
             | AppEvent::AgentSessionReported { pane_id, .. }
+            | AppEvent::CodexResumeReported { pane_id, .. }
             | AppEvent::HookAuthorityCleared { pane_id, .. }
             | AppEvent::HookAgentReleased { pane_id, .. } => Some(*pane_id),
             _ => None,

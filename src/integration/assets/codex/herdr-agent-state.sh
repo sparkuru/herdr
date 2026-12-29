@@ -3,7 +3,7 @@
 # managed by herdr; reinstalling or updating the integration overwrites this file.
 # add custom hooks beside this file instead of editing it.
 # HERDR_INTEGRATION_ID=codex
-# HERDR_INTEGRATION_VERSION=10
+# HERDR_INTEGRATION_VERSION=11
 
 set -eu
 
@@ -38,6 +38,65 @@ hook_input_file = os.environ.get("HERDR_HOOK_INPUT_FILE")
 if not pane_id or not socket_path:
     raise SystemExit(0)
 
+
+def _basename(token):
+    return token.replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def _is_codex_program(cmdline):
+    names = [_basename(token) for token in cmdline[:4]]
+    return any(
+        name == "codex"
+        or name.startswith("codex-")
+        or name in ("codex.js", "codex.mjs")
+        for name in names
+    )
+
+
+def _codex_ancestor_is_shared(cmdline, tty_nr):
+    if not _is_codex_program(cmdline):
+        return None
+    if "app-server" not in cmdline:
+        return False
+    if any(
+        token == "--managed-daemon" or token.startswith("--managed-daemon=")
+        for token in cmdline
+    ):
+        return True
+    return tty_nr == 0
+
+
+def _has_shared_codex_app_server_ancestor():
+    if not os.path.isdir("/proc"):
+        return False
+    pid = os.getppid()
+    seen = set()
+    for _ in range(128):
+        if pid <= 1 or pid in seen:
+            return False
+        seen.add(pid)
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as handle:
+                stat = handle.read()
+            fields = stat.rsplit(b")", 1)[1].split()
+            ppid = int(fields[1])
+            tty_nr = int(fields[4])
+            with open(f"/proc/{pid}/cmdline", "rb") as handle:
+                raw = handle.read()
+        except (OSError, IndexError, ValueError):
+            return False
+        cmdline = [
+            part.decode("utf-8", "replace")
+            for part in raw.split(b"\0")
+            if part
+        ]
+        shared = _codex_ancestor_is_shared(cmdline, tty_nr)
+        if shared is not None:
+            return shared
+        pid = ppid
+    return False
+
+
 hook_input = {}
 if hook_input_file:
     try:
@@ -61,6 +120,8 @@ if not isinstance(transcript_path, str) or not transcript_path.strip():
     raise SystemExit(0)
 inherited_session_id = os.environ.get("CODEX_THREAD_ID")
 if inherited_session_id and inherited_session_id != agent_session_id:
+    raise SystemExit(0)
+if _has_shared_codex_app_server_ancestor():
     raise SystemExit(0)
 session_start_source = hook_input.get("source") if hook_event_name == "SessionStart" else None
 if not isinstance(session_start_source, str) or not session_start_source:

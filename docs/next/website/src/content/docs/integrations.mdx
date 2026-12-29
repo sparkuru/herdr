@@ -123,7 +123,11 @@ Install the Codex hook:
 herdr integration install codex
 ```
 
-The Codex hook reports session identity through the same local socket API used by other integrations. Codex state comes from Herdr's screen manifest detection.
+The Codex hook reports session identity through the local socket API. Codex state comes from Herdr's screen manifest detection.
+
+On Linux, a shared Codex app server can inherit the pane that launched it and run hooks for other panes. Version `11` of the integration filters out those managed daemon reports. Update older hooks with `herdr integration install codex`.
+
+In newly started Linux shells, compatible Codex clients can report a saved conversation directly through their own terminal using OSC 7577. Herdr verifies the pane token and foreground process, then keeps only the conversation ID. This works even when two panes use the same project directory. It requires no change to the Codex command or daemon settings.
 
 Herdr uses `~/.codex` by default, or `CODEX_HOME` when set. The Codex config directory must already exist. Install writes `herdr-agent-state.sh`, updates `hooks.json`, and ensures `[features] hooks = true` in `config.toml`. It also removes the deprecated top-level `codex_hooks` flag when present. Uninstall removes Herdr entries from `hooks.json` and deletes the hook script, but leaves `config.toml` unchanged.
 

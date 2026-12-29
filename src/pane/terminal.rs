@@ -179,6 +179,7 @@ pub(crate) struct ProcessBytesResult {
     pub reported_cwd: Option<std::path::PathBuf>,
     pub terminal_responses: Vec<Bytes>,
     pub program_status_reports: Vec<Option<ProgramStatus>>,
+    pub codex_resume_payloads: Vec<Vec<u8>>,
     pub host_context_ack: Option<u64>,
 }
 
@@ -1502,6 +1503,7 @@ impl GhosttyPaneTerminal {
                 reported_cwd: None,
                 terminal_responses: Vec::new(),
                 program_status_reports: Vec::new(),
+                codex_resume_payloads: Vec::new(),
                 host_context_ack: None,
             };
         };
@@ -1562,6 +1564,7 @@ impl GhosttyPaneTerminal {
             )
             .collect();
         let program_status_reports = core.agent_osc_state.take_status_reports();
+        let codex_resume_payloads = core.agent_osc_state.take_codex_resume_payloads();
         let synchronized_output_before = core
             .terminal
             .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
@@ -1641,6 +1644,7 @@ impl GhosttyPaneTerminal {
             reported_cwd,
             terminal_responses,
             program_status_reports,
+            codex_resume_payloads,
             host_context_ack,
         }
     }
@@ -7501,6 +7505,49 @@ mod tests {
             pane.take_program_status_reports().pop_front().unwrap().1,
             blocked
         );
+    }
+
+    fn codex_resume_payload(tag: char) -> Vec<u8> {
+        let mut payload = b"pid=123:time=456:clear=1:mac=".to_vec();
+        payload.extend(std::iter::repeat_n(tag as u8, 64));
+        payload
+    }
+
+    #[test]
+    fn codex_resume_reports_bounded_complete_7577_candidates() {
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let pane_id = PaneId::from_raw(1);
+        let payload = codex_resume_payload('s');
+        let mut sequence = Vec::from(b"\x1b]7577;".as_slice());
+        sequence.extend_from_slice(&payload);
+        sequence.extend_from_slice(b"\x1b\\");
+        let body_start = b"\x1b]7577;".len();
+
+        let partial = pane.process_pty_bytes(pane_id, 0, &sequence[..body_start + 20], &tx);
+        assert!(partial.codex_resume_payloads.is_empty());
+        let terminator_start = pane.process_pty_bytes(
+            pane_id,
+            0,
+            &sequence[body_start + 20..sequence.len() - 1],
+            &tx,
+        );
+        assert!(terminator_start.codex_resume_payloads.is_empty());
+        let completed = pane.process_pty_bytes(pane_id, 0, &sequence[sequence.len() - 1..], &tx);
+        assert_eq!(completed.codex_resume_payloads, vec![payload]);
+
+        let mut oversized = Vec::from(b"\x1b]7577;".as_slice());
+        oversized.extend_from_slice(b"pid=");
+        oversized.extend(std::iter::repeat_n(b'x', 2036));
+        oversized.extend_from_slice(b"\x1b\\");
+        let rejected = pane.process_pty_bytes(pane_id, 0, &oversized, &tx);
+        assert!(rejected.codex_resume_payloads.is_empty());
+
+        let empty = pane.process_pty_bytes(pane_id, 0, b"\x1b]7577;\x1b\\", &tx);
+        assert!(empty.codex_resume_payloads.is_empty());
+        let plain = pane.process_pty_bytes(pane_id, 0, b"plain output", &tx);
+        assert!(plain.codex_resume_payloads.is_empty());
     }
 
     #[test]

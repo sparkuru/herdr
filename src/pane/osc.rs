@@ -545,6 +545,7 @@ pub(super) struct AgentOscStateTracker {
     latest_progress: Option<String>,
     status_queries: Vec<ProgramStatusQuery>,
     status_reports: Vec<Option<ProgramStatus>>,
+    codex_resume_payloads: Vec<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -555,11 +556,12 @@ pub(super) struct ProgramStatusQuery {
 
 impl AgentOscStateTracker {
     pub(super) fn observe(&mut self, bytes: &[u8]) -> bool {
-        let (collector, latest_title, terminal_title, latest_progress) = (
+        let (collector, latest_title, terminal_title, latest_progress, codex_resume_payloads) = (
             &mut self.collector,
             &mut self.latest_title,
             &mut self.terminal_title,
             &mut self.latest_progress,
+            &mut self.codex_resume_payloads,
         );
         let mut terminal_title_changed = false;
         collector.observe(bytes, |body, end_offset, bel| {
@@ -583,6 +585,19 @@ impl AgentOscStateTracker {
                         .push(ProgramStatusQuery { end_offset, bel });
                 }
                 b"7501" => self.status_reports.extend(parse_program_status(payload)),
+                b"7577"
+                    if payload.len() <= CODEX_RESUME_MAX_PAYLOAD_BYTES
+                        && is_plausible_codex_resume_payload(payload) =>
+                {
+                    if codex_resume_payloads.len() < CODEX_RESUME_MAX_CANDIDATES {
+                        codex_resume_payloads.push(payload.to_vec());
+                    } else {
+                        let mut recycled = codex_resume_payloads.remove(0);
+                        recycled.clear();
+                        recycled.extend_from_slice(payload);
+                        codex_resume_payloads.push(recycled);
+                    }
+                }
                 _ => {}
             }
         });
@@ -595,6 +610,10 @@ impl AgentOscStateTracker {
 
     pub(super) fn take_status_reports(&mut self) -> Vec<Option<ProgramStatus>> {
         std::mem::take(&mut self.status_reports)
+    }
+
+    pub(super) fn take_codex_resume_payloads(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.codex_resume_payloads)
     }
 
     pub(super) fn terminal_title(&self) -> Option<&str> {
@@ -627,6 +646,15 @@ impl AgentOscStateTracker {
         self.latest_title = None;
         self.latest_progress = None;
     }
+}
+
+// Complete OSC 7577 sequences are bounded to 2048 bytes including the introducer and ST.
+const CODEX_RESUME_MAX_PAYLOAD_BYTES: usize = 2048 - b"\x1b]7577;".len() - b"\x1b\\".len();
+const CODEX_RESUME_MAX_CANDIDATES: usize = 8;
+const CODEX_RESUME_MIN_PAYLOAD_BYTES: usize = 64;
+
+fn is_plausible_codex_resume_payload(payload: &[u8]) -> bool {
+    payload.len() >= CODEX_RESUME_MIN_PAYLOAD_BYTES && payload.starts_with(b"pid=")
 }
 
 // `Some(None)` is an explicit root clear. Absent and empty ids both address the root.
@@ -1307,6 +1335,138 @@ mod tests {
         let t = AgentOscStateTracker::default();
         assert_eq!(t.latest_title(), "");
         assert_eq!(t.latest_progress(), "");
+    }
+
+    fn codex_resume_payload(tag: char) -> Vec<u8> {
+        let mut payload = b"pid=123:time=456:clear=1:mac=".to_vec();
+        payload.extend(std::iter::repeat_n(tag as u8, 64));
+        payload
+    }
+
+    fn append_osc_7577(bytes: &mut Vec<u8>, payload: &[u8], bel: bool) {
+        bytes.extend_from_slice(b"\x1b]7577;");
+        bytes.extend_from_slice(payload);
+        bytes.extend_from_slice(if bel {
+            b"\x07".as_slice()
+        } else {
+            b"\x1b\\".as_slice()
+        });
+    }
+
+    #[test]
+    fn agent_osc_7577_keeps_bounded_plausible_candidates_with_bel_and_st() {
+        let mut tracker = AgentOscStateTracker::default();
+        assert!(tracker.take_codex_resume_payloads().is_empty());
+
+        let first = codex_resume_payload('a');
+        let second = codex_resume_payload('b');
+        let no_prefix = vec![b'x'; 96];
+        let mut bytes = Vec::new();
+        append_osc_7577(&mut bytes, &first, true);
+        append_osc_7577(&mut bytes, b"short", true);
+        append_osc_7577(&mut bytes, &[], false);
+        append_osc_7577(&mut bytes, &no_prefix, true);
+        append_osc_7577(&mut bytes, &second, false);
+
+        tracker.observe(&bytes);
+
+        assert_eq!(tracker.take_codex_resume_payloads(), vec![first, second]);
+        assert!(tracker.take_codex_resume_payloads().is_empty());
+    }
+
+    #[test]
+    fn agent_osc_7577_reassembles_fragments_without_reporting_partials() {
+        let mut tracker = AgentOscStateTracker::default();
+        let payload = codex_resume_payload('f');
+        let mut sequence = Vec::new();
+        append_osc_7577(&mut sequence, &payload, false);
+        let split = sequence.len() - 2;
+
+        tracker.observe(&sequence[..3]);
+        tracker.observe(&sequence[3..split]);
+        tracker.observe(&sequence[split..split + 1]);
+        assert!(tracker.take_codex_resume_payloads().is_empty());
+
+        tracker.observe(&sequence[split + 1..]);
+
+        assert_eq!(tracker.take_codex_resume_payloads(), vec![payload]);
+    }
+
+    #[test]
+    fn agent_osc_7577_enforces_complete_sequence_limit() {
+        let mut tracker = AgentOscStateTracker::default();
+        let mut max_payload = b"pid=".to_vec();
+        max_payload.extend(std::iter::repeat_n(
+            b'a',
+            CODEX_RESUME_MAX_PAYLOAD_BYTES - 4,
+        ));
+        let mut accepted = Vec::from(b"\x1b]7577;".as_slice());
+        accepted.extend_from_slice(&max_payload);
+        accepted.extend_from_slice(b"\x1b\\");
+        assert_eq!(accepted.len(), 2048);
+        tracker.observe(&accepted);
+        assert_eq!(tracker.take_codex_resume_payloads(), vec![max_payload]);
+
+        let mut oversized_payload = b"pid=".to_vec();
+        oversized_payload.extend(std::iter::repeat_n(
+            b'b',
+            CODEX_RESUME_MAX_PAYLOAD_BYTES + 1 - 4,
+        ));
+        let mut oversized = Vec::from(b"\x1b]7577;".as_slice());
+        oversized.extend_from_slice(&oversized_payload);
+        oversized.extend_from_slice(b"\x1b\\");
+        tracker.observe(&oversized);
+        assert!(tracker.take_codex_resume_payloads().is_empty());
+
+        // Fragments use the same limit and later valid reports still recover.
+        let mut oversized_fragmented = Vec::from(b"\x1b]7577;".as_slice());
+        oversized_fragmented.extend_from_slice(&oversized_payload);
+        oversized_fragmented.extend_from_slice(b"\x1b\\");
+        for chunk in oversized_fragmented.chunks(700) {
+            tracker.observe(chunk);
+        }
+        assert!(tracker.take_codex_resume_payloads().is_empty());
+
+        let split_payload = codex_resume_payload('s');
+        let mut split = Vec::new();
+        append_osc_7577(&mut split, &split_payload, true);
+        let (first, rest) = split.split_at(5);
+        tracker.observe(first);
+        tracker.observe(rest);
+        assert_eq!(tracker.take_codex_resume_payloads(), vec![split_payload]);
+    }
+
+    #[test]
+    fn agent_osc_7577_bounds_candidates_and_filters_short_flood() {
+        let mut tracker = AgentOscStateTracker::default();
+        let short_flood = b"\x1b]7577;x\x07".repeat(4096);
+        tracker.observe(&short_flood);
+        assert!(tracker.take_codex_resume_payloads().is_empty());
+
+        let payloads: Vec<Vec<u8>> = (0..12)
+            .map(|index| codex_resume_payload((b'a' + index) as char))
+            .collect();
+        let mut bytes = Vec::new();
+        for payload in &payloads {
+            append_osc_7577(&mut bytes, payload, true);
+        }
+        tracker.observe(&bytes);
+        assert_eq!(tracker.take_codex_resume_payloads(), payloads[4..].to_vec());
+    }
+
+    #[test]
+    fn agent_osc_7577_ignores_other_osc_commands() {
+        let mut tracker = AgentOscStateTracker::default();
+        let payload = codex_resume_payload('i');
+        let mut bytes =
+            Vec::from(b"\x1b]0;title\x07\x1b]7501;state=working\x07\x1b]7578;".as_slice());
+        bytes.extend_from_slice(&payload);
+        bytes.push(0x07);
+
+        tracker.observe(&bytes);
+
+        assert!(tracker.take_codex_resume_payloads().is_empty());
+        assert_eq!(tracker.latest_title(), "title");
     }
 
     // -----------------------------------------------------------------------

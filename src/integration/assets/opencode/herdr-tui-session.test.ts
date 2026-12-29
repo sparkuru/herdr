@@ -238,16 +238,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function v2Api() {
-  const sessions = new Map([
+type V2Shared = {
+  sessions: Map<string, { id: string; parentID?: string }>;
+  listeners: Set<(event: unknown) => void>;
+  permissions: Map<string, Array<{ id: string }> | undefined>;
+  forms: Map<string, Array<{ id: string }> | undefined>;
+};
+
+function v2Api(shared?: Partial<V2Shared>) {
+  const sessions = shared?.sessions ?? new Map<string, { id: string; parentID?: string }>([
     ["a", { id: "a" }],
     ["b", { id: "b" }],
     ["child", { id: "child", parentID: "a" }],
   ]);
   let route = { type: "session", sessionID: "a" };
-  const listeners = new Set<(event: unknown) => void>();
-  const permissions = new Map<string, Array<{ id: string }> | undefined>();
-  const forms = new Map<string, Array<{ id: string }> | undefined>();
+  const listeners = shared?.listeners ?? new Set<(event: unknown) => void>();
+  const permissions = shared?.permissions ?? new Map<string, Array<{ id: string }> | undefined>();
+  const forms = shared?.forms ?? new Map<string, Array<{ id: string }> | undefined>();
   return {
     api: {
       ui: { router: { current: () => route } },
@@ -700,4 +707,69 @@ test("V2 resends the latest state after a failed delivery", async () => {
   await resend;
   expect(states().at(-1)).toBe("idle");
   dispose();
+});
+
+test("V2 two independent TUIs sharing server events keep separate roots across switches", async () => {
+  const plugin = await loadPlugin();
+  const shared = {
+    sessions: new Map<string, { id: string; parentID?: string }>([
+      ["root-a", { id: "root-a" }],
+      ["child-a", { id: "child-a", parentID: "root-a" }],
+      ["root-b", { id: "root-b" }],
+      ["root-c", { id: "root-c" }],
+    ]),
+    listeners: new Set<(event: unknown) => void>(),
+    permissions: new Map<string, Array<{ id: string }> | undefined>(),
+    forms: new Map<string, Array<{ id: string }> | undefined>(),
+  };
+  const tuiA = v2Api(shared);
+  const tuiB = v2Api(shared);
+  tuiA.select("root-a");
+  tuiB.select("root-b");
+  const disposeA = await plugin.setup(tuiA.api);
+  const disposeB = await plugin.setup(tuiB.api);
+  activeDisposers.push(disposeA, disposeB);
+  await flushReports();
+  await new Promise((resolve) => setTimeout(resolve, 1_800));
+
+  const selections = requests.filter((r) => requestParam(r, "state") === undefined)
+    .map((r) => requestParam(r, "agent_session_id"));
+  expect(selections).toContain("root-a");
+  expect(selections).toContain("root-b");
+  expect(requests.every((r) => ["root-a", "root-b"].includes(String(requestParam(r, "agent_session_id"))))).toBe(
+    true,
+  );
+
+  let from = requests.length;
+  const working = waitForStateReport();
+  tuiA.emit("session.execution.started", { sessionID: "root-b" });
+  await working;
+  expect(states().at(-1)).toBe("working");
+  expect(requests.slice(from).every((r) => requestParam(r, "agent_session_id") === "root-b")).toBe(true);
+
+  from = requests.length;
+  tuiA.select("root-c");
+  tuiA.emit("session.updated", { sessionID: "root-c" });
+  await flushReports();
+  const switched = requests.slice(from);
+  expect(switched.some((r) => requestParam(r, "state") === undefined &&
+    requestParam(r, "agent_session_id") === "root-c")).toBe(true);
+  expect(switched.every((r) => requestParam(r, "agent_session_id") === "root-c")).toBe(true);
+
+  from = requests.length;
+  tuiA.emit("permission.asked", { sessionID: "child-a", id: "late-old-child" });
+  await flushReports();
+  const late = requests.slice(from);
+  expect(late.some((r) => requestParam(r, "agent_session_id") === "root-a")).toBe(false);
+  expect(late.filter((r) => ["blocked", "working"].includes(String(requestParam(r, "state"))))).toHaveLength(0);
+  expect(late.every((r) => requestParam(r, "agent_session_id") === "root-c")).toBe(true);
+
+  from = requests.length;
+  const recovered = waitForStateReport();
+  tuiA.emit("session.execution.succeeded", { sessionID: "root-b" });
+  await recovered;
+  expect(requests.slice(from).some((r) =>
+    requestParam(r, "agent_session_id") === "root-b" && requestParam(r, "state") === "idle")).toBe(true);
+  disposeA();
+  disposeB();
 });

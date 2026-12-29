@@ -369,3 +369,13 @@ Use `tests/pty_supervisor.rs`, `tests/live_handoff.rs`, `tests/windows_superviso
 ## Host appearance on focus
 
 On Unix, pair the focus appearance query (CSI ?996n) with a default background query (OSC 11). Account for both in raw input framing, including split replies. Keep explicit scheme reports authoritative over inferred brightness. Refresh the client preview and resolve cancellation against the latest host state. Do not poll or fetch the entire palette on focus. Verify the queries on the outer client separately from injecting replies. Simulated reports cannot establish support in a specific host terminal.
+
+## Foreground Codex session identity on Linux
+
+1. **Scope.** A shared Codex daemon may run SessionStart for many PTYs with the first pane's environment. Linux integration v11 filters managed and detached app-server ancestors. Keep standalone hooks usable.
+2. **Interface.** Feed bounded OSC 7577 payloads to `platform::verified_codex_resume(shell_pid, payload)` outside the terminal lock. Only verified results produce the internal `AppEvent::CodexResumeReported { pane_id, session_id }`.
+3. **Contract.** Issue a fresh `OSC7577_TOKEN` per Linux PTY. Verify the signed body, timestamp, controlling terminal, session, foreground group and executable. Persist only the canonical conversation UUID. Build `codex resume <id>` through the existing resume planner.
+4. **Errors.** Outer None means ignore. Some(None) revokes the Codex reference. Some(Some(id)) selects that conversation. Never log the token, execute supplied argv or change directories based on a report.
+5. **Cases.** Accept independent IDs for two terminals sharing a directory. Ignore late hooks after a verified selection or clear. Release ownership on process exit. Loading an old snapshot does not establish verified foreground authority.
+6. **Tests.** Cover split and oversized reports, wrong tokens, stale timestamps, process replacement, and selection during backpressure. Verify distinct cold-start argv per terminal and preserve unrelated agent authority.
+7. **Guardrail.** Matching pane and callback environment alone can route multiple conversations to one pane. Bind the report to the receiving PTY even when workspaces share a directory or a daemon.

@@ -262,6 +262,7 @@ fn apply_pane_launch_env(cmd: &mut CommandBuilder, launch_env: &PaneLaunchEnv) {
             cmd.env_remove(crate::integration::HERDR_PANE_ID_ENV_VAR);
         }
     }
+    crate::platform::apply_codex_resume_env(cmd);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2388,6 +2389,68 @@ fn publish_terminal_bells(pane_id: PaneId, count: u16, events: &mpsc::Sender<App
     }
 }
 
+fn publish_codex_resume_report(
+    pane_id: PaneId,
+    session_id: Option<String>,
+    watch: &mut Option<tokio::sync::watch::Sender<Option<String>>>,
+    events: &mpsc::Sender<AppEvent>,
+    rt: &tokio::runtime::Handle,
+) {
+    if let Some(watch) = watch.as_ref() {
+        let _ = watch.send_replace(session_id);
+        return;
+    }
+    match events.try_send(AppEvent::CodexResumeReported {
+        pane_id,
+        session_id,
+    }) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(AppEvent::CodexResumeReported {
+            session_id, ..
+        })) => {
+            let (sender, mut receiver) = tokio::sync::watch::channel::<Option<String>>(session_id);
+            let events = events.clone();
+            rt.spawn(async move {
+                loop {
+                    let session_id = receiver.borrow_and_update().clone();
+                    if events
+                        .send(AppEvent::CodexResumeReported {
+                            pane_id,
+                            session_id,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    if receiver.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+            *watch = Some(sender);
+        }
+        Err(mpsc::error::TrySendError::Full(_)) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+    }
+}
+
+fn process_codex_resume_candidates(
+    pane_id: PaneId,
+    shell_pid: u32,
+    payloads: Vec<Vec<u8>>,
+    watch: &mut Option<tokio::sync::watch::Sender<Option<String>>>,
+    events: &mpsc::Sender<AppEvent>,
+    rt: &tokio::runtime::Handle,
+) {
+    for payload in payloads.into_iter().rev() {
+        let Some(session_id) = crate::platform::verified_codex_resume(shell_pid, &payload) else {
+            continue;
+        };
+        publish_codex_resume_report(pane_id, session_id, watch, events, rt);
+        break;
+    }
+}
+
 fn publish_reported_cwd(
     pane_id: PaneId,
     cwd: std::path::PathBuf,
@@ -2807,6 +2870,8 @@ impl PaneRuntime {
             let compression_wake = compression.notifier();
             let rt = tokio::runtime::Handle::current();
             let delay_rt = rt.clone();
+            let codex_resume_rt = rt.clone();
+            let mut codex_resume_watch = None;
             let on_read = Box::new(move |bytes: &[u8]| {
                 let _content_write_guard = match content_write_lock.lock() {
                     Ok(guard) => guard,
@@ -2819,6 +2884,14 @@ impl PaneRuntime {
                 content_seq.fetch_add(1, Ordering::Release);
                 drop(_content_write_guard);
                 compression_wake.wake();
+                process_codex_resume_candidates(
+                    pane_id,
+                    shell_pid,
+                    result.codex_resume_payloads,
+                    &mut codex_resume_watch,
+                    &read_events,
+                    &codex_resume_rt,
+                );
                 terminal.queue_program_status_reports(result.program_status_reports);
                 publish_terminal_bells(pane_id, result.terminal_bells, &read_events);
                 observe_detection_content_change(bytes, &detection_content_seq);
@@ -3100,6 +3173,7 @@ impl PaneRuntime {
             let compression_wake = compression.notifier();
             let host_context_ack = initial_state.host_context_ack.cloned();
             let rt = tokio::runtime::Handle::current();
+            let mut codex_resume_watch = None;
             let on_read = Box::new(move |bytes: &[u8]| {
                 let _content_write_guard = match content_write_lock.lock() {
                     Ok(guard) => guard,
@@ -3112,6 +3186,14 @@ impl PaneRuntime {
                 content_seq.fetch_add(1, Ordering::Release);
                 drop(_content_write_guard);
                 compression_wake.wake();
+                process_codex_resume_candidates(
+                    pane_id,
+                    shell_pid,
+                    result.codex_resume_payloads,
+                    &mut codex_resume_watch,
+                    &events,
+                    &rt,
+                );
                 publish_terminal_bells(pane_id, result.terminal_bells, &events);
                 if agent_detection == AgentDetection::Enabled {
                     terminal.queue_program_status_reports(result.program_status_reports);
@@ -4790,6 +4872,29 @@ mod tests {
             Some(OsStr::new("fake-api-key"))
         );
         assert_eq!(cmd.get_env("DISPLAY"), Some(OsStr::new(":42")));
+    }
+
+    #[test]
+    fn pane_launch_env_applies_codex_resume_env_last() {
+        let token_key = crate::platform::CODEX_RESUME_TOKEN_ENV;
+        let mut cmd = CommandBuilder::new("shell");
+        cmd.env(token_key, "outer");
+        apply_pane_launch_env(
+            &mut cmd,
+            &PaneLaunchEnv::from_extra(vec![(token_key.into(), "explicit".into())]),
+        );
+
+        #[cfg(target_os = "linux")]
+        {
+            let token = cmd
+                .get_env(token_key)
+                .expect("Linux panes receive a fresh Codex resume token");
+            assert_ne!(token, OsStr::new("explicit"));
+            assert_ne!(token, OsStr::new("outer"));
+            assert_eq!(token.len(), 43);
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert!(cmd.get_env(token_key).is_none());
     }
 
     #[test]
@@ -7164,6 +7269,67 @@ mod tests {
                 process_exited: false,
                 observed_at: _,
             } if delivered_pane == pane_id
+        ));
+    }
+
+    #[tokio::test]
+    async fn codex_resume_reporter_delivers_events_under_backpressure() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let pane_id = PaneId::from_raw(42);
+        tx.try_send(AppEvent::UpdateReady {
+            version: "9.9.9".into(),
+            install_command: "herdr update".into(),
+        })
+        .unwrap();
+        let rt = tokio::runtime::Handle::current();
+        let mut watch = None;
+        publish_codex_resume_report(pane_id, Some("session-one".into()), &mut watch, &tx, &rt);
+        assert!(watch.is_some());
+        publish_codex_resume_report(pane_id, Some("session-two".into()), &mut watch, &tx, &rt);
+        publish_codex_resume_report(pane_id, None, &mut watch, &tx, &rt);
+
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+                .await
+                .expect("queued event should arrive"),
+            Some(AppEvent::UpdateReady { .. })
+        ));
+        let final_session = loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+                .await
+                .expect("final resume report should arrive")
+            {
+                Some(AppEvent::CodexResumeReported {
+                    pane_id: delivered,
+                    session_id,
+                }) if delivered == pane_id && session_id.is_none() => break session_id,
+                Some(AppEvent::CodexResumeReported {
+                    pane_id: delivered, ..
+                }) if delivered == pane_id => {}
+                other => panic!("unexpected event while draining resume reports: {other:?}"),
+            }
+        };
+        assert_eq!(final_session, None);
+        drop(watch);
+    }
+
+    #[tokio::test]
+    async fn codex_resume_reporter_uses_direct_send_until_congested() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let pane_id = PaneId::from_raw(42);
+        let rt = tokio::runtime::Handle::current();
+        let mut watch = None;
+        publish_codex_resume_report(pane_id, Some("direct".into()), &mut watch, &tx, &rt);
+
+        assert!(watch.is_none());
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+                .await
+                .expect("direct resume report should arrive"),
+            Some(AppEvent::CodexResumeReported {
+                pane_id: delivered,
+                session_id: Some(session_id),
+            }) if delivered == pane_id && session_id == "direct"
         ));
     }
 

@@ -1498,6 +1498,15 @@ impl AppState {
                 })
                 .into_iter()
                 .collect(),
+            AppEvent::CodexResumeReported {
+                pane_id,
+                session_id,
+            } => self
+                .update_terminal_state(pane_id, |terminal| {
+                    terminal.apply_codex_resume_report(session_id)
+                })
+                .into_iter()
+                .collect(),
             AppEvent::PendingQuestionChanged {
                 pane_id,
                 pending,
@@ -4846,5 +4855,87 @@ mod tests {
         assert!(!deferred);
         assert_eq!(state.workspaces.len(), 1);
         assert_eq!(state.workspaces[0].display_name(), "notes");
+    }
+
+    #[test]
+    fn codex_resume_report_persists_switches_and_revokes_session() {
+        let mut state = app_with_workspaces(&["active"]);
+        let pane_id = *state.workspaces[0].panes.keys().next().unwrap();
+        let terminal_id = state.workspaces[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        state.session_dirty = false;
+
+        state.handle_app_event(AppEvent::CodexResumeReported {
+            pane_id,
+            session_id: Some("codex-one".into()),
+        });
+        assert!(state.session_dirty);
+        assert_eq!(
+            state.terminals[&terminal_id]
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| (
+                    session.source.as_str(),
+                    session.agent.as_str(),
+                    session.session_ref.value.as_str()
+                )),
+            Some(("herdr:codex", "codex", "codex-one"))
+        );
+
+        state.session_dirty = false;
+        state.handle_app_event(AppEvent::CodexResumeReported {
+            pane_id,
+            session_id: Some("codex-two".into()),
+        });
+        assert!(state.session_dirty);
+        assert_eq!(
+            state.terminals[&terminal_id]
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| session.session_ref.value.as_str()),
+            Some("codex-two")
+        );
+
+        state.session_dirty = false;
+        state.handle_app_event(AppEvent::CodexResumeReported {
+            pane_id,
+            session_id: None,
+        });
+        assert!(state.session_dirty);
+        assert!(state.terminals[&terminal_id]
+            .persisted_agent_session
+            .is_none());
+    }
+
+    #[test]
+    fn codex_resume_report_protects_trusted_session_from_late_hook_event() {
+        let mut state = app_with_workspaces(&["active"]);
+        let pane_id = *state.workspaces[0].panes.keys().next().unwrap();
+        let terminal_id = state.workspaces[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+
+        state.handle_app_event(AppEvent::CodexResumeReported {
+            pane_id,
+            session_id: Some("trusted".into()),
+        });
+        state.session_dirty = false;
+        state.handle_app_event(AppEvent::AgentSessionReported {
+            pane_id,
+            source: "herdr:codex".into(),
+            agent_label: "codex".into(),
+            seq: Some(21),
+            session_ref: crate::agent_resume::AgentSessionRef::id("late"),
+            session_start_source: Some("resume".into()),
+        });
+
+        assert_eq!(
+            state.terminals[&terminal_id]
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| session.session_ref.value.as_str()),
+            Some("trusted")
+        );
     }
 }

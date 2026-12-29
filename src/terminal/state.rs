@@ -68,6 +68,12 @@ struct StaleFullLifecycleHookSession {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrustedCodexSession {
+    Reported,
+    Revoked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ManagedAgentPhase {
     Pending {
         ready_after: Option<Instant>,
@@ -148,6 +154,7 @@ pub struct TerminalState {
     agent_name_owner: Option<AgentNameOwner>,
     managed_agent: Option<ManagedAgent>,
     codex_prompt_ready: bool,
+    trusted_codex_session: Option<TrustedCodexSession>,
     pending_question: bool,
     pending_question_observed_at: Instant,
     pending_question_session_generation: u64,
@@ -194,6 +201,7 @@ impl TerminalState {
             agent_name_owner: None,
             managed_agent: None,
             codex_prompt_ready: false,
+            trusted_codex_session: None,
             pending_question: false,
             pending_question_observed_at: Instant::now(),
             pending_question_session_generation: 0,
@@ -650,6 +658,7 @@ impl TerminalState {
             self.recent_agent_process_exit = None;
         }
         if process_exited {
+            self.trusted_codex_session = None;
             let mut reset_sources = Vec::new();
             let mut stale_sessions = Vec::new();
             for (source, suppressed) in &mut self.suppressed_full_lifecycle_hook_reports {
@@ -904,6 +913,9 @@ impl TerminalState {
         if crate::detect::session_identity_only_integration(&source, &agent_label) {
             return None;
         }
+        if Self::is_codex_agent_label(&agent_label) && self.trusted_codex_session.is_some() {
+            return None;
+        }
         if !crate::detect::full_lifecycle_hook_authority(&source, &agent_label)
             && self.recent_agent_process_exit.is_some_and(|exit| {
                 crate::detect::parse_agent_label(&agent_label) == Some(exit.agent)
@@ -984,7 +996,11 @@ impl TerminalState {
                 }
             }
         }
+        let persisted_is_codex = Self::is_codex_session_source(&source, &agent_label);
         self.persisted_agent_session = None;
+        if !persisted_is_codex {
+            self.trusted_codex_session = None;
+        }
         self.hook_authority = Some(HookAuthority {
             source,
             agent_label,
@@ -1422,6 +1438,9 @@ impl TerminalState {
         for (source, agent_label, session_ref, pending) in validated_replacement_sessions {
             self.forget_stale_full_lifecycle_hook_session(&source, &agent_label, &session_ref);
             self.reconcile_agent_name_owner(&agent_label, Some(&session_ref));
+            if !Self::is_codex_session_source(&source, &agent_label) {
+                self.trusted_codex_session = None;
+            }
             self.persisted_agent_session = Some(crate::agent_resume::PersistedAgentSession {
                 source: source.clone(),
                 agent: agent_label,
@@ -1585,7 +1604,7 @@ impl TerminalState {
             (
                 "herdr:claude",
                 "claude",
-                Some("clear" | "resume" | "compact")
+                Some("clear" | "resume" | "compact" | "fork")
             ) | (
                 "herdr:codex",
                 "codex",
@@ -1626,6 +1645,113 @@ impl TerminalState {
             == ("herdr:opencode", "opencode", Some("select"), None)
     }
 
+    fn is_codex_session_source(source: &str, agent_label: &str) -> bool {
+        (source, agent_label) == ("herdr:codex", "codex")
+    }
+
+    fn is_codex_agent_label(agent_label: &str) -> bool {
+        agent_label == "codex"
+    }
+
+    fn trusted_codex_session_ref(&self) -> Option<&crate::agent_resume::AgentSessionRef> {
+        if self.trusted_codex_session != Some(TrustedCodexSession::Reported) {
+            return None;
+        }
+        self.persisted_agent_session
+            .as_ref()
+            .filter(|session| Self::is_codex_session_source(&session.source, &session.agent))
+            .map(|session| &session.session_ref)
+    }
+
+    fn trusted_codex_session_matches_persisted(&self) -> bool {
+        self.trusted_codex_session_ref().is_some()
+    }
+
+    pub fn apply_codex_resume_report(
+        &mut self,
+        session_id: Option<String>,
+    ) -> Option<TerminalStateMutation> {
+        let session_ref = match session_id {
+            Some(session_id) => Some(crate::agent_resume::AgentSessionRef::id(session_id)?),
+            None => None,
+        };
+        let reported = session_ref.is_some();
+        let now = Instant::now();
+        let previous_agent_label = self.effective_agent_label().map(str::to_string);
+        let previous_known_agent = self.effective_known_agent();
+        let previous_state = self.state;
+        let previous_presentation = self.effective_presentation_for_state_at(previous_state, now);
+        let previous_session = self.current_session_identity_for_persistence();
+
+        match session_ref {
+            Some(session_ref) => {
+                self.trusted_codex_session = Some(TrustedCodexSession::Reported);
+                if let Some(authority) = self.hook_authority.as_mut().filter(|authority| {
+                    Self::is_codex_session_source(&authority.source, &authority.agent_label)
+                }) {
+                    authority.session_ref = Some(session_ref.clone());
+                }
+                self.reconcile_agent_name_owner("codex", Some(&session_ref));
+                let persisted_session = crate::agent_resume::PersistedAgentSession {
+                    source: "herdr:codex".into(),
+                    agent: "codex".into(),
+                    session_ref,
+                };
+                if self.managed_agent_launch_session.as_ref() == Some(&persisted_session) {
+                    self.managed_agent_launch_session = None;
+                }
+                self.persisted_agent_session = Some(persisted_session);
+            }
+            None => {
+                self.trusted_codex_session = Some(TrustedCodexSession::Revoked);
+                if self
+                    .persisted_agent_session
+                    .as_ref()
+                    .is_some_and(|session| {
+                        Self::is_codex_session_source(&session.source, &session.agent)
+                    })
+                {
+                    self.persisted_agent_session = None;
+                }
+                if let Some(authority) = self.hook_authority.as_mut() {
+                    if Self::is_codex_agent_label(&authority.agent_label) {
+                        authority.session_ref = None;
+                    }
+                }
+                if self
+                    .managed_agent_launch_session
+                    .as_ref()
+                    .is_some_and(|session| {
+                        Self::is_codex_session_source(&session.source, &session.agent)
+                    })
+                {
+                    self.managed_agent_launch_session = None;
+                }
+            }
+        }
+
+        let current_session = self.current_session_identity_for_persistence();
+        let session_ref_changed = previous_session != current_session;
+        if reported && previous_session.is_some() && session_ref_changed {
+            self.agent_process_acquisition_pending = true;
+        }
+        let effective_state_change = self.recompute_effective_state(
+            previous_agent_label,
+            previous_known_agent,
+            previous_state,
+            previous_presentation,
+            now,
+        );
+        if effective_state_change.is_none() && !session_ref_changed {
+            return None;
+        }
+        Some(TerminalStateMutation {
+            effective_state_change,
+            session_ref_changed,
+            agent_released: false,
+        })
+    }
+
     pub fn set_persisted_agent_session(
         &mut self,
         session: crate::agent_resume::PersistedAgentSession,
@@ -1660,6 +1786,12 @@ impl TerminalState {
         session_start_source: Option<String>,
     ) -> Option<TerminalStateMutation> {
         let session_ref = session_ref?;
+        if Self::is_codex_agent_label(&agent_label)
+            && self.trusted_codex_session.is_some()
+            && self.trusted_codex_session_ref() != Some(&session_ref)
+        {
+            return None;
+        }
         let known_agent = crate::detect::parse_agent_label(&agent_label);
         let process_present = known_agent.is_some()
             && self.detected_agent == known_agent
@@ -1866,6 +1998,9 @@ impl TerminalState {
             agent: agent_label,
             session_ref,
         };
+        if !Self::is_codex_session_source(&persisted_session.source, &persisted_session.agent) {
+            self.trusted_codex_session = None;
+        }
         if self.managed_agent_launch_session.as_ref() == Some(&persisted_session) {
             self.managed_agent_launch_session = None;
         }
@@ -1969,6 +2104,13 @@ impl TerminalState {
         if !should_clear {
             return None;
         }
+        let clearing_codex_authority = self
+            .hook_authority
+            .as_ref()
+            .is_some_and(|authority| Self::is_codex_agent_label(&authority.agent_label));
+        if clearing_codex_authority && self.trusted_codex_session.is_some() {
+            return None;
+        }
         if let Some(source) = sequence_source.as_deref() {
             if !self.accept_hook_report(source, seq) {
                 return None;
@@ -1987,7 +2129,10 @@ impl TerminalState {
         if let Some(authority) = self.hook_authority.take() {
             self.forget_reported_resume_of(&authority.source, &authority.agent_label);
         }
-        self.persisted_agent_session = None;
+        if !self.trusted_codex_session_matches_persisted() {
+            self.persisted_agent_session = None;
+        }
+        let current_session = self.current_session_identity_for_persistence();
         Some(TerminalStateMutation {
             effective_state_change: self.recompute_effective_state(
                 previous_agent_label,
@@ -1996,7 +2141,7 @@ impl TerminalState {
                 previous_presentation,
                 now,
             ),
-            session_ref_changed: previous_session.is_some(),
+            session_ref_changed: previous_session != current_session,
             agent_released: false,
         })
     }
@@ -2007,6 +2152,9 @@ impl TerminalState {
         agent_label: &str,
         seq: Option<u64>,
     ) -> Option<TerminalStateMutation> {
+        if Self::is_codex_agent_label(agent_label) && self.trusted_codex_session.is_some() {
+            return None;
+        }
         if self.hook_authority.as_ref().is_some_and(|authority| {
             authority.agent_label != agent_label || authority.source != source
         }) {
@@ -2539,13 +2687,13 @@ impl TerminalState {
 
     pub fn clear_agent_name(&mut self) {
         self.codex_prompt_ready = false;
-        if self
-            .managed_agent_launch_session
-            .take()
-            .as_ref()
-            .is_some_and(|session| self.persisted_agent_session.as_ref() == Some(session))
-        {
-            self.persisted_agent_session = None;
+        if let Some(session) = self.managed_agent_launch_session.take() {
+            if self.persisted_agent_session.as_ref() == Some(&session) {
+                self.persisted_agent_session = None;
+                if Self::is_codex_session_source(&session.source, &session.agent) {
+                    self.trusted_codex_session = None;
+                }
+            }
         }
         self.agent_name = None;
         self.agent_name_owner = None;
@@ -2557,6 +2705,7 @@ impl TerminalState {
         self.reset_process_detection();
         self.hook_authority = None;
         self.persisted_agent_session = None;
+        self.trusted_codex_session = None;
         self.agent_metadata.clear();
         self.metadata_report_agents.clear();
         self.suppressed_full_lifecycle_hook_reports.clear();
@@ -5218,7 +5367,7 @@ mod tests {
 
     #[test]
     fn claude_lifecycle_session_ref_replaces_existing_session_ref() {
-        for session_start_source in ["clear", "resume", "compact"] {
+        for session_start_source in ["clear", "resume", "compact", "fork"] {
             let mut terminal = test_terminal();
             terminal
                 .set_agent_session_ref(
@@ -6818,6 +6967,271 @@ mod tests {
         assert_eq!(
             terminal.hook_authority.as_ref().unwrap().source,
             "custom:pi"
+        );
+    }
+
+    fn persisted_codex_session(terminal: &TerminalState) -> Option<&str> {
+        let session = terminal.persisted_agent_session.as_ref()?;
+        (session.source == "herdr:codex" && session.agent == "codex")
+            .then_some(session.session_ref.value.as_str())
+    }
+
+    #[test]
+    fn codex_resume_report_sets_switches_and_revokes_session() {
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
+
+        let first = terminal
+            .apply_codex_resume_report(Some("codex-one".into()))
+            .expect("codex resume report should set the session");
+        assert!(first.session_ref_changed);
+        assert_eq!(persisted_codex_session(&terminal), Some("codex-one"));
+
+        let switched = terminal
+            .apply_codex_resume_report(Some("codex-two".into()))
+            .expect("codex resume report should switch the session");
+        assert!(switched.session_ref_changed);
+        assert_eq!(persisted_codex_session(&terminal), Some("codex-two"));
+        assert!(terminal
+            .apply_codex_resume_report(Some("codex-two".into()))
+            .is_none());
+
+        let cleared = terminal
+            .apply_codex_resume_report(None)
+            .expect("codex revocation should clear the session reference");
+        assert!(cleared.session_ref_changed);
+        assert!(terminal.persisted_agent_session.is_none());
+    }
+
+    #[test]
+    fn codex_resume_revocation_clears_only_codex_reference() {
+        let mut other_agent = test_terminal();
+        other_agent.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+        other_agent.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+            source: "herdr:claude".into(),
+            agent: "claude".into(),
+            session_ref: crate::agent_resume::AgentSessionRef::id("claude-session").unwrap(),
+        });
+        assert!(other_agent.apply_codex_resume_report(None).is_none());
+        assert_eq!(
+            other_agent
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| session.session_ref.value.as_str()),
+            Some("claude-session")
+        );
+        assert!(other_agent
+            .set_agent_session_ref_for_session_start(
+                "herdr:claude".into(),
+                "claude".into(),
+                crate::agent_resume::AgentSessionRef::id("claude-new"),
+                Some(21),
+                Some("clear".into()),
+            )
+            .is_some());
+        assert_eq!(
+            other_agent
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| session.session_ref.value.as_str()),
+            Some("claude-new")
+        );
+    }
+
+    #[test]
+    fn late_codex_hooks_cannot_replace_or_clear_trusted_session() {
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
+        terminal.apply_codex_resume_report(Some("trusted".into()));
+
+        for source in ["startup", "clear", "resume", "compact"] {
+            assert!(terminal
+                .set_agent_session_ref_for_session_start(
+                    "herdr:codex".into(),
+                    "codex".into(),
+                    crate::agent_resume::AgentSessionRef::id("late"),
+                    Some(10),
+                    Some(source.into()),
+                )
+                .is_none());
+        }
+        assert!(terminal
+            .set_hook_authority_with_session_ref(
+                "herdr:codex".into(),
+                "codex".into(),
+                AgentState::Working,
+                None,
+                crate::agent_resume::AgentSessionRef::id("late"),
+                Some(11),
+            )
+            .is_none());
+        assert!(terminal
+            .release_agent_with_mutation("herdr:codex", "codex", Some(12))
+            .is_none());
+        assert_eq!(persisted_codex_session(&terminal), Some("trusted"));
+    }
+
+    #[test]
+    fn codex_process_exit_and_respawn_allow_new_session_after_trusted_report() {
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Codex), AgentState::Working);
+        terminal.apply_codex_resume_report(Some("codex-old".into()));
+        let exit = terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Codex),
+            AgentState::Idle,
+            false,
+            true,
+            false,
+            true,
+            Instant::now(),
+        );
+        assert!(exit.session_ref_changed);
+        assert!(terminal.persisted_agent_session.is_none());
+        assert!(terminal.trusted_codex_session.is_none());
+
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Codex),
+            AgentState::Idle,
+            false,
+            false,
+            false,
+            false,
+            Instant::now(),
+        );
+        assert!(terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:codex".into(),
+                "codex".into(),
+                crate::agent_resume::AgentSessionRef::id("codex-new"),
+                Some(21),
+                Some("startup".into()),
+            )
+            .is_some());
+        assert_eq!(persisted_codex_session(&terminal), Some("codex-new"));
+
+        let mut respawned = test_terminal();
+        respawned.apply_codex_resume_report(Some("codex-respawned".into()));
+        respawned.clear_agent_runtime_identity_after_respawn();
+        assert!(respawned.trusted_codex_session.is_none());
+        respawned.set_detected_state(Some(Agent::Codex), AgentState::Idle);
+        assert!(respawned
+            .set_agent_session_ref_for_session_start(
+                "herdr:codex".into(),
+                "codex".into(),
+                crate::agent_resume::AgentSessionRef::id("codex-after-respawn"),
+                Some(22),
+                Some("startup".into()),
+            )
+            .is_some());
+    }
+
+    #[test]
+    fn codex_resume_revocation_blocks_late_hooks_until_process_change() {
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
+        terminal.apply_codex_resume_report(Some("codex-old".into()));
+        terminal.apply_codex_resume_report(None);
+        assert!(terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:codex".into(),
+                "codex".into(),
+                crate::agent_resume::AgentSessionRef::id("late"),
+                Some(1),
+                Some("startup".into()),
+            )
+            .is_none());
+        assert!(terminal.persisted_agent_session.is_none());
+
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Codex),
+            AgentState::Idle,
+            false,
+            true,
+            false,
+            true,
+            Instant::now(),
+        );
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Codex),
+            AgentState::Idle,
+            false,
+            false,
+            false,
+            false,
+            Instant::now(),
+        );
+        assert!(terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:codex".into(),
+                "codex".into(),
+                crate::agent_resume::AgentSessionRef::id("fresh"),
+                Some(2),
+                Some("startup".into()),
+            )
+            .is_some());
+    }
+
+    #[test]
+    fn old_client_restored_codex_session_can_switch_without_verified_osc() {
+        let mut terminal = test_terminal();
+        terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+            source: "herdr:codex".into(),
+            agent: "codex".into(),
+            session_ref: crate::agent_resume::AgentSessionRef::id("restored-codex").unwrap(),
+        });
+        terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
+        assert!(terminal.trusted_codex_session.is_none());
+
+        assert!(terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:codex".into(),
+                "codex".into(),
+                crate::agent_resume::AgentSessionRef::id("new-codex"),
+                Some(5),
+                Some("resume".into()),
+            )
+            .is_some());
+        assert_eq!(persisted_codex_session(&terminal), Some("new-codex"));
+    }
+
+    #[test]
+    fn verified_codex_report_preserves_unrelated_agent_authority() {
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+        terminal
+            .set_hook_authority_with_session_ref(
+                "herdr:claude".into(),
+                "claude".into(),
+                AgentState::Working,
+                None,
+                crate::agent_resume::AgentSessionRef::id("claude-session"),
+                Some(1),
+            )
+            .expect("claude authority should be accepted");
+
+        terminal.apply_codex_resume_report(Some("codex-session".into()));
+        assert_eq!(persisted_codex_session(&terminal), Some("codex-session"));
+        let authority = terminal
+            .hook_authority
+            .as_ref()
+            .expect("claude authority should remain");
+        assert_eq!(authority.source, "herdr:claude");
+        assert_eq!(
+            authority
+                .session_ref
+                .as_ref()
+                .map(|session_ref| session_ref.value.as_str()),
+            Some("claude-session")
+        );
+
+        terminal.apply_codex_resume_report(None);
+        assert!(persisted_codex_session(&terminal).is_none());
+        assert_eq!(
+            terminal
+                .hook_authority
+                .as_ref()
+                .map(|authority| authority.source.as_str()),
+            Some("herdr:claude")
         );
     }
 }

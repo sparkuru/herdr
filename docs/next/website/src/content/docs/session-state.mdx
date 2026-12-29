@@ -174,6 +174,10 @@ Run `herdr integration status` to check installed integration versions. Reinstal
 
 Unsupported, missing, invalid, duplicated, or stale session references restore as normal shells in the saved pane directory.
 
+On Linux, a verified foreground Codex report takes precedence over session hooks. Herdr builds `codex resume <id>` itself and ignores the executable and directory supplied in the terminal report. Existing shells keep their original environment across a live handoff. They only receive a new pane token when a new shell starts.
+
+Codex can withhold terminal reports for unsaved conversations, SSH or nested multiplexer sessions, and installations the workspace can modify. A custom `CODEX_HOME` or command-line overrides such as `-c` can also prevent reporting. Without another reliable session reference, Herdr opens a shell and leaves the conversation unselected.
+
 If native agent session restore applies to a pane, Herdr resumes the agent session instead of replaying saved pane history for that pane.
 
 ## Live handoff

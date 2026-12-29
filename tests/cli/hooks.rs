@@ -1,4 +1,8 @@
 use super::harness::*;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::process::CommandExt;
 
 fn run_claude_hook(action: &str, hook_input: &str) -> Option<serde_json::Value> {
     run_shell_hook(
@@ -56,6 +60,19 @@ fn run_shell_hook_with_env(
     hook_input: &str,
     envs: &[(&str, &str)],
 ) -> Option<serde_json::Value> {
+    run_hook_with_server(envs, hook_input, |_| {
+        let hook_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(asset_path);
+        let mut command = Command::new("bash");
+        command.arg(hook_path).args(args);
+        command
+    })
+}
+
+fn run_hook_with_server(
+    envs: &[(&str, &str)],
+    hook_input: &str,
+    build_command: impl FnOnce(&Path) -> Command,
+) -> Option<serde_json::Value> {
     let base = unique_test_dir();
     fs::create_dir_all(&base).unwrap();
     let socket_path = base.join("herdr.sock");
@@ -88,11 +105,8 @@ fn run_shell_hook_with_env(
         }
     });
 
-    let hook_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(asset_path);
-    let mut command = Command::new("bash");
+    let mut command = build_command(&base);
     command
-        .arg(hook_path)
-        .args(args)
         .env("HERDR_ENV", "1")
         .env("HERDR_SOCKET_PATH", &socket_path)
         .env("HERDR_PANE_ID", "p_test")
@@ -122,6 +136,109 @@ fn run_shell_hook_with_env(
     let request = server.join().unwrap();
     cleanup_test_base(&base);
     request.map(|line| serde_json::from_str(&line).unwrap())
+}
+
+#[cfg(target_os = "linux")]
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+}
+
+#[cfg(target_os = "linux")]
+fn write_fake_codex_ancestor_script(
+    base: &Path,
+    hook_path: &Path,
+    hook_in_new_process_group: bool,
+) -> PathBuf {
+    let script_path = base.join("codex");
+    let hook_command = if hook_in_new_process_group {
+        format!(
+            "python3 -c 'import os,sys; os.setpgid(0, 0); os.execv(sys.argv[1], sys.argv[1:])' /bin/bash {} session",
+            shell_quote(hook_path)
+        )
+    } else {
+        format!("/bin/bash {} session", shell_quote(hook_path))
+    };
+    fs::write(
+        &script_path,
+        format!("#!/bin/sh\n{hook_command}\nstatus=$?\nexit $status\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+    script_path
+}
+
+#[cfg(target_os = "linux")]
+fn run_codex_hook_under_ancestor(
+    ancestor_args: &[&str],
+    hook_input: &str,
+    detach_ancestor: bool,
+    hook_in_new_process_group: bool,
+    controlling_tty_fd: Option<i32>,
+) -> Option<serde_json::Value> {
+    run_hook_with_server(&[], hook_input, move |base| {
+        let hook_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/integration/assets/codex/herdr-agent-state.sh");
+        let script_path =
+            write_fake_codex_ancestor_script(base, &hook_path, hook_in_new_process_group);
+        let mut command = Command::new(script_path);
+        command.args(ancestor_args);
+        if detach_ancestor || controlling_tty_fd.is_some() {
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if let Some(fd) = controlling_tty_fd {
+                        if libc::ioctl(fd, libc::TIOCSCTTY, 0) == -1 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                    }
+                    Ok(())
+                });
+            }
+        }
+        command
+    })
+}
+
+#[cfg(target_os = "linux")]
+struct TestControllingTty {
+    master: libc::c_int,
+    slave: libc::c_int,
+}
+
+#[cfg(target_os = "linux")]
+impl TestControllingTty {
+    fn open() -> Self {
+        let mut master = 0;
+        let mut slave = 0;
+        let result = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(
+            result,
+            0,
+            "openpty failed: {}",
+            std::io::Error::last_os_error()
+        );
+        Self { master, slave }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for TestControllingTty {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.master);
+            libc::close(self.slave);
+        }
+    }
 }
 
 #[test]
@@ -162,6 +279,35 @@ fn claude_hook_reports_session_id_from_stdin() {
 
     assert_eq!(request["method"], "pane.report_agent_session");
     assert_eq!(request["params"]["agent_session_id"], "claude-session");
+    assert!(request["params"].get("state").is_none());
+}
+
+#[test]
+fn claude_hook_ignores_subagent_session_start() {
+    let request = run_claude_hook(
+        "session",
+        r#"{"hook_event_name":"SessionStart","session_id":"subagent-session","source":"startup","agent_id":"agent-abc123","agent_type":"Explore"}"#,
+    );
+
+    assert!(request.is_none());
+}
+
+#[test]
+fn claude_hook_passes_through_main_session_fork_source() {
+    let request = run_claude_hook(
+        "session",
+        r#"{"hook_event_name":"SessionStart","session_id":"forked-session","source":"fork","transcript_path":"/tmp/forked-session.jsonl"}"#,
+    )
+    .expect("main session fork should report session identity");
+
+    assert_eq!(request["method"], "pane.report_agent_session");
+    assert_eq!(request["params"]["agent"], "claude");
+    assert_eq!(request["params"]["agent_session_id"], "forked-session");
+    assert_eq!(
+        request["params"]["agent_session_path"],
+        "/tmp/forked-session.jsonl"
+    );
+    assert_eq!(request["params"]["session_start_source"], "fork");
     assert!(request["params"].get("state").is_none());
 }
 
@@ -227,6 +373,71 @@ fn codex_hook_reports_persisted_root_session_and_ignores_ephemeral_or_nested_ses
         &[("CODEX_THREAD_ID", "parent-session")],
     )
     .is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn codex_hook_reports_from_standalone_codex_ancestor() {
+    let request = run_codex_hook_under_ancestor(
+        &["--version"],
+        r#"{"hook_event_name":"SessionStart","session_id":"codex-session","transcript_path":"/tmp/codex-session.jsonl"}"#,
+        false,
+        false,
+        None,
+    )
+    .expect("standalone codex ancestor should still report session identity");
+
+    assert_eq!(request["method"], "pane.report_agent_session");
+    assert_eq!(request["params"]["agent_session_id"], "codex-session");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn codex_hook_reports_from_terminal_attached_private_app_server() {
+    let tty = TestControllingTty::open();
+    let request = run_codex_hook_under_ancestor(
+        &["app-server", "--listen", "stdio://"],
+        r#"{"hook_event_name":"SessionStart","session_id":"codex-session","transcript_path":"/tmp/codex-session.jsonl"}"#,
+        false,
+        false,
+        Some(tty.slave),
+    )
+    .expect("terminal-attached private app-server should still report session identity");
+
+    assert_eq!(request["params"]["agent_session_id"], "codex-session");
+    drop(tty);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn codex_hook_ignores_shared_managed_daemon_ancestor() {
+    let request = run_codex_hook_under_ancestor(
+        &["app-server", "--managed-daemon"],
+        r#"{"hook_event_name":"SessionStart","session_id":"codex-session","transcript_path":"/tmp/codex-session.jsonl"}"#,
+        false,
+        true,
+        None,
+    );
+
+    assert!(request.is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn codex_hook_ignores_detached_app_server_ancestor() {
+    let request = run_codex_hook_under_ancestor(
+        &[
+            "app-server",
+            "--listen",
+            "unix:///tmp/herdr-codex-test-app-server.sock",
+        ],
+        r#"{"hook_event_name":"SessionStart","session_id":"codex-session","transcript_path":"/tmp/codex-session.jsonl"}"#,
+        true,
+        false,
+        None,
+    );
+
+    assert!(request.is_none());
 }
 
 #[test]
