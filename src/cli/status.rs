@@ -90,7 +90,9 @@ enum ServerRuntimeStatus {
 
 fn supports_live_handoff_preflight(capabilities: Option<&ServerCapabilities>) -> bool {
     capabilities.is_some_and(|capabilities| {
-        capabilities.live_handoff && capabilities.live_handoff_preflight_v1
+        capabilities.live_handoff_preflight_v1
+            && (capabilities.live_handoff
+                || (capabilities.live_handoff_conpty_v1 && capabilities.deferred_handoff_v1))
     })
 }
 
@@ -139,7 +141,7 @@ fn query_live_handoff_readiness(capabilities: Option<&ServerCapabilities>) -> Li
     };
     send_live_handoff_preflight(capabilities, |request| {
         client
-            .request_value_with_timeout(request, LIVE_HANDOFF_PREFLIGHT_TIMEOUT)
+            .request_value_with_deadline(request, LIVE_HANDOFF_PREFLIGHT_TIMEOUT)
             .map_err(|_| ())
     })
 }
@@ -424,6 +426,12 @@ fn print_server_status_body(server: &ServerRuntimeStatus, indent: &str, socket: 
                         .map(|capabilities| capabilities.live_handoff_preflight_v1)
                 )
             );
+            if capabilities
+                .as_ref()
+                .is_some_and(|caps| caps.live_handoff_conpty_v1)
+            {
+                println!("{indent}live_handoff_conpty: yes");
+            }
             println!(
                 "{indent}live_handoff_mixed: {}",
                 yes_no(
@@ -591,6 +599,8 @@ struct ServerCapabilitiesJson {
     live_handoff: bool,
     live_handoff_preflight_v1: bool,
     live_handoff_mixed_v1: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    live_handoff_conpty_v1: bool,
     detached_server_daemon: bool,
     endpoint_protocol_generation: Option<u32>,
     surface_interest: bool,
@@ -644,6 +654,7 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
                     live_handoff: capabilities.live_handoff,
                     live_handoff_preflight_v1: capabilities.live_handoff_preflight_v1,
                     live_handoff_mixed_v1: capabilities.live_handoff_mixed_v1,
+                    live_handoff_conpty_v1: capabilities.live_handoff_conpty_v1,
                     detached_server_daemon: capabilities.detached_server_daemon,
                     endpoint_protocol_generation: capabilities.endpoint_protocol_generation,
                     surface_interest: capabilities.surface_interest,
@@ -738,6 +749,7 @@ mod tests {
             deferred_handoff_v1: false,
             live_handoff: true,
             live_handoff_preflight_v1: preflight,
+            live_handoff_conpty_v1: false,
             live_handoff_mixed_v1: false,
             detached_server_daemon: true,
             endpoint_protocol_generation: None,
@@ -893,6 +905,9 @@ mod tests {
 
         let value = serde_json::to_value(server_status_json(&server)).unwrap();
         assert_eq!(value["capabilities"]["live_handoff_preflight_v1"], true);
+        assert!(value["capabilities"]
+            .get("live_handoff_conpty_v1")
+            .is_none());
         assert_eq!(
             value["live_handoff_readiness"],
             serde_json::json!({
@@ -922,6 +937,38 @@ mod tests {
             format_live_handoff_readiness(&LiveHandoffReadiness::unknown("server_not_running"))
                 .contains("could not be confirmed")
         );
+    }
+
+    #[test]
+    fn conpty_preflight_requires_explicit_opt_in_without_unix_handoff() {
+        let mut caps = capabilities_with_preflight(true);
+        caps.live_handoff = false;
+        caps.deferred_handoff_v1 = true;
+        assert!(!supports_live_handoff_preflight(Some(&caps)));
+        caps.live_handoff_conpty_v1 = true;
+        let readiness = send_live_handoff_preflight(Some(&caps), |request| {
+            assert!(matches!(
+                request.method,
+                Method::ServerLiveHandoffPreflight(_)
+            ));
+            Ok(serde_json::json!({"result": {"state": "ready", "reason": null}}))
+        });
+        assert_eq!(readiness.state, LiveHandoffReadinessState::Ready);
+        let server = ServerRuntimeStatus::Running {
+            version: Some("test".into()),
+            protocol: Some(crate::protocol::PROTOCOL_VERSION),
+            capabilities: Some(caps.clone()),
+            live_handoff_readiness: readiness,
+        };
+        let value = serde_json::to_value(server_status_json(&server)).unwrap();
+        assert_eq!(value["capabilities"]["live_handoff"], false);
+        assert_eq!(value["capabilities"]["live_handoff_conpty_v1"], true);
+        assert_eq!(value["live_handoff_readiness"]["state"], "ready");
+        caps.deferred_handoff_v1 = false;
+        assert!(!supports_live_handoff_preflight(Some(&caps)));
+        caps.deferred_handoff_v1 = true;
+        caps.live_handoff_preflight_v1 = false;
+        assert!(!supports_live_handoff_preflight(Some(&caps)));
     }
 
     #[test]

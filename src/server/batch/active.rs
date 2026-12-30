@@ -169,6 +169,8 @@ pub(super) fn enqueue(index: &mut Index, boot: &str, errors: &mut Vec<String>) -
             boot: previous,
             all: true,
             progress: Progress::Cold,
+            #[cfg(windows)]
+            live_pid: None,
         });
     }
     if index.entries.len() != before {

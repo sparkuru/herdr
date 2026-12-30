@@ -725,6 +725,7 @@ fn success_response_round_trips() {
                 deferred_handoff_v1: false,
                 live_handoff: true,
                 live_handoff_preflight_v1: true,
+                live_handoff_conpty_v1: false,
                 live_handoff_mixed_v1: true,
                 detached_server_daemon: true,
                 endpoint_protocol_generation: Some(1),
@@ -1505,9 +1506,11 @@ fn live_handoff_preflight_methods_round_trip_and_capability_defaults_false() {
     }))
     .unwrap();
     assert!(!capabilities.live_handoff_preflight_v1);
+    assert!(!capabilities.live_handoff_conpty_v1);
     assert!(!capabilities.live_handoff_mixed_v1);
     let encoded = serde_json::to_value(&capabilities).unwrap();
     assert!(encoded.get("live_handoff_preflight_v1").is_none());
+    assert!(encoded.get("live_handoff_conpty_v1").is_none());
     assert!(encoded.get("live_handoff_mixed_v1").is_none());
 
     let readiness = LiveHandoffReadiness::blocked("background_pool");

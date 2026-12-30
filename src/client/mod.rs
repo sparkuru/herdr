@@ -759,6 +759,7 @@ async fn run_client_loop(
     // Direct SSH has a persistent, private forwarding listener in the parent.
     // Register lazily so a clean standalone client retains its normal exit.
     let mut recovery = draft::Recovery::default();
+    let mut local_handoff = false;
     if federated {
         supervisors.add_local(
             client_socket_path(),
@@ -1655,6 +1656,9 @@ async fn run_client_loop(
                     ) {
                         continue;
                     }
+                    if endpoint_id.is_local() {
+                        local_handoff = false;
+                    }
                     let surface_decoder = negotiated_surface_decoder(&negotiation);
                     let agent_view_projection_supported = negotiation.supports_capability(
                         crate::protocol::endpoint::AGENT_VIEW_PROJECTION_CAPABILITY,
@@ -2070,7 +2074,13 @@ async fn run_client_loop(
                     }
                     ServerMessage::ServerShutdown { reason } => {
                         if !federated && endpoint_id.is_local() {
-                            return Err(ClientError::ServerShutdown { reason });
+                            if is_remote_client
+                                || reason.as_deref()
+                                    != Some("live update in progress; reconnect after handoff completes")
+                            {
+                                return Err(ClientError::ServerShutdown { reason });
+                            }
+                            local_handoff = true;
                         }
                         write_stream.fail(
                             &endpoint_id,
@@ -2680,13 +2690,16 @@ async fn run_client_loop(
                     let has_unsaved_changes = state.shell.as_ref().is_some_and(|shell| {
                         shell.document_dirty() || shell.notes_dirty() || shell.panel_files_dirty()
                     });
+                    if !federated && !is_remote_client && failure.endpoint_id.is_local() {
+                        local_handoff |= crate::server::autodetect::transfer_in_progress();
+                    }
                     if !federated
                         && failure.endpoint_id.is_local()
                         && !recovery.arm(
                             &mut supervisors,
                             failure.generation,
                             now,
-                            has_unsaved_changes,
+                            has_unsaved_changes || local_handoff,
                         )
                     {
                         return Err(ClientError::ConnectionLost(io::Error::new(
@@ -2698,7 +2711,9 @@ async fn run_client_loop(
                         shell.document_connection_lost(&failure.endpoint_id);
                         shell.notes_disconnected(&failure.endpoint_id);
                     }
-                    let notice = if recovery.armed() && !federated {
+                    let notice = if local_handoff && failure.endpoint_id.is_local() {
+                        "Server upgrade in progress; reconnecting".to_owned()
+                    } else if recovery.armed() && !federated {
                         "reconnecting with unsaved edits. Ctrl+Q exits with a private draft"
                             .to_owned()
                     } else {

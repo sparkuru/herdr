@@ -779,11 +779,6 @@ impl HeadlessServer {
         stamp
     }
 
-    #[cfg(unix)]
-    fn resize_shared_runtime_to_effective_size(&mut self) {
-        self.resize_shared_runtime_to_effective_size_with_pending_agent_resumes(true);
-    }
-
     fn resize_shared_runtime_to_effective_size_before_input(&mut self) {
         self.resize_shared_runtime_to_effective_size_with_pending_agent_resumes(false);
     }
@@ -1806,7 +1801,7 @@ impl HeadlessServer {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, herdr_pty_supervisor))]
     fn disconnect_all_clients_for_handoff(&mut self) {
         let client_ids = self.clients.keys().copied().collect::<Vec<_>>();
         for client_id in client_ids {
@@ -1825,7 +1820,6 @@ impl HeadlessServer {
         }
         self.foreground_client_id = None;
         self.sync_foreground_client_state();
-        self.resize_shared_runtime_to_effective_size();
     }
 
     fn attach_terminal_client(

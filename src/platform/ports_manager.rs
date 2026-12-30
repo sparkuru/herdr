@@ -308,9 +308,14 @@ fn link_at(dir: &File, old: &CStr, new: &CStr) -> io::Result<()> {
     Ok(())
 }
 
-fn random_token() -> io::Result<String> {
+pub(crate) fn random_id() -> io::Result<[u8; 8]> {
     let mut bytes = [0_u8; 8];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn random_token() -> io::Result<String> {
+    let bytes = random_id()?;
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut token = String::with_capacity(16);
     for byte in bytes {

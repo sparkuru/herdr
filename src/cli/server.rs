@@ -280,6 +280,11 @@ fn server_live_handoff(args: &[String]) -> std::io::Result<i32> {
         Err(ParseError::Io(error)) => return Err(error),
     };
 
+    #[cfg(all(windows, herdr_pty_supervisor))]
+    if !super::target::is_remote() {
+        return windows_live_handoff(&params);
+    }
+
     // Live handoff is itself a protocol-mismatch recovery path, so it must
     // reach the running server without the normal CLI compatibility guard.
     let response = checked_live_handoff(&params, super::send_request_unchecked)?;
@@ -299,6 +304,41 @@ fn server_live_handoff(args: &[String]) -> std::io::Result<i32> {
             .join("herdr-server.log")
             .display()
     );
+    Ok(0)
+}
+
+#[cfg(all(windows, herdr_pty_supervisor))]
+fn windows_live_handoff(params: &ServerLiveHandoffParams) -> std::io::Result<i32> {
+    use std::io;
+    if std::env::var_os(crate::integration::HERDR_PANE_ID_ENV_VAR).is_some() {
+        return Err(io::Error::other("run server live-handoff outside Herdr"));
+    }
+    // The Windows coordinator launches only its own pinned ConPTY package.
+    // Never silently discard an explicit import target or version constraint.
+    if let Some(path) = &params.import_exe {
+        if std::fs::canonicalize(path)? != std::env::current_exe()?.canonicalize()? {
+            return Err(io::Error::other(
+                "run live-handoff from the target installation",
+            ));
+        }
+    }
+    if params
+        .expected_protocol
+        .is_some_and(|n| n != crate::protocol::PROTOCOL_VERSION)
+        || params
+            .expected_version
+            .as_deref()
+            .is_some_and(|v| v != crate::build_info::version())
+    {
+        return Err(io::Error::other("target protocol or version mismatch"));
+    }
+    let source = super::target::api_client()?
+        .status_with_timeout(std::time::Duration::from_secs(2))
+        .map_err(io::Error::other)?
+        .version
+        .ok_or_else(|| io::Error::other("server version unavailable"))?;
+    crate::server::batch::windows_live_handoff(&source)?;
+    eprintln!("live handoff complete");
     Ok(0)
 }
 

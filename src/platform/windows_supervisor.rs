@@ -95,6 +95,7 @@ struct Session {
     truncated: bool,
     cursor: u64,
     waiting: bool,
+    live_wait: bool,
     stopping: bool,
     delivered: u64,
     input: mpsc::SyncSender<Vec<u8>>,
@@ -132,6 +133,7 @@ impl Session {
         self.state.generation += 1;
         self.cursor = cursor;
         self.waiting = false;
+        self.live_wait = false;
         Reply::State(self.state.clone())
     }
 
@@ -202,6 +204,7 @@ impl Session {
         self.peers.insert(peer);
         self.state.connection = peer;
         match request {
+            Request::ProbeLiveWait => Reply::Ok,
             Request::Status => Reply::State(self.state.clone()),
             Request::Claim(g) if g == self.state.generation && self.state.owner.is_none() => {
                 self.acquire(peer, self.state.retained)
@@ -255,9 +258,17 @@ impl Session {
                     {
                         self.acquire(target, cursor)
                     }
-                    Action::PrepareWait | Action::EnterWait => {
+                    Action::PrepareWait | Action::EnterWait | Action::LiveWait => {
                         if self.state.exit.is_some() || image::verify().is_err() {
                             return Reply::Rejected;
+                        }
+                        if matches!(action, Action::LiveWait) {
+                            // The source froze and drained the parser before
+                            // its snapshot. Do not replay the last read.
+                            if !self.acknowledge(self.cursor) {
+                                return Reply::Rejected;
+                            }
+                            self.live_wait = true;
                         }
                         if matches!(action, Action::EnterWait) {
                             self.waiting = true;
@@ -265,6 +276,7 @@ impl Session {
                         Reply::Ok
                     }
                     Action::CancelWait => {
+                        self.live_wait = false;
                         self.waiting = false;
                         Reply::Ok
                     }
@@ -326,7 +338,9 @@ fn serve(shared: Shared, pipe: File, key: Instance, id: u64) {
         // A lost controller needs the same bounded tail as explicit wait.
         s.callbacks.clear();
         s.state.owner = None;
-        s.waiting = true;
+        // For an online cutover, apply backpressure instead of dropping
+        // bytes from the tail between source release and the next claim.
+        s.waiting = !s.live_wait;
         shared.1.notify_one();
     }
 }
@@ -416,6 +430,7 @@ pub(crate) fn run(path: &Path, _pane: bool) -> io::Result<()> {
             truncated: false,
             cursor: 0,
             waiting: false,
+            live_wait: false,
             stopping: false,
             delivered: 0,
             input,

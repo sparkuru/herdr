@@ -23,6 +23,12 @@ use crate::platform::pty_supervisor::runtime;
 use crate::{api, platform, session};
 
 pub(super) mod active;
+#[cfg(windows)]
+mod windows_live;
+#[cfg(windows)]
+pub(super) use windows_live::live_cutover;
+#[cfg(windows)]
+pub(crate) use windows_live::windows_live_handoff;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(25);
@@ -158,7 +164,7 @@ impl Target {
     fn call(&self, batch: &str, phase: Phase) -> io::Result<Reply> {
         let client = ApiClient::for_target(ConnectionTarget::SocketPath(self.api.clone()));
         let response = client
-            .request_value_with_timeout(
+            .request_value_with_deadline(
                 &Request {
                     id: "cli:server:handoff".into(),
                     method: Method::ServerHandoff(ServerHandoffParams {
@@ -216,6 +222,9 @@ struct Entry {
     boot: String,
     all: bool,
     progress: Progress,
+    #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live_pid: Option<u32>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -473,6 +482,8 @@ fn reserve_supported(target: &Target, batch: &str, all: bool) -> io::Result<Rese
             batch: batch.into(),
             all,
             progress: Progress::Reserved,
+            #[cfg(windows)]
+            live_pid: None,
         },
         image,
     })
@@ -902,7 +913,10 @@ impl Startup {
             // Coordinated launches are reconciled by the parent under its lock.
             reconcile_takeover(&api::socket_path())?;
         }
-        Ok(Self { guard, entry })
+        let startup = Self { guard, entry };
+        #[cfg(windows)]
+        windows_live::wait_for_commit(&startup)?;
+        Ok(startup)
     }
 
     pub(super) fn reboot(&self) -> io::Result<Option<crate::app::Reboot>> {

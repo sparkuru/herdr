@@ -11333,6 +11333,9 @@
             "live_handoff": {
               "type": "boolean"
             },
+            "live_handoff_conpty_v1": {
+              "type": "boolean"
+            },
             "live_handoff_mixed_v1": {
               "type": "boolean"
             },

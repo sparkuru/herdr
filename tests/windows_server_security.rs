@@ -134,7 +134,14 @@ fn server_integrity_requires_startup_consent_on_both_endpoints() {
             configuration,
         )
         .unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_herdr"));
+        // A cross-built test carries the Unix builder's path. Use the staged
+        // Windows package beside the test in that case, never a PATH lookup.
+        let native = Path::new(env!("CARGO_BIN_EXE_herdr"));
+        let mut command = Command::new(if native.is_absolute() {
+            native.to_path_buf()
+        } else {
+            std::env::current_exe().unwrap().with_file_name("herdr.exe")
+        });
         command.args(["--session", "integrity-test", "server"]);
         if allow_unelevated {
             command.arg("--allow-unelevated-clients");
@@ -147,6 +154,7 @@ fn server_integrity_requires_startup_consent_on_both_endpoints() {
             .stdout(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW);
         for name in [
+            "HERDR_HOME",
             "HERDR_SOCKET_PATH",
             "HERDR_CLIENT_SOCKET_PATH",
             "HERDR_CONFIG_PATH",

@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{self, Read};
-use std::os::unix::net::UnixStream;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, SyncSender, TryRecvError};
 use std::thread;
@@ -20,8 +18,7 @@ const MAX_CLIENTS: usize = 64;
 const IDLE_EXIT: Duration = Duration::from_secs(3);
 
 pub(super) fn random_id() -> io::Result<u64> {
-    let mut bytes = [0u8; 8];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let bytes = crate::platform::ports_manager::random_id()?;
     Ok(u64::from_ne_bytes(bytes).max(1))
 }
 
@@ -668,7 +665,7 @@ enum Event {
     Closed(u64),
 }
 
-fn client(mut stream: UnixStream, owner: u64, instance: u64, events: SyncSender<Event>) {
+fn client(mut stream: transport::Stream, owner: u64, instance: u64, events: SyncSender<Event>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
     if wire::server_handshake(&mut stream, instance).is_ok() {
@@ -696,7 +693,7 @@ fn client(mut stream: UnixStream, owner: u64, instance: u64, events: SyncSender<
     let _ = events.send(Event::Closed(owner));
 }
 
-fn startup_error_client(mut stream: UnixStream, instance: u64, kind: io::ErrorKind) {
+fn startup_error_client(mut stream: transport::Stream, instance: u64, kind: io::ErrorKind) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
     if wire::server_handshake(&mut stream, instance).is_ok()
@@ -809,9 +806,10 @@ pub(super) fn run() -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::net::{Ipv4Addr, TcpListener};
     use std::os::unix::fs::DirBuilderExt;
 
@@ -1320,7 +1318,7 @@ mod tests {
 
     #[test]
     fn startup_storage_failure_reaches_the_connecting_client() {
-        let (mut client, server) = UnixStream::pair().unwrap();
+        let (mut client, server) = transport::Stream::pair().unwrap();
         let worker = std::thread::spawn(move || {
             startup_error_client(server, 42, io::ErrorKind::PermissionDenied)
         });

@@ -1,0 +1,13 @@
+{
+  "history": [
+    {
+      "time": "2026-12-30T12:03:36.377256+00:00",
+      "task": "12-30-windows-ports-handoff",
+      "revision": "46eed86654f7aa4831794a9561af4218e6dc2c7d",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "lab-aio hako just check and final lint, Windows native SSH echo, live recovery, startup concurrency and rollback. See verification.md."
+    }
+  ]
+}

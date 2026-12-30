@@ -208,6 +208,22 @@ pub(crate) fn lock_file(dir: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+// Live upgrades can come from a different installation. Pin the observed
+// image for this transaction only. Never launch this process-supplied path.
+pub(crate) fn pin_live_source(pid: u32) -> io::Result<File> {
+    let process = super::ProcessHandle::open(pid, super::PROCESS_QUERY_LIMITED_INFORMATION)
+        .ok_or_else(io::Error::last_os_error)?;
+    if super::process_user_sid(process.0)? != super::current_user_sid()? {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let image = super::process_executable_path(process.0)
+        .ok_or_else(|| io::Error::other("cannot verify live server image"))?;
+    File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(image)
+}
+
 // Only the coordinator's own executable is trusted for rollback. Its live
 // image mapping also keeps this file in place until the command returns.
 pub(crate) fn reserve_source(pid: u32) -> io::Result<File> {

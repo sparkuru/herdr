@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::io;
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -48,12 +47,12 @@ fn validate_instance(action: &Action, instance: u64) -> io::Result<()> {
 }
 
 pub(super) struct Connection {
-    stream: UnixStream,
+    stream: transport::Stream,
     instance: u64,
 }
 
 impl Connection {
-    fn new(mut stream: UnixStream) -> io::Result<Self> {
+    fn new(mut stream: transport::Stream) -> io::Result<Self> {
         stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
         stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
         let instance = wire::client_handshake(&mut stream)?;

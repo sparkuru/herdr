@@ -65,6 +65,8 @@ pub struct ServerCapabilities {
     pub live_handoff_preflight_v1: bool,
     #[serde(default, skip_serializing_if = "crate::api::schema::is_false")]
     pub live_handoff_mixed_v1: bool,
+    #[serde(default, skip_serializing_if = "crate::api::schema::is_false")]
+    pub live_handoff_conpty_v1: bool,
     #[serde(default)]
     pub detached_server_daemon: bool,
     /// Stable client-owned endpoint generation supported by this server.
@@ -104,7 +106,7 @@ pub struct LiveHandoffReadiness {
 }
 
 impl LiveHandoffReadiness {
-    #[cfg(any(unix, test))]
+    #[cfg(any(unix, herdr_pty_supervisor, test))]
     pub fn ready() -> Self {
         Self {
             state: LiveHandoffReadinessState::Ready,

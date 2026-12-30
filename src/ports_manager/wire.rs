@@ -156,10 +156,11 @@ pub(super) fn read_frame<T: DeserializeOwned>(stream: &mut impl Read) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixStream;
 
+    #[cfg(unix)]
     #[test]
     fn handshake_exposes_instance_and_rejects_old_version() {
+        use std::os::unix::net::UnixStream;
         let (mut client, mut server) = UnixStream::pair().unwrap();
         let task = std::thread::spawn(move || server_handshake(&mut server, 42).unwrap());
         assert_eq!(client_handshake(&mut client).unwrap(), 42);

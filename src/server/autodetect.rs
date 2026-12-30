@@ -5,6 +5,10 @@
 //! 2. If no server → spawn one as a background daemon → wait for socket readiness
 //! 3. Attach as a client to the server
 
+mod startup;
+
+pub(crate) use startup::transfer_in_progress;
+
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
@@ -155,13 +159,32 @@ fn client_protocol_accepts_hello(socket_path: &Path, remaining: Duration) -> io:
 }
 
 fn validate_running_server_compatibility(saved_federation: bool) -> io::Result<()> {
-    let Some(status) = read_server_status()? else {
+    validate_or_upgrade(saved_federation, None)
+}
+
+fn validate_or_upgrade(saved_federation: bool, launch: Option<&startup::Launch>) -> io::Result<()> {
+    let status = if launch.is_some() {
+        use crate::api::client::{ApiClient, ConnectionTarget};
+        let client = ApiClient::for_target(ConnectionTarget::SocketPath(crate::api::socket_path()));
+        Some(
+            client
+                .status_with_timeout(STATUS_REQUEST_TIMEOUT)
+                .map_err(io::Error::other)?,
+        )
+    } else {
+        read_server_status()?
+    };
+    let Some(status) = status else {
         return Err(io::Error::other(format!(
             "a herdr server is listening, but its status API is unavailable.\n\n{}\nIf that fails, stop the old server process manually.",
             crate::session::active_restart_after_update_guidance()
         )));
     };
 
+    let status = match launch {
+        Some(launch) => launch.attach(status)?,
+        None => status,
+    };
     let capabilities = status.capabilities.as_ref();
     let endpoint_generation =
         capabilities.and_then(|capabilities| capabilities.endpoint_protocol_generation);
@@ -177,6 +200,11 @@ fn validate_running_server_compatibility(saved_federation: bool) -> io::Result<(
     } else {
         "the stable endpoint generation is incompatible"
     };
+    if launch.is_some() {
+        return Err(io::Error::other(format!(
+            "Cannot attach ({requirement}). Exiting without stopping the server. Check herdr status and use a compatible client for this session."
+        )));
+    }
     Err(io::Error::other(format!(
         "This session needs one final server update before Herdr can attach ({requirement}).\n\nserver: v{} endpoint generation {}\nclient: v{} endpoint generation {}\n\n{}",
         status.version.as_deref().unwrap_or("unknown"),
@@ -318,20 +346,33 @@ pub fn auto_detect_launch(saved_federation: bool) -> io::Result<()> {
             format!("cannot attach without a usable terminal: {err}; run inside a terminal"),
         )
     })?;
+    let launch = startup::Launch::acquire()?;
     #[cfg(herdr_pty_supervisor)]
-    super::batch::resume_on_launch()?;
+    if !launch
+        .as_ref()
+        .map(startup::Launch::pending)
+        .transpose()?
+        .unwrap_or(false)
+    {
+        super::batch::resume_on_launch()?;
+    }
     let socket_path = client_socket_path();
     info!(path = %socket_path.display(), "auto-detect launch starting");
 
     let startup = is_server_listening().and_then(|listening| {
         if listening {
             info!("server already running, attaching as client");
-            if saved_federation {
+            if launch.is_some() {
+                validate_or_upgrade(saved_federation, launch.as_ref())
+            } else if saved_federation {
                 Ok(())
             } else {
                 validate_running_server_compatibility(false)
             }
         } else {
+            if let Some(launch) = &launch {
+                launch.allow_spawn()?;
+            }
             info!("no server running, spawning server daemon");
             let timeout = SERVER_READY_TIMEOUT;
             #[cfg(all(windows, herdr_pty_supervisor))]
@@ -339,6 +380,7 @@ pub fn auto_detect_launch(saved_federation: bool) -> io::Result<()> {
             spawn_server_daemon().and_then(|_| wait_for_server_socket(&socket_path, timeout))
         }
     });
+    drop(launch);
     if let Err(error) = startup {
         if !saved_federation {
             return Err(error);

@@ -1,5 +1,5 @@
 //! Versioned rule definitions. Runtime state, keys and agent paths never enter this file.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -115,7 +115,8 @@ fn persistent_root(
 
 fn run_root() -> io::Result<PathBuf> {
     let layout = crate::home::layout();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home =
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
     let herdr_home = std::env::var_os("HERDR_HOME").map(PathBuf::from);
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     if !persistent_root(
@@ -159,7 +160,7 @@ pub(super) struct Store {
 }
 
 impl Store {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn from_test_dir(dir: File) -> io::Result<(Self, Vec<SavedRule>)> {
         let dir = Directory::from_test_dir(dir);
         let baseline = dir.read(LIMIT)?;
@@ -201,14 +202,20 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    #[cfg(unix)]
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    #[cfg(unix)]
     static NEXT: AtomicU64 = AtomicU64::new(1);
 
+    #[cfg(unix)]
     struct Fixture(PathBuf);
 
+    #[cfg(unix)]
     impl Fixture {
         fn new() -> Self {
             let path = PathBuf::from("/tmp").join(format!(
@@ -221,12 +228,14 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn group_writable_run_reads_empty_saves_and_reopens_private_rules() {
         let fixture = Fixture::new();
@@ -286,6 +295,7 @@ mod tests {
         assert!(!rules[0].had_agent_context);
     }
 
+    #[cfg(unix)]
     #[test]
     fn implicit_temporary_fallback_is_not_a_persistent_root() {
         let fallback = Path::new("/tmp/.herdr/run");

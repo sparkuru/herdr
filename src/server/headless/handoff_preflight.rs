@@ -6,6 +6,7 @@ use crate::api::schema::LiveHandoffReadinessState;
 /// Stable reason codes returned by `server.live_handoff_preflight` and
 /// consumed by status and update clients. Keep them free of paths, credentials
 /// and tickets.
+#[cfg(not(all(windows, herdr_pty_supervisor)))]
 pub(super) const REASON_UNSUPPORTED_PLATFORM: &str = "unsupported_platform";
 pub(super) const REASON_NOTES_BUSY: &str = "notes_busy";
 #[cfg(unix)]
@@ -122,7 +123,34 @@ pub(super) fn live_handoff_refusal_message(readiness: &LiveHandoffReadiness) -> 
 }
 
 impl HeadlessServer {
-    #[cfg(not(unix))]
+    #[cfg(all(windows, herdr_pty_supervisor))]
+    pub(super) fn live_handoff_readiness(&self) -> LiveHandoffReadiness {
+        if !self.notes_queue.is_idle() {
+            return LiveHandoffReadiness::blocked(REASON_NOTES_BUSY);
+        }
+        if self.shutting_down || self.handoff_in_progress || self.server_stop.is_requested() {
+            return LiveHandoffReadiness::blocked("handoff_in_progress");
+        }
+        if self.clients.values().any(|c| c.terminal_host.is_some()) {
+            return LiveHandoffReadiness::blocked("independent_terminal");
+        }
+        let mut count = 0;
+        for runtime in self.app.terminal_runtimes.values() {
+            let Some(link) = runtime.supervisor() else {
+                return LiveHandoffReadiness::blocked("direct_conpty");
+            };
+            if link.check_live_wait().is_err() {
+                return LiveHandoffReadiness::blocked("conpty_live_wait_unavailable");
+            }
+            count += 1;
+        }
+        if count == 0 {
+            return LiveHandoffReadiness::blocked("no_supervised_terminals");
+        }
+        LiveHandoffReadiness::ready()
+    }
+
+    #[cfg(not(any(unix, all(windows, herdr_pty_supervisor))))]
     pub(super) fn live_handoff_readiness(&self) -> LiveHandoffReadiness {
         LiveHandoffReadiness::blocked(REASON_UNSUPPORTED_PLATFORM)
     }

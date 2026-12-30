@@ -3,21 +3,20 @@ use std::io;
 use std::path::Path;
 
 const USAGE: &str = "usage: herdr --remote TARGET ports [LOCAL:REMOTE ...]";
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const COMMANDS: &str = "Commands: add LOCAL:REMOTE | list | open LOCAL | close LOCAL | quit";
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) use manager::PortForward;
 
-/// Port forwarding is currently implemented only by Unix clients.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 // The cross-platform manager API keeps this type available on other clients.
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct PortForward;
 
-#[cfg(not(unix))]
-// The native manager is Unix-only, but its forwarding contract has a stub.
+#[cfg(not(any(unix, windows)))]
+// Retain the same forwarding contract on unsupported platforms.
 #[allow(dead_code)]
 impl PortForward {
     #[cfg(test)]
@@ -39,7 +38,7 @@ impl PortForward {
     ) -> io::Result<Self> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Ports requires a Unix client",
+            "Ports is unavailable on this platform",
         ))
     }
 
@@ -59,25 +58,25 @@ pub(crate) fn run_remote_ports(
 ) -> io::Result<i32> {
     if matches!(args, [arg] if matches!(arg.as_str(), "--help" | "-h" | "help")) {
         println!("{USAGE}");
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         println!("{COMMANDS}");
         return Ok(0);
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         manager::run(target, args, identity)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (target, identity);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Ports requires a Unix client",
+            "Ports is unavailable on this platform",
         ))
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod manager {
     use super::{io, COMMANDS, USAGE};
     use crate::remote::process::OwnedSshChild;
@@ -191,6 +190,8 @@ mod manager {
         stderr: Option<crate::platform::ChildPipe>,
         diagnostic: Vec<u8>,
         _permit: ChildPermit,
+        #[cfg(windows)]
+        bridge: Option<crate::platform::ports_forward::Bridge>,
     }
 
     impl ForwardChild {
@@ -206,6 +207,8 @@ mod manager {
                 stderr,
                 diagnostic: Vec::new(),
                 _permit: permit,
+                #[cfg(windows)]
+                bridge: None,
             })
         }
 
@@ -288,12 +291,30 @@ mod manager {
             while i < self.children.len() {
                 self.children[i].drain_stderr();
                 if let Some(status) = self.children[i].process.0.try_wait()? {
+                    #[cfg(windows)]
+                    if self.children[i]
+                        .bridge
+                        .as_ref()
+                        .is_some_and(|bridge| bridge.draining())
+                    {
+                        i += 1;
+                        continue;
+                    }
                     let mut child = self.children.swap_remove(i);
                     child.drain_stderr();
                     if !status.success() {
                         return Err(child.failure(status));
                     }
                 } else {
+                    #[cfg(windows)]
+                    if self.children[i]
+                        .bridge
+                        .as_mut()
+                        .is_some_and(|bridge| bridge.stalled())
+                    {
+                        self.children.swap_remove(i);
+                        continue;
+                    }
                     i += 1;
                 }
             }
@@ -312,9 +333,23 @@ mod manager {
                     // Keep bounded, private diagnostics for failure classification.
                     command.stderr(Stdio::piped());
                 }
-                crate::platform::ssh_forward_stdio(&mut command, stream)?;
-                self.children
-                    .push(ForwardChild::new(OwnedSshChild(command.spawn()?), permit)?);
+                #[cfg(unix)]
+                {
+                    crate::platform::ssh_forward_stdio(&mut command, stream)?;
+                    self.children
+                        .push(ForwardChild::new(OwnedSshChild(command.spawn()?), permit)?);
+                }
+                #[cfg(windows)]
+                {
+                    crate::platform::configure_background_command(&mut command);
+                    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+                    let mut child = ForwardChild::new(OwnedSshChild(command.spawn()?), permit)?;
+                    child.bridge = Some(crate::platform::ports_forward::Bridge::start(
+                        &mut child.process.0,
+                        stream,
+                    )?);
+                    self.children.push(child);
+                }
             }
             Ok(())
         }
@@ -820,6 +855,7 @@ mod manager {
                 .port()
         }
 
+        #[cfg(unix)]
         fn test_child(process: OwnedSshChild) -> ForwardChild {
             ForwardChild::new(process, ChildPermit::acquire().expect("child capacity")).unwrap()
         }
@@ -916,6 +952,7 @@ mod manager {
         }
 
         #[test]
+        #[cfg(unix)]
         fn port_forward_drop_reaps_owned_child_and_preserves_unrelated_child() {
             let mut forward = Forward::bind(0, 80, true).unwrap();
             let local = forward.listener.local_addr().unwrap();
@@ -931,6 +968,7 @@ mod manager {
         }
 
         #[test]
+        #[cfg(unix)]
         fn port_forward_tracks_connections_until_child_exit() {
             let mut forward = Forward::bind(0, 80, true).unwrap();
             let mut child = OwnedSshChild(
@@ -960,6 +998,7 @@ mod manager {
         }
 
         #[test]
+        #[cfg(unix)]
         fn port_forward_publishes_error_only_after_releasing_resources() {
             let mut forward = Forward::bind(0, 80, true).unwrap();
             let local = forward.listener.local_addr().unwrap();
@@ -996,6 +1035,7 @@ mod manager {
         }
 
         #[test]
+        #[cfg(unix)]
         fn port_forward_drains_noisy_child_without_exposing_diagnostics() {
             let mut forward = Forward::bind(0, 80, true).unwrap();
             let local = forward.listener.local_addr().unwrap();
@@ -1219,6 +1259,7 @@ mod manager {
         }
 
         #[test]
+        #[cfg(unix)]
         fn remote_ports_failed_child_releases_the_forward() {
             let mut forward = Forward::bind(0, 3000, true).unwrap();
             let local = forward.listener.local_addr().unwrap();
@@ -1258,7 +1299,7 @@ mod manager {
     }
 }
 
-#[cfg(all(test, not(unix)))]
+#[cfg(all(test, not(any(unix, windows))))]
 mod unsupported_tests {
     use super::*;
 

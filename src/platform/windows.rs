@@ -18,7 +18,11 @@ mod config_backup;
 #[cfg(herdr_pty_supervisor)]
 pub(crate) mod handoff;
 mod independent;
+pub(super) mod isolated;
 mod notifications;
+pub(crate) mod ports_forward;
+pub(crate) mod ports_manager;
+pub(crate) mod ports_store;
 mod power;
 mod shutdown;
 pub(crate) use notifications::{
@@ -343,15 +347,14 @@ pub(crate) fn connect_local_stream_with_timeout(
     .map_err(local_server_connection_error)
 }
 
-pub(crate) fn local_server_security_descriptor(
-) -> std::io::Result<interprocess::os::windows::security_descriptor::SecurityDescriptor> {
+fn process_elevated(process: HANDLE) -> std::io::Result<bool> {
     use windows_sys::Win32::Security::{
         GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
 
     let mut token = null_mut();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
@@ -369,8 +372,15 @@ pub(crate) fn local_server_security_descriptor(
     {
         return Err(std::io::Error::last_os_error());
     }
+    Ok(elevation.TokenIsElevated != 0)
+}
+
+pub(crate) fn local_server_security_descriptor(
+) -> std::io::Result<interprocess::os::windows::security_descriptor::SecurityDescriptor> {
+    let elevated =
+        process_elevated(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() })?;
     let allow_unelevated = ALLOW_UNELEVATED_CLIENTS.get().copied().unwrap_or(false);
-    let integrity = if elevation.TokenIsElevated != 0 && !allow_unelevated {
+    let integrity = if elevated && !allow_unelevated {
         "HI"
     } else {
         "ME"
@@ -381,15 +391,19 @@ pub(crate) fn local_server_security_descriptor(
 }
 
 fn current_user_sid() -> std::io::Result<String> {
+    process_user_sid(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() })
+}
+
+fn process_user_sid(process: windows_sys::Win32::Foundation::HANDLE) -> std::io::Result<String> {
     use widestring::U16CStr;
     use windows_sys::Win32::Security::{
         Authorization::ConvertSidToStringSidW, GetTokenInformation, TokenUser, TOKEN_QUERY,
         TOKEN_USER,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
 
     let mut token = null_mut();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
     let token = unsafe { OwnedHandle::from_raw_handle(token) };

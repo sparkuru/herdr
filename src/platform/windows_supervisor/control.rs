@@ -32,6 +32,7 @@ pub(super) enum Request {
     Status,
     Claim(u64),
     Control(u64, Action),
+    ProbeLiveWait,
 }
 
 #[derive(Encode, Decode)]
@@ -47,6 +48,7 @@ pub(super) enum Action {
     Stop,
     Drain,
     BindCallbacks { home: String, socket: String },
+    LiveWait,
 }
 
 #[derive(Clone, Encode, Decode)]

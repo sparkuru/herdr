@@ -85,6 +85,22 @@ impl ApiClient {
         self.read_status(Some(timeout))
     }
 
+    /// Enforce one read deadline even on Windows named pipes and partial replies.
+    pub(crate) fn request_value_with_deadline(
+        &self,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, ApiClientError> {
+        let mut stream = self.connect()?;
+        write_request(&mut stream, request)?;
+        crate::ipc::set_local_stream_polling(&mut stream, true)?;
+        let mut reader = BufReader::new(DeadlineReader {
+            stream: &mut stream,
+            deadline: Instant::now() + timeout,
+        });
+        read_json_line(&mut reader)
+    }
+
     fn read_status(
         &self,
         timeout: Option<Duration>,
@@ -95,14 +111,7 @@ impl ApiClient {
         };
         let response = match timeout {
             Some(timeout) => {
-                let mut stream = self.connect()?;
-                write_request(&mut stream, &request)?;
-                crate::ipc::set_local_stream_polling(&mut stream, true)?;
-                let mut reader = BufReader::new(DeadlineReader {
-                    stream: &mut stream,
-                    deadline: Instant::now() + timeout,
-                });
-                parse_response_value(read_json_line(&mut reader)?)?
+                parse_response_value(self.request_value_with_deadline(&request, timeout)?)?
             }
             None => self.request(request)?,
         };

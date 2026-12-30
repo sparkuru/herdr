@@ -182,7 +182,7 @@ If native agent session restore applies to a pane, Herdr resumes the agent sessi
 
 ## Live handoff
 
-Live handoff is for remote attach setup that needs to replace a running Herdr server. It asks the old server to transfer live panes to the new server, so pane processes can keep running across the server replacement.
+When you launch `herdr` interactively on the server host, a newer fork build of the same upstream version checks the selected session before opening the UI. Concurrent launches share one transfer. On Windows x86_64, both versions must support live transfer and every ConPTY must have an independent host. Direct ownership blocks the entire transfer. If preflight refuses, you can keep using a compatible server. If ownership is uncertain, check `herdr status` and `herdr server terminals` before trying to recover. Older clients may need to reconnect manually.
 
 Older SSH clients can still request immediate replacement through the hidden `server live-handoff` command. This path does not wait for the next launch.
 
@@ -192,7 +192,7 @@ A successful handoff preserves long-lived server-owned session state: pane PTYs 
 
 Updated Unix servers can send more than 64 panes in one handoff by transferring them in batches. The sending server must already contain this support: an older running server still enforces its 64-pane limit on the first upgrade. That limit may require a normal server restart, which ends pane processes. Batching does not change update installation order or remove other handoff compatibility requirements.
 
-Live handoff is experimental and opt-in:
+Remote handoff is experimental and opt-in:
 
 ```bash
 herdr --remote workbox --handoff
@@ -200,7 +200,7 @@ herdr --remote workbox --handoff
 
 Check the current session with `herdr status` or `herdr --remote workbox status`. Add `--json` to read `server.live_handoff_readiness`. The local command `herdr status server --json` places `live_handoff_readiness` at the root. These checks do not start a server.
 
-The `live_handoff` capability describes platform support. Servers with `live_handoff_preflight_v1` also check the current session. The status checks are read-only: they report the current session condition and advertised capabilities without starting a replacement server or import process.
+Unix servers advertise `live_handoff`. Windows servers advertise `live_handoff_conpty_v1` separately. Servers with `live_handoff_preflight_v1` also check the current session. The status checks are read-only: they report the current session condition and advertised capabilities without starting a replacement server or import process.
 
 | State | Meaning |
 | --- | --- |

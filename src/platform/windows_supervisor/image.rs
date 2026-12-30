@@ -8,18 +8,9 @@ use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
-    System::{
-        JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        },
-        LibraryLoader::{GetModuleFileNameW, GetModuleHandleW},
-        Threading::GetCurrentProcess,
-    },
+    System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW},
 };
 
 const FILES: [&str; 5] = [
@@ -31,23 +22,7 @@ const FILES: [&str; 5] = [
 ];
 const DIRS: [&str; 3] = ["conpty", "conpty/x64", "conpty/arm64"];
 
-pub(super) fn random() -> io::Result<[u8; 16]> {
-    #[link(name = "bcrypt")]
-    unsafe extern "system" {
-        fn BCryptGenRandom(
-            algorithm: *mut std::ffi::c_void,
-            buf: *mut u8,
-            len: u32,
-            flags: u32,
-        ) -> i32;
-    }
-    let mut bytes = [0; 16];
-    // BCRYPT_USE_SYSTEM_PREFERRED_RNG with a null provider and writable buffer.
-    if unsafe { BCryptGenRandom(null_mut(), bytes.as_mut_ptr(), 16, 2) } < 0 {
-        return Err(io::Error::other("Windows random source unavailable"));
-    }
-    Ok(bytes)
-}
+pub(super) use windows::isolated::random;
 
 pub(super) fn checked(path: &Path, dir: bool) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
@@ -270,27 +245,7 @@ pub(super) fn isolate(name: &str) -> io::Result<()> {
     {
         return Err(io::Error::other("ConPTY host is not isolated"));
     }
-    let job = unsafe { CreateJobObjectW(null(), null()) };
-    if job.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    let job = unsafe { OwnedHandle::from_raw_handle(job) };
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if unsafe {
-        SetInformationJobObject(
-            job.as_raw_handle(),
-            JobObjectExtendedLimitInformation,
-            std::ptr::from_ref(&limits).cast(),
-            std::mem::size_of_val(&limits) as u32,
-        ) == 0
-            || AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) == 0
-    } {
-        return Err(io::Error::last_os_error());
-    }
-    // Closing this handle kills the host itself. Let Windows close it on exit.
-    std::mem::forget(job);
-    Ok(())
+    windows::isolated::own_children()
 }
 
 pub(super) fn verify() -> io::Result<()> {

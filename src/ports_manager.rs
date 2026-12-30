@@ -5,21 +5,21 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod client;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod server;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod store;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod transport;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod wire;
 
 // Offline revisions and live-manager revisions occupy separate namespaces.
 // This keeps a previously displayed live action stale after manager restart,
 // while allowing a stopped rule read before startup to be started once.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn revision_token(id: u64, saved: u64, instance: Option<u64>) -> u64 {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
@@ -72,36 +72,36 @@ pub(crate) enum Action {
 }
 
 /// A temporary rule belongs to this connection until it is kept or closed.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[derive(Clone)]
 pub(crate) struct Lease {
     connection: std::sync::Arc<std::sync::Mutex<client::Connection>>,
 }
 
 pub(crate) fn list() -> io::Result<Vec<Rule>> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         client::list()
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         Err(unsupported())
     }
 }
 
 pub(crate) fn apply(action: Action) -> io::Result<Vec<Rule>> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         client::apply(action)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = action;
         Err(unsupported())
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Lease {
     pub(crate) fn connect() -> io::Result<Self> {
         client::lease()
@@ -120,18 +120,24 @@ impl Lease {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn unsupported() -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, "Ports requires a Unix client")
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Ports is unavailable on this platform",
+    )
 }
 
 pub(crate) fn serve() -> io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         server::run()
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         Err(unsupported())
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests;

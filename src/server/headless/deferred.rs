@@ -78,11 +78,30 @@ impl HeadlessServer {
     fn release_deferred(&mut self, id: &str) -> io::Result<()> {
         self.check_supervisors()?;
         let mut fence = batch::exit_guard(&self.client_shell_boot_id, id)?;
+        #[cfg(windows)]
+        let live = batch::live_cutover(id)?;
+        #[cfg(windows)]
+        if live {
+            for runtime in self.app.terminal_runtimes.values() {
+                runtime
+                    .supervisor()
+                    .ok_or(io::ErrorKind::Unsupported)?
+                    .check_live_wait()?;
+            }
+        }
         let mut entered = Vec::new();
         let transition = (|| -> io::Result<()> {
             use std::io::Write as _;
             for runtime in self.app.terminal_runtimes.values() {
                 entered.push(runtime);
+                #[cfg(windows)]
+                if live {
+                    runtime
+                        .supervisor()
+                        .ok_or(io::ErrorKind::Unsupported)?
+                        .enter_live_wait()?;
+                    continue;
+                }
                 runtime.enter_wait()?;
             }
             // An interrupted coordinator can distinguish a rejected transition
@@ -109,6 +128,10 @@ impl HeadlessServer {
         // No fallible work between releasing the first and the last controller.
         // Complete_shutdown will notify clients and leave the tickets intact.
         self.handoff_in_progress = true;
+        #[cfg(windows)]
+        if live {
+            self.disconnect_all_clients_for_handoff();
+        }
         for (_, runtime) in self.app.terminal_runtimes.drain_for_handoff() {
             runtime.preserve_for_handoff();
         }

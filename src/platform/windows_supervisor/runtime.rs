@@ -397,6 +397,8 @@ pub(crate) struct Ticket {
     // Missing on legacy hosts, which must never receive new control tags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     callback_home: Option<String>,
+    #[serde(default)]
+    live_wait_v1: bool,
     name: String,
     instance: Instance,
     host: u32,
@@ -499,6 +501,7 @@ impl Controller {
         let mut ticket = Ticket {
             route: None,
             callback_home: Some(crate::integration::callback::home()),
+            live_wait_v1: true,
             name,
             instance,
             host,
@@ -684,6 +687,29 @@ impl Link {
 
     pub(crate) fn prepare_wait(&self) -> io::Result<()> {
         self.wait_action(Action::PrepareWait, None)
+    }
+
+    pub(crate) fn check_live_wait(&self) -> io::Result<()> {
+        // Older private hosts reject an unknown request by closing the
+        // pipe. Always negotiate on a disposable connection.
+        let ticket = self.ticket()?;
+        if !ticket.live_wait_v1 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let mut probe = ticket.connect()?;
+        let state = ticket.status(&mut probe)?;
+        if state.generation != ticket.generation
+            || state.owner.is_none()
+            || state.exit.is_some()
+            || !matches!(probe.call(Request::ProbeLiveWait)?, Reply::Ok)
+        {
+            return Err(io::Error::other("ConPTY live wait unavailable"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn enter_live_wait(&self) -> io::Result<()> {
+        self.wait_action(Action::LiveWait, Some(true))
     }
 
     pub(crate) fn enter_wait(&self) -> io::Result<()> {

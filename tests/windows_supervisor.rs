@@ -267,3 +267,66 @@ fn windows_supervisor_handoff_fences_writers_and_recovers_after_disconnect() {
     assert!(matches!(action(&mut next, 4, Action::Stop), Reply::Ok));
     until(|| host.process.as_mut().unwrap().try_wait().unwrap());
 }
+
+#[test]
+#[ignore = "requires complete Windows package and a job permitting detached processes"]
+fn windows_live_wait_preserves_unread_output_and_fences_claims() {
+    let mut host = Host::start();
+    let key = [9; 16];
+    let mut source = host.connect(key);
+    let mut command = CommandBuilder::new("cmd.exe");
+    command.args(["/d", "/q"]);
+    command.cwd(&host.root);
+    source
+        .bootstrap(Launch {
+            command,
+            rows: 24,
+            cols: 80,
+            instance: key,
+        })
+        .unwrap();
+    let owner = state(&mut source, Request::Claim(0));
+    let mut next = host.connect(key);
+    assert!(matches!(next.call(Request::ProbeLiveWait), Ok(Reply::Ok)));
+    assert!(matches!(
+        action(&mut source, 1, Action::LiveWait),
+        Reply::Ok
+    ));
+    assert!(matches!(next.call(Request::Claim(1)), Ok(Reply::Rejected)));
+    assert!(matches!(
+        action(&mut source, 1, Action::CancelWait),
+        Reply::Ok
+    ));
+    let flood =
+        b"for /L %i in (1,1,32768) do @echo %iabcde%iabcde%iabcde%iabcde%iabcde%iabcde%iabcde\r"
+            .to_vec();
+    assert!(matches!(
+        action(&mut source, 1, Action::Write(0, flood)),
+        Reply::Written(_)
+    ));
+    assert!(matches!(
+        action(&mut source, 1, Action::LiveWait),
+        Reply::Ok
+    ));
+    drop(source);
+    until(|| {
+        let s = state(&mut next, Request::Status);
+        (s.owner.is_none() && s.end >= (control::WINDOW - control::CHUNK) as u64).then_some(())
+    });
+    let claimed = state(&mut next, Request::Claim(1));
+    assert_eq!(claimed.pid, owner.pid);
+    assert_eq!(claimed.retained, owner.retained);
+    let mut cursor = claimed.retained;
+    until(|| {
+        let Reply::Output(offset, bytes) =
+            action(&mut next, 2, Action::Read(cursor, control::CHUNK as u16))
+        else {
+            panic!("missing live ConPTY output")
+        };
+        assert_eq!(offset, cursor);
+        cursor += bytes.len() as u64;
+        (cursor > control::WINDOW as u64).then_some(())
+    });
+    assert!(matches!(action(&mut next, 2, Action::Stop), Reply::Ok));
+    until(|| host.process.as_mut().unwrap().try_wait().unwrap());
+}
