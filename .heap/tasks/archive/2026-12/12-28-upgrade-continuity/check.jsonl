@@ -1,0 +1,6 @@
+{"file": ".heap/spec/trellis-plus/index.md", "reason": "项目策略与规范路由"}
+{"file": ".heap/spec/trellis-plus/development-principles.md", "reason": "开发原则与验证范围"}
+{"file": ".heap/spec/trellis-plus/development.md", "reason": "远端隔离开发和验证"}
+{"file": ".heap/spec/trellis-plus/architecture.md", "reason": "运行时边界与兼容性"}
+{"file": ".heap/spec/trellis-plus/fork-release.md", "reason": "升级兼容与安装保护"}
+{"file": ".heap/spec/trellis-plus/remote-ssh.md", "reason": "SSH 端点身份与连接边界"}

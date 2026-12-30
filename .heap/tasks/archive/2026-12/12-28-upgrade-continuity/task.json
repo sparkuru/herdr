@@ -1,0 +1,30 @@
+{
+  "id": "upgrade-continuity",
+  "name": "upgrade-continuity",
+  "title": "升级时保护运行中的 Shell 和 Agent",
+  "description": "先消除可预判的交接中断，再支持混合 PTY 在线移交和失败恢复。",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P0",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-28",
+  "completedAt": "2026-12-30",
+  "branch": "master",
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-28-handoff-preflight",
+    "12-28-mixed-pty-handoff",
+    "12-30-startup-handoff"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
