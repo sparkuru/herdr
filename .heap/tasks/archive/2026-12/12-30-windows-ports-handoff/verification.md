@@ -20,3 +20,7 @@
 
 - lab-aio 隔离工作区用 hako 运行 just check 退出 0，Linux nextest 5264 通过、23 跳过，维护和集成资产测试、Windows Clippy、文档契约 7 项通过。全量 nextest 编译后补了交互结果停留和 Windows 调试超时注入，补跑 just lint 通过，Windows Clippy 与实机超时、正常交接验证使用补改后代码。git diff --check 与 Heap 上下文校验通过。日志在 .local/dev81/。
 - Linux 混合 Agent 身份由集成测试覆盖。Windows 使用真实 PowerShell 和连续输出，未连接第三方 Agent。未人工遍历鼠标菜单或全部 SSH 登录方式。未发布、未提交、未替换正式安装。已清理测试机临时目录、仅含临时主机的 SSH 记录、转发、回显容器和实验构建目录。
+
+## 0081 发布结果
+
+正式提交 642b35f2ded083c4c5d92d7b99a4a1c932b3d0eb 已通过 just check（5264 通过，23 跳过）、release-docs-check 和五平台打包校验。与 0080 相比，60 秒双轮采样后台 CPU 变化 −2.7%，前台 +0.7%。GitHub Release 504045682 正式发布时已核对 Latest、标签、正文与 14 个附件摘要。五台安装均回读 0081，四台 Unix 服务仍为 0080，Windows 服务未启动。本次归档沿用已有证据。
