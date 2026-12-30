@@ -1299,3 +1299,31 @@ Reproduced shared Codex daemon misrouting. Verified Linux foreground resume iden
 ### Status
 
 [OK] **Completed**
+
+
+## Session 48: 完成 0080、0081 发布与任务归档
+<!-- heap-session: v=2 fp=a330621f1488958f -->
+
+**Date**: 2026-12-30
+**Task**: 完成 0080、0081 发布与任务归档
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+归档 21 个任务。0080 完成侧栏端口转发、随手记和终端交互改进，0081 补齐 Windows PORTS、受托管 ConPTY 热交接和本地启动升级。五台机器已安装 0081，保留原有运行状态。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `46eed866` | feat: expand terminal workspace tools and improve session continuity |
+| `642b35f2` | feat: support Windows port forwarding and live handoff on local upgrades |
+
+### Testing
+
+- [OK] 沿用已完成的全量检查、Windows 实机验证与发布性能对比，归档时未重复测试。
+
+### Status
+
+[OK] **Completed**
