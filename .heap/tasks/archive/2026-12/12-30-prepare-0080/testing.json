@@ -1,0 +1,31 @@
+{
+  "history": [
+    {
+      "time": "2026-12-30T09:35:45.483570+00:00",
+      "task": "12-30-prepare-0080",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "首次 hako remote just check 在 machine_setup_old_install_requires_separate_stop_and_upload_approval 超时，438 通过。改用已验证的无调试符号配置复核。"
+    },
+    {
+      "time": "2026-12-30T10:06:15.354651+00:00",
+      "task": "12-30-prepare-0080",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "lab-aio check5 just check 全套通过，含 Windows lint 和 docs，3351 输入摘要一致。早期安装超时、70 PTY 失败及 Windows lint 已复核。"
+    },
+    {
+      "time": "2026-12-30T11:05:45.197588+00:00",
+      "task": "12-30-prepare-0080",
+      "revision": "46eed86654f7aa4831794a9561af4218e6dc2c7d",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "46eed866 lab-aio 完整 just check、release-docs-check、五平台构建及 14 个附件校验、10s/60s 性能通过。"
+    }
+  ]
+}
