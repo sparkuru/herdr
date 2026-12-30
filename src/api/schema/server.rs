@@ -104,6 +104,7 @@ pub struct LiveHandoffReadiness {
 }
 
 impl LiveHandoffReadiness {
+    #[cfg(any(unix, test))]
     pub fn ready() -> Self {
         Self {
             state: LiveHandoffReadinessState::Ready,

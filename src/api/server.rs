@@ -592,6 +592,14 @@ fn handle_request(
         );
     }
 
+    if matches!(&request.method, Method::ServerStopV1(_)) {
+        return error_response_json(
+            request.id,
+            "connection_local_only",
+            "server.stop.v1 is only available through a client shell endpoint".into(),
+        );
+    }
+
     if matches!(&request.method, Method::ServerStop(_)) {
         if let Some(server_stop) = server_stop {
             if !server_stop.request(ShutdownReason::ApiStop {
@@ -1474,6 +1482,29 @@ mod tests {
         );
         let rejected: serde_json::Value = serde_json::from_str(&rejected).unwrap();
         assert_eq!(rejected["error"]["code"], "server_unavailable");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn endpoint_stop_is_not_available_on_the_json_api_socket() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let stop = ServerStop::default();
+        let response = handle_request(
+            Request {
+                id: "endpoint_stop".into(),
+                method: Method::ServerStopV1(crate::api::schema::EmptyParams::default()),
+            },
+            &tx,
+            None,
+            Some(&stop),
+            None,
+            None,
+        );
+
+        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(response["id"], "endpoint_stop");
+        assert_eq!(response["error"]["code"], "connection_local_only");
+        assert!(!stop.is_requested());
         assert!(rx.try_recv().is_err());
     }
 

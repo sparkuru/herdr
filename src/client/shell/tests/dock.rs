@@ -404,6 +404,145 @@ fn dock_divider_drag_resizes_central_and_plugin_surfaces() {
 }
 
 #[test]
+fn shell_dividers_keep_contrast_and_restore_after_pointer_leaves() {
+    let mut state = open_dock();
+    state.config.preview_transparent = Some(true);
+    state.config.palette.sidebar_bg = ratatui::style::Color::Reset;
+    state.config.palette.surface_dim = ratatui::style::Color::Rgb(210, 210, 210);
+    state.config.palette.accent = ratatui::style::Color::Rgb(180, 40, 100);
+    state.config.space_color_host = super::super::space_colors::ColorHost {
+        appearance: Some(crate::terminal_theme::HostAppearance::Light),
+        background: Some(crate::terminal_theme::RgbColor {
+            r: 248,
+            g: 248,
+            b: 248,
+        }),
+    };
+    state.notes.visible = true;
+
+    let layout = state.layout(106, 30);
+    let dividers = [
+        super::super::render::vertical_edge(layout.sidebar),
+        layout.dock_divider,
+        layout.notes_divider,
+    ];
+    assert!(dividers.iter().all(|divider| !divider.is_empty()));
+    let initial = state.compose(106, 30).expect("static divider frame").frame;
+    let hits = [
+        state.hits.sidebar_divider,
+        state.hits.dock_divider,
+        state.hits.notes_divider,
+    ];
+    let points: Vec<_> = dividers
+        .iter()
+        .map(|divider| {
+            (
+                divider.x + divider.width / 2,
+                divider.y + divider.height / 2,
+            )
+        })
+        .collect();
+    fn cell(frame: &FrameData, point: (u16, u16)) -> &crate::protocol::CellData {
+        &frame.cells[usize::from(point.1) * usize::from(frame.width) + usize::from(point.0)]
+    }
+    let static_cells: Vec<_> = points.iter().map(|point| cell(&initial, *point)).collect();
+    assert!(static_cells.iter().all(|cell| cell.symbol == "│"));
+    assert!(static_cells
+        .iter()
+        .all(|cell| cell.bg == static_cells[0].bg));
+    assert!(static_cells
+        .iter()
+        .all(|cell| cell.fg == static_cells[0].fg));
+    assert_eq!(
+        static_cells[0].fg,
+        crate::protocol::color_to_u32(super::super::render::divider_foreground(
+            &state.config.palette,
+            ratatui::style::Color::Reset,
+            state.config.space_color_host,
+            false,
+        ))
+    );
+
+    for (index, point) in points.iter().copied().enumerate() {
+        state.handle_raw_events(vec![click(MouseEventKind::Moved, point.0, point.1)]);
+        let hovered = state.compose(106, 30).expect("hovered divider frame").frame;
+        let highlighted = cell(&hovered, point);
+        assert_eq!(highlighted.symbol, "│");
+        assert_ne!(highlighted.fg, static_cells[index].fg);
+        assert_eq!(highlighted.bg, static_cells[index].bg);
+        assert_eq!(
+            highlighted.fg,
+            crate::protocol::color_to_u32(super::super::render::divider_foreground(
+                &state.config.palette,
+                ratatui::style::Color::Reset,
+                state.config.space_color_host,
+                true,
+            ))
+        );
+        for y in dividers[index].y..dividers[index].bottom() {
+            for x in dividers[index].x..dividers[index].right() {
+                let before = cell(&initial, (x, y));
+                let after = cell(&hovered, (x, y));
+                assert_eq!(after.bg, before.bg);
+                assert_eq!(after.symbol, before.symbol);
+            }
+        }
+        assert_eq!(
+            [
+                state.hits.sidebar_divider,
+                state.hits.dock_divider,
+                state.hits.notes_divider,
+            ],
+            hits
+        );
+
+        let outside = (layout.activity.x + 1, layout.activity.y + 1);
+        state.handle_raw_events(vec![click(MouseEventKind::Moved, outside.0, outside.1)]);
+        let rested = state
+            .compose(106, 30)
+            .expect("restored divider frame")
+            .frame;
+        for y in dividers[index].y..dividers[index].bottom() {
+            for x in dividers[index].x..dividers[index].right() {
+                let before = cell(&initial, (x, y));
+                let after = cell(&rested, (x, y));
+                assert_eq!(after.bg, before.bg);
+                assert_eq!(after.symbol, before.symbol);
+            }
+        }
+        assert_eq!(cell(&rested, point).fg, static_cells[index].fg);
+    }
+
+    let dock_point = points[1];
+    state.handle_raw_events(vec![click(
+        MouseEventKind::Down(MouseButton::Left),
+        dock_point.0,
+        dock_point.1,
+    )]);
+    assert!(matches!(
+        state.chrome_drag.as_ref(),
+        Some(ClientChromeDrag::DockWidth)
+    ));
+    let dragging = state
+        .compose(106, 30)
+        .expect("dragging divider frame")
+        .frame;
+    assert_ne!(cell(&dragging, dock_point).fg, static_cells[1].fg);
+    assert_eq!(cell(&dragging, dock_point).bg, static_cells[1].bg);
+    state.handle_raw_events(vec![click(
+        MouseEventKind::Up(MouseButton::Left),
+        dock_point.0,
+        dock_point.1,
+    )]);
+    let released = state
+        .compose(106, 30)
+        .expect("released divider frame")
+        .frame;
+    assert_eq!(cell(&released, dock_point).fg, static_cells[1].fg);
+    assert_eq!(cell(&released, dock_point).bg, static_cells[1].bg);
+}
+
+#[test]
 fn hiding_dock_releases_held_keys_and_returns_input_to_terminal() {
     let mut state = open_dock();
     let area = state.hits.dock_surface;
@@ -794,9 +933,9 @@ fn activity_labels_adapt_without_losing_menu_or_workspace_controls() {
         assert_eq!(
             names,
             match height {
-                3..=6 => "",
-                9 | 14 => "HERDR",
-                _ => "HERDRWORKSPACE",
+                3..=9 => "",
+                14 | 17 => "HERDR",
+                _ => "HERDRWORKSPACEPORTS",
             }
         );
         let menu = state.hits.global_launcher;
@@ -861,7 +1000,8 @@ fn activity_search_switches_in_place_without_leaking_queries_to_the_console() {
             match height {
                 4 | 6 => "",
                 10 => "HERDR",
-                _ => "HERDRWORKSPACE",
+                18 => "HERDRWORKSPACE",
+                _ => "HERDRWORKSPACEPORTS",
             }
         );
         assert_eq!(
@@ -876,7 +1016,7 @@ fn activity_search_switches_in_place_without_leaking_queries_to_the_console() {
         ])
     };
     let layout = state.layout(106, 34);
-    assert!(!press(&mut state, 22).resize);
+    assert!(!press(&mut state, 20).resize);
     assert!(!state.dock_search_selected());
     state.set_dock_instance(None, &mut ClientShellInput::default());
     let open = state.handle_input_bytes(b"\x02/");

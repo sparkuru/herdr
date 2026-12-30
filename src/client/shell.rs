@@ -29,10 +29,14 @@ mod input_source;
 mod link_hover;
 mod mobile;
 mod mouse;
+mod notes;
+mod notes_layout;
 mod notification_policy;
 mod notifications;
 mod organization;
 mod overlay_input;
+mod ports;
+mod ports_layout;
 mod preferences;
 pub(crate) use preferences::{SidebarMigration, WorkgroupSidebar};
 pub(super) mod preview;
@@ -314,3 +318,79 @@ pub(super) fn blit_pane_surface_with_defaults(
 
 #[cfg(test)]
 mod tests;
+
+impl ClientShellState {
+    /// Identify a visible foreground pane cursor in the last composed geometry.
+    pub(super) fn cursor_motion_owner(
+        &self,
+        cursor: Option<&crate::protocol::CursorState>,
+        previous: Option<&super::cursor_motion::Owner>,
+    ) -> Option<super::cursor_motion::Owner> {
+        let cursor = cursor.filter(|cursor| cursor.visible)?;
+        if self.mode != ClientShellMode::Terminal
+            || self.config.reduced_motion
+            || self.outer_focused == Some(false)
+            || self.overlay.is_some()
+            || self.popup_pending
+            || self.file_preview.is_some()
+            || self.dock_is_focused()
+            || self.notes.focused
+            || self.ports_sidebar_input_focused()
+            || self.chrome_drag.is_some()
+            || self.endpoint_error.is_some()
+            || self.config_diagnostic.is_some()
+            || self.visible_endpoint_notice.is_some()
+            || self.visible_notification.is_some()
+            || self.copy_feedback.is_some()
+            || !self.endpoint_is_online(&self.active_endpoint_id)
+            || self.pane_surface_generation != self.active_snapshot_generation
+            || self.pending_pane_surface.is_some()
+        {
+            return None;
+        }
+        let snapshot = self.snapshot.as_ref()?;
+        let surface = self.pane_surface.as_ref()?;
+        if surface.boot_id != snapshot.boot_id
+            || surface.projection_revision != snapshot.revision
+            || surface.popup.is_some()
+        {
+            return None;
+        }
+        let source = surface
+            .frame
+            .cursor
+            .as_ref()
+            .filter(|cursor| cursor.visible)?;
+        let pane_id = snapshot.focused_pane_id.as_ref()?;
+        // Composition produces pane hits in the same order as the surface.
+        let matching_pane = |index: usize| {
+            let pane = surface.panes.get(index)?;
+            let hit = self.hits.panes.get(index)?;
+            (pane.focused && !hit.popup && &pane.pane_id == pane_id && hit.pane_id == pane.pane_id)
+                .then_some((index, pane, hit))
+        };
+        let (pane_index, pane, hit) = previous
+            .filter(|owner| &owner.pane_id == pane_id)
+            .and_then(|owner| matching_pane(owner.pane_index))
+            .or_else(|| (0..surface.panes.len()).find_map(matching_pane))?;
+        let origin_x = hit.inner_rect.x.checked_sub(pane.inner_rect.x)?;
+        let origin_y = hit.inner_rect.y.checked_sub(pane.inner_rect.y)?;
+        if source.x >= surface.frame.width
+            || source.y >= surface.frame.height
+            || origin_x.checked_add(source.x) != Some(cursor.x)
+            || origin_y.checked_add(source.y) != Some(cursor.y)
+            || source.shape != cursor.shape
+            || !contains(hit.inner_rect, (cursor.x, cursor.y))
+        {
+            return None;
+        }
+        Some(super::cursor_motion::Owner {
+            endpoint: self.active_endpoint_id.clone(),
+            boot_id: snapshot.boot_id.clone(),
+            generation: self.active_snapshot_generation,
+            pane_id: pane_id.clone(),
+            pane_index,
+            bounds: hit.inner_rect,
+        })
+    }
+}

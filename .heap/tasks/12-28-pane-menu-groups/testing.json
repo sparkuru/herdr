@@ -1,0 +1,13 @@
+{
+  "history": [
+    {
+      "time": "2026-12-29T06:35:26.405110+00:00",
+      "task": "12-28-pane-menu-groups",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "herdr1229-groups 与 herdr1229-groupchecks 实现分组及动作回归。hack4fun 首轮 71/72，补齐模拟端点 pane.close 并验证不支持时拒绝，最终 pane_context_menu 4/4。见 .local/herdr1229-groups{2,4}.log。"
+    }
+  ]
+}

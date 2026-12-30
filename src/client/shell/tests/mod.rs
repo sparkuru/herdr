@@ -5,6 +5,7 @@ use crate::protocol::{
     PaneSurfaceSplit, PaneSurfaceSplitDirection, SurfaceRect,
 };
 use crossterm::event::MouseEvent;
+mod global_menu_shutdown;
 mod text_editing;
 
 pub(super) fn snapshot() -> ClientShellSnapshot {
@@ -261,6 +262,10 @@ mod keybindings_settings;
 mod link_hover;
 mod mobile;
 mod mouse_selection;
+mod notes_panel;
+mod pane_context_menu;
 mod popup_focus_projection;
+mod ports;
+mod ports_layout;
 mod space_colors;
 mod startup_overlays;

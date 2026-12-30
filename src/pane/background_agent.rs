@@ -33,6 +33,9 @@ struct AgentProcess {
 pub(super) struct AgentJobTracker {
     process: Option<AgentProcess>,
     in_background: bool,
+    reset_identity_agent: Option<Agent>,
+    reset_identity: Option<AgentProcess>,
+    reset_identity_uncertain: bool,
 }
 
 impl AgentJobTracker {
@@ -40,6 +43,34 @@ impl AgentJobTracker {
     /// otherwise skip probing, so a job killed in the background is noticed.
     pub(super) fn in_background(&self) -> bool {
         self.in_background
+    }
+
+    /// An actual acquisition event starts a new lifecycle. A mere same-name
+    /// re-probe must not promote a replacement to this role.
+    pub(super) fn confirm_acquisition(&mut self, agent: Agent) {
+        self.reset_identity_agent = Some(agent);
+        self.reset_identity = self.process;
+        self.reset_identity_uncertain = self.process.is_none();
+    }
+
+    /// Prove that the tracked process, including its start token, is still in
+    /// this pane's foreground job. Missing identity is never a match.
+    pub(super) fn matches_foreground(
+        &self,
+        shell_pid: u32,
+        identified_pid: Option<u32>,
+        foreground_group: u32,
+        live_group: impl FnOnce(u32, u32, u64) -> Option<u32>,
+    ) -> bool {
+        let Some(process) = self.reset_identity.filter(|_| {
+            !self.in_background
+                && !self.reset_identity_uncertain
+                && self.process == self.reset_identity
+        }) else {
+            return false;
+        };
+        identified_pid == Some(process.pid)
+            && live_group(shell_pid, process.pid, process.start_token) == Some(foreground_group)
     }
 
     /// `agent_missing` means the probe lost a current agent whose exit has not
@@ -101,9 +132,16 @@ impl AgentJobTracker {
         } else if identified_agent == current_agent {
             self.in_background = false;
             // Reread every time: a new process may have reused the pid.
-            self.process = identified_pid.and_then(|pid| {
+            let observed = identified_pid.and_then(|pid| {
                 start_token(pid).map(|start_token| AgentProcess { pid, start_token })
             });
+            if self.reset_identity_agent != current_agent || self.reset_identity != observed {
+                // Same agent name does not prove that this is the process which
+                // produced the existing lifecycle and completion state. Restored
+                // state also cannot establish a new process identity by itself.
+                self.reset_identity_uncertain = true;
+            }
+            self.process = observed;
         } else if status == AgentJobStatus::Background {
             self.in_background = true;
         }
@@ -206,6 +244,29 @@ mod tests {
             tracker.status(true, SHELL, Some(SHELL), |_, _, _| Some(WRAPPER_JOB)),
             AgentJobStatus::Unknown
         );
+    }
+
+    #[test]
+    fn reset_identity_cannot_be_recovered_after_an_unknown_start_token() {
+        let mut tracker = AgentJobTracker::default();
+        tracker.observe(
+            AgentJobStatus::Unknown,
+            Some(Agent::Codex),
+            Some(Agent::Codex),
+            Some(AGENT_PID),
+            |_| None,
+        );
+        tracker.confirm_acquisition(Agent::Codex);
+        tracker.observe(
+            AgentJobStatus::Unknown,
+            Some(Agent::Codex),
+            Some(Agent::Codex),
+            Some(AGENT_PID),
+            |_| Some(AGENT_START),
+        );
+        assert!(!tracker.matches_foreground(SHELL, Some(AGENT_PID), WRAPPER_JOB, live_agent));
+        tracker.confirm_acquisition(Agent::Codex);
+        assert!(tracker.matches_foreground(SHELL, Some(AGENT_PID), WRAPPER_JOB, live_agent));
     }
 
     #[test]

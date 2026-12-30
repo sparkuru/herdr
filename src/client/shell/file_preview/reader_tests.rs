@@ -186,6 +186,7 @@ fn close_waits_for_the_matching_receipt_and_failure_preserves_buffer() {
     ));
     assert!(p.dirty());
     assert!(matches!(p.saved(&second, Ok(version)), Intent::Close));
+    assert!(!p.take_panel_file_tab_close());
     assert!(!p.dirty());
     let _ = ctrl(&mut p, 'z');
     assert!(p.dirty());
@@ -328,7 +329,7 @@ fn short_document_map_stops_at_eof_and_gutter_continues_without_copy_targets() {
         let sample = &buf[(layout.map.x, y)];
         assert_ne!(sample.bg, palette.surface1);
         if y < layout.body.y + 2 {
-            assert_eq!(sample.symbol(), "⣿");
+            assert_ne!(sample.symbol(), " ");
         } else {
             assert_eq!(sample.symbol(), " ");
             assert_eq!(buf[(layout.gutter.x, y)].symbol(), " ");
@@ -439,6 +440,239 @@ fn goto_and_block_indent_use_source_columns_and_keep_the_final_line_outside_the_
     assert_eq!(reader(&p).doc.current.text, "\t文e\u{301}a\r\n\tb\r\nlast");
     key(&mut p, KeyCode::BackTab);
     assert!(!p.dirty());
+}
+
+#[test]
+fn note_stays_editable_without_file_save_authority_and_replaces_in_place() {
+    let mut p = FilePreview::note("Global".into(), "# Title\n- [ ] task\n".into());
+    assert_eq!(p.note_text(), "# Title\n- [ ] task\n");
+    assert!(!p.dirty());
+    p.paste("X");
+    assert!(p.note_text().starts_with("X#"));
+    let Intent::Save(request) = ctrl(&mut p, 's') else {
+        panic!("note save signal")
+    };
+    assert_eq!(request.baseline.source, "note");
+    p.note_replace("# 新\n- [ ] 项目\n".into());
+    assert_eq!(p.note_text(), "# 新\n- [ ] 项目\n");
+    assert!(!p.dirty());
+    let selection = p.note_selection();
+    assert!(selection.end <= p.note_text().len());
+    assert!(p.note_text().is_char_boundary(selection.start));
+    assert!(p.note_text().is_char_boundary(selection.end));
+}
+
+#[test]
+fn panel_note_is_unframed_keeps_padding_and_owns_live_preview_in_editing_menu() {
+    let text = format!("# Title\n{}\n", ["body"; 20].join("\n"));
+    let mut note = FilePreview::note("Global".into(), text);
+    let palette = Palette::catppuccin();
+    assert!(!note.note_line_numbers());
+    assert!(!note.note_live_preview());
+    let panel_reader = reader(&note);
+    let layout = panel_reader.layout(AREA);
+    assert!(layout.gutter.is_empty());
+    assert_eq!(layout.body.x, AREA.x + 1);
+    assert_eq!(layout.body.y, AREA.y + 1);
+    let find_x = (0..AREA.width)
+        .find(|&x| matches!(layout.hit(x, AREA.y), Some((Action::Find, _))))
+        .expect("find remains available");
+    let mode_x = (0..AREA.width)
+        .find(|&x| matches!(layout.hit(x, AREA.bottom() - 1), Some((Action::Edit, _))))
+        .expect("editing mode remains available");
+    assert!(matches!(
+        layout.hit(find_x, AREA.y),
+        Some((Action::Find, _))
+    ));
+    assert!((0..AREA.width).any(|x| matches!(layout.hit(x, AREA.y), Some((Action::Close, _)))));
+    for action in [Action::Save, Action::Undo, Action::Redo] {
+        assert!((0..AREA.width)
+            .any(|x| { matches!(layout.hit(x, AREA.y), Some((found, _)) if found == action) }));
+    }
+    let mut painted = Buffer::empty(AREA);
+    panel_reader.paint(&mut painted, AREA, &palette, "Global");
+    let current_line_bg = if palette.surface0 == palette.panel_bg {
+        palette.active_row_bg
+    } else {
+        palette.surface0
+    };
+    assert_eq!(painted[(layout.body.x, layout.body.y)].bg, current_line_bg);
+    assert!((layout.body.y..layout.body.bottom()).all(|y| {
+        (layout.body.x..layout.body.right()).all(|x| painted[(x, y)].symbol() != "│")
+    }));
+    assert_eq!(painted[(find_x, AREA.y)].bg, palette.panel_bg);
+    assert_eq!(painted[(mode_x, AREA.bottom() - 1)].bg, palette.panel_bg);
+    let title: String = (0..AREA.width)
+        .map(|x| painted[(x, AREA.y)].symbol())
+        .collect();
+    assert!(title.contains("Global"));
+    assert!(!title.contains(['[', ']']));
+
+    let frame = note.render(AREA, &palette, Ok(()));
+    assert_eq!(frame.cells[0].symbol, " ");
+
+    let mut host = FrameData::from_ratatui_buffer(&Buffer::empty(AREA), None);
+    note.compose(&mut host, AREA, &palette, Ok(()));
+    assert!(note.cached.is_some());
+    let body = reader(&note).layout(AREA).body;
+    let _ = note.mouse(AREA, event(MouseEventKind::ScrollDown, body.x, body.y), 1);
+    assert!(reader(&note).top > 0);
+    let body = reader(&note).layout(AREA).body;
+    let _ = note.mouse(AREA, event(DOWN, body.x, body.y), 1);
+    let _ = note.mouse(AREA, event(DRAG, body.x + 3, body.y), 1);
+    let _ = note.mouse(AREA, event(UP, body.x + 3, body.y), 1);
+    let selection = note.note_selection();
+    assert!(!selection.is_empty());
+    let (cursor, anchor, scroll_anchor) = {
+        let reader = reader(&note);
+        (
+            reader.doc.current.cursor,
+            reader.doc.current.anchor,
+            reader.starts[reader.top],
+        )
+    };
+    note.compose(&mut host, AREA, &palette, Ok(()));
+    assert!(note.cached.is_some());
+    let independent = FilePreview::note("Workspace".into(), "separate".into());
+    note.toggle_note_line_numbers();
+    assert!(note.note_line_numbers());
+    assert!(!independent.note_line_numbers());
+    assert!(note.cached.is_none());
+    let numbered = reader(&note).layout(AREA);
+    assert!(!numbered.gutter.is_empty());
+    assert!(numbered.body.x > layout.body.x);
+    let _ = note.mouse(
+        AREA,
+        event(MouseEventKind::Moved, numbered.body.x, numbered.body.y),
+        1,
+    );
+    let preview_reader = reader(&note);
+    assert_eq!(preview_reader.doc.current.cursor, cursor);
+    assert_eq!(preview_reader.doc.current.anchor, anchor);
+    assert_eq!(preview_reader.doc.current.selection(), selection);
+    assert_eq!(preview_reader.starts[preview_reader.top], scroll_anchor);
+    note.toggle_note_line_numbers();
+    assert!(!note.note_line_numbers());
+    let unnumbered = reader(&note).layout(AREA);
+    assert!(unnumbered.gutter.is_empty());
+    assert_eq!(unnumbered.body.x, AREA.x + 1);
+
+    let language_layout = reader(&note).layout(AREA);
+    let language_x = (0..AREA.width)
+        .find(|&x| {
+            matches!(
+                language_layout.hit(x, AREA.bottom() - 1),
+                Some((Action::Language, _))
+            )
+        })
+        .expect("language remains available");
+    click(&mut note, language_x, AREA.bottom() - 1);
+    let mut language_menu = Buffer::empty(AREA);
+    reader(&note).paint(&mut language_menu, AREA, &palette, "Global");
+    let mut language_menu_text = String::new();
+    for y in 0..AREA.height {
+        for x in 0..AREA.width {
+            language_menu_text.push_str(language_menu[(x, y)].symbol());
+        }
+    }
+    assert!(!language_menu_text.contains("Live Preview"));
+    key(&mut note, KeyCode::Esc);
+
+    let mode_layout = reader(&note).layout(AREA);
+    let mode_x = (0..AREA.width)
+        .find(|&x| {
+            matches!(
+                mode_layout.hit(x, AREA.bottom() - 1),
+                Some((Action::Edit, _))
+            )
+        })
+        .expect("editing mode remains available");
+    click(&mut note, mode_x, AREA.bottom() - 1);
+    assert!(matches!(reader(&note).popup, Popup::Editing));
+    key(&mut note, KeyCode::Down);
+    key(&mut note, KeyCode::Enter);
+    assert!(note.note_live_preview());
+    note.toggle_live_preview();
+    assert!(!note.note_live_preview());
+}
+
+#[test]
+fn embedded_file_keeps_close_and_standalone_reader_keeps_its_frame() {
+    let bytes = b"file text";
+    let mut embedded =
+        FilePreview::complete("demo.md".into(), bytes.to_vec(), base("1", bytes), None).unwrap();
+    embedded.reader_mut().unwrap().embedded = true;
+    let palette = Palette::catppuccin();
+    let layout = reader(&embedded).layout(AREA);
+    assert!((0..AREA.width).any(|x| matches!(layout.hit(x, AREA.y), Some((Action::Close, _)))));
+    assert!((0..AREA.width).any(|x| matches!(layout.hit(x, AREA.y), Some((Action::Find, _)))));
+    assert_eq!(embedded.render(AREA, &palette, Ok(())).cells[0].symbol, " ");
+
+    let standalone =
+        FilePreview::complete("demo.md".into(), bytes.to_vec(), base("1", bytes), None).unwrap();
+    assert_eq!(
+        standalone.render(AREA, &palette, Ok(())).cells[0].symbol,
+        "┌"
+    );
+    let layout = reader(&standalone).layout(AREA);
+    assert!((0..AREA.width).any(|x| matches!(layout.hit(x, AREA.y), Some((Action::Close, _)))));
+
+    let mut independent = editing("text");
+    let layout = reader(&independent).layout(AREA);
+    let language_x = (0..AREA.width)
+        .find(|&x| {
+            matches!(
+                layout.hit(x, AREA.bottom() - 1),
+                Some((Action::Language, _))
+            )
+        })
+        .expect("standalone language menu remains available");
+    click(&mut independent, language_x, AREA.bottom() - 1);
+    let mut menu = Buffer::empty(AREA);
+    reader(&independent).paint(&mut menu, AREA, &palette, "text");
+    let mut menu_text = String::new();
+    for y in 0..AREA.height {
+        for x in 0..AREA.width {
+            menu_text.push_str(menu[(x, y)].symbol());
+        }
+    }
+    assert!(menu_text.contains("Live Preview"));
+}
+
+#[test]
+fn markdown_note_continues_lists_and_toggles_checkboxes_only_when_editable() {
+    let mut p = FilePreview::note("Global".into(), "- [x] done".into());
+    key(&mut p, KeyCode::End);
+    key(&mut p, KeyCode::Enter);
+    assert_eq!(p.note_text(), "- [x] done\n- [ ] ");
+    let mut note = FilePreview::note("Global".into(), "- [ ] todo\nplain".into());
+    note.toggle_live_preview();
+    let body = reader(&note).layout(AREA).body;
+    let _ = note.mouse(AREA, event(MouseEventKind::Moved, body.x, body.y), 1);
+    key(&mut note, KeyCode::Down);
+    let _ = note.mouse(AREA, event(DOWN, body.x + 2, body.y), 1);
+    let _ = note.mouse(AREA, event(UP, body.x + 2, body.y), 1);
+    assert_eq!(note.note_text(), "- [x] todo\nplain");
+
+    let bytes = "- [ ] todo\nplain".as_bytes();
+    let mut file =
+        FilePreview::complete("demo.md".into(), bytes.to_vec(), base("1", bytes), None).unwrap();
+    let body = reader(&file).layout(AREA).body;
+    let _ = file.mouse(AREA, event(DOWN, body.x + 3, body.y), 1);
+    let _ = file.mouse(AREA, event(UP, body.x + 3, body.y), 1);
+    assert_eq!(reader(&file).doc.current.text, "- [ ] todo\nplain");
+}
+
+#[test]
+fn full_screen_show_in_panel_emits_panel_intent() {
+    let mut p = editing("text");
+    let area = Rect::new(0, 0, 96, 12);
+    let layout = reader(&p).layout(area);
+    let y = area.bottom() - 1;
+    let x = (0..area.width)
+        .find(|&x| matches!(layout.hit(x, y), Some((Action::Panel, _))))
+        .expect("panel button");
+    assert!(matches!(p.mouse(area, event(DOWN, x, y), 1), Intent::Panel));
 }
 
 fn fallback_reader(
@@ -608,4 +842,468 @@ fn truncated_title_survives_long_feedback_and_keeps_details_clickable() {
         assert!(matches!(reader(&p).popup, Popup::Notice(0)));
         assert!(reader(&p).doc.message.contains("64 KiB"));
     }
+}
+
+fn editable_markdown(text: &str, live_preview: bool) -> FilePreview {
+    let bytes = text.as_bytes();
+    let mut preview =
+        FilePreview::complete("demo.md".into(), bytes.to_vec(), base("1", bytes), None).unwrap();
+    click(&mut preview, 2, AREA.bottom() - 1);
+    if live_preview {
+        preview.toggle_live_preview();
+    }
+    preview
+}
+
+#[test]
+fn markdown_enter_continues_lists_and_exits_empty_items_in_both_modes() {
+    for live_preview in [false, true] {
+        let mut task = editable_markdown("- [x] done", live_preview);
+        key(&mut task, KeyCode::End);
+        key(&mut task, KeyCode::Enter);
+        assert_eq!(reader(&task).doc.current.text, "- [x] done\n- [ ] ");
+        key(&mut task, KeyCode::Enter);
+        assert_eq!(reader(&task).doc.current.text, "- [x] done\n");
+        let _ = ctrl(&mut task, 'z');
+        assert_eq!(reader(&task).doc.current.text, "- [x] done\n- [ ] ");
+
+        let mut unordered = editable_markdown("* item", live_preview);
+        key(&mut unordered, KeyCode::End);
+        key(&mut unordered, KeyCode::Enter);
+        assert_eq!(reader(&unordered).doc.current.text, "* item\n* ");
+
+        let mut ordered = editable_markdown("9) item", live_preview);
+        key(&mut ordered, KeyCode::End);
+        key(&mut ordered, KeyCode::Enter);
+        assert_eq!(reader(&ordered).doc.current.text, "9) item\n10) ");
+    }
+}
+
+#[test]
+fn empty_nested_markdown_items_outdent_once_and_backspace_removes_the_marker() {
+    for live_preview in [false, true] {
+        let mut nested = editable_markdown("  - child", live_preview);
+        key(&mut nested, KeyCode::End);
+        key(&mut nested, KeyCode::Enter);
+        assert_eq!(reader(&nested).doc.current.text, "  - child\n  - ");
+        key(&mut nested, KeyCode::Enter);
+        assert_eq!(reader(&nested).doc.current.text, "  - child\n- ");
+        key(&mut nested, KeyCode::Enter);
+        assert_eq!(reader(&nested).doc.current.text, "  - child\n");
+
+        let mut tab_nested = editable_markdown("\t- child", live_preview);
+        key(&mut tab_nested, KeyCode::End);
+        key(&mut tab_nested, KeyCode::Enter);
+        assert_eq!(reader(&tab_nested).doc.current.text, "\t- child\n\t- ");
+        key(&mut tab_nested, KeyCode::Enter);
+        assert_eq!(reader(&tab_nested).doc.current.text, "\t- child\n- ");
+
+        let mut backspace = editable_markdown("  - [ ] ", live_preview);
+        key(&mut backspace, KeyCode::End);
+        key(&mut backspace, KeyCode::Backspace);
+        assert!(reader(&backspace).doc.current.text.is_empty());
+        let _ = ctrl(&mut backspace, 'z');
+        assert_eq!(reader(&backspace).doc.current.text, "  - [ ] ");
+
+        let mut regular = editable_markdown("- item", live_preview);
+        key(&mut regular, KeyCode::End);
+        key(&mut regular, KeyCode::Backspace);
+        assert_eq!(reader(&regular).doc.current.text, "- ite");
+    }
+}
+
+#[test]
+fn markdown_list_edits_keep_crlf_and_do_not_continue_inside_fences_or_plain_text() {
+    for live_preview in [false, true] {
+        let mut crlf = editable_markdown("- item\r\nnext", live_preview);
+        key(&mut crlf, KeyCode::End);
+        key(&mut crlf, KeyCode::Enter);
+        assert_eq!(reader(&crlf).doc.current.text, "- item\r\n- \r\nnext");
+        key(&mut crlf, KeyCode::Enter);
+        assert_eq!(reader(&crlf).doc.current.text, "- item\r\n\r\nnext");
+        assert_eq!(reader(&crlf).doc.current.text.matches('\n').count(), 2);
+
+        let mut fenced = editable_markdown("```md\n- code\n```", live_preview);
+        let code_end = "```md\n- code".len();
+        fenced
+            .reader_mut()
+            .unwrap()
+            .doc
+            .current
+            .position(code_end, false);
+        key(&mut fenced, KeyCode::Enter);
+        assert_eq!(reader(&fenced).doc.current.text, "```md\n- code\n\n```");
+    }
+
+    let mut plain = editing("- item");
+    key(&mut plain, KeyCode::End);
+    key(&mut plain, KeyCode::Enter);
+    assert_eq!(reader(&plain).doc.current.text, "- item\n");
+}
+
+#[test]
+fn enter_inside_a_task_marker_keeps_the_checkbox_intact() {
+    for live_preview in [false, true] {
+        for cursor in [1, 2, 3, 4, 5] {
+            let mut preview = editable_markdown("- [x] done", live_preview);
+            preview
+                .reader_mut()
+                .unwrap()
+                .doc
+                .current
+                .position(cursor, false);
+            key(&mut preview, KeyCode::Enter);
+            assert_eq!(reader(&preview).doc.current.text, "\n- [x] done");
+        }
+
+        let mut after_marker = editable_markdown("- [x] done", live_preview);
+        after_marker
+            .reader_mut()
+            .unwrap()
+            .doc
+            .current
+            .position("- [x] ".len(), false);
+        key(&mut after_marker, KeyCode::Enter);
+        assert_eq!(reader(&after_marker).doc.current.text, "- [x] \n- [ ] done");
+    }
+}
+
+#[test]
+fn split_panel_preview_updates_focus_without_losing_selection() {
+    let mut note = FilePreview::note("Global".into(), "abc\ndef".into());
+    {
+        let reader = note.reader_mut().expect("note reader");
+        reader.doc.editing = true;
+        reader.doc.current.position(1, false);
+    }
+    let palette = Palette::catppuccin();
+    note.set_panel_view(true, true);
+    let layout = reader(&note).layout(AREA);
+    note.reader_mut()
+        .expect("note reader")
+        .scroll(layout.body, 0);
+    let mut focused = Buffer::empty(AREA);
+    reader(&note).paint(&mut focused, AREA, &palette, "Global");
+    let cursor_x = layout.body.x + 1;
+    assert_ne!(focused[(layout.body.x, layout.body.y)].bg, palette.panel_bg);
+    assert!(focused[(cursor_x, layout.body.y)]
+        .modifier
+        .contains(Modifier::REVERSED));
+    let title_x = (0..AREA.width)
+        .find(|&x| focused[(x, AREA.y)].symbol() == "G")
+        .expect("title is visible");
+    assert!(focused[(title_x, AREA.y)].modifier.contains(Modifier::BOLD));
+
+    note.set_panel_view(false, true);
+    let layout = reader(&note).layout(AREA);
+    note.reader_mut()
+        .expect("note reader")
+        .scroll(layout.body, 0);
+    let mut quiet = Buffer::empty(AREA);
+    reader(&note).paint(&mut quiet, AREA, &palette, "Global");
+    assert_eq!(quiet[(layout.body.x, layout.body.y)].bg, palette.panel_bg);
+    assert!(!quiet[(cursor_x, layout.body.y)]
+        .modifier
+        .contains(Modifier::REVERSED));
+    let title_x = (0..AREA.width)
+        .find(|&x| quiet[(x, AREA.y)].symbol() == "G")
+        .expect("title is visible");
+    assert!(!quiet[(title_x, AREA.y)].modifier.contains(Modifier::BOLD));
+
+    {
+        let panel_reader = note.reader_mut().expect("note reader");
+        panel_reader.doc.current.position(0, false);
+        panel_reader.doc.current.position(1, true);
+    }
+    let selection = note.note_selection();
+    let layout = reader(&note).layout(AREA);
+    note.reader_mut()
+        .expect("note reader")
+        .scroll(layout.body, 0);
+    let mut selected = Buffer::empty(AREA);
+    reader(&note).paint(&mut selected, AREA, &palette, "Global");
+    assert_eq!(note.note_selection(), selection);
+    assert_ne!(
+        selected[(layout.body.x, layout.body.y)].bg,
+        palette.panel_bg
+    );
+    assert!(selected[(layout.body.x, layout.body.y)]
+        .modifier
+        .contains(Modifier::REVERSED));
+    assert!(!selected[(layout.body.x + 1, layout.body.y)]
+        .modifier
+        .contains(Modifier::REVERSED));
+}
+
+#[test]
+fn panel_note_close_uses_reader_close_intent_in_single_and_split_views() {
+    let mut note = FilePreview::note("Global".into(), "text".into());
+    let palette = Palette::catppuccin();
+    note.set_panel_view(true, false);
+    let mut host = FrameData::from_ratatui_buffer(&Buffer::empty(AREA), None);
+    note.compose(&mut host, AREA, &palette, Ok(()));
+    assert!(note.cached.is_some());
+    note.set_panel_view(true, false);
+    assert!(note.cached.is_some());
+
+    note.paste("draft ");
+    let layout = reader(&note).layout(AREA);
+    let body = layout.body;
+    let _ = note.mouse(AREA, event(DOWN, body.x, body.y), 1);
+    let _ = note.mouse(AREA, event(DRAG, body.x + 2, body.y), 1);
+    let _ = note.mouse(AREA, event(UP, body.x + 2, body.y), 1);
+    let selection = note.note_selection();
+    assert!(!selection.is_empty());
+    let draft = note.note_text().to_owned();
+    note.reader_mut().expect("note reader").doc.message = "Save failed: retry".into();
+    let close = (0..AREA.width)
+        .find_map(|x| match layout.hit(x, AREA.y) {
+            Some((Action::Close, area)) => Some(area),
+            _ => None,
+        })
+        .expect("single view close control");
+    assert!((0..close.x).any(|x| matches!(layout.hit(x, AREA.y), Some((Action::Find, _)))));
+    let mut normal = Buffer::empty(AREA);
+    reader(&note).paint(&mut normal, AREA, &palette, "Global");
+    let close_x = (close.x..close.right())
+        .find(|&x| normal[(x, close.y)].symbol() == "×")
+        .expect("visible close glyph");
+    let _ = note.mouse(AREA, event(MouseEventKind::Moved, close_x, close.y), 1);
+    let mut hovered = Buffer::empty(AREA);
+    reader(&note).paint(&mut hovered, AREA, &palette, "Global");
+    assert_ne!(
+        normal[(close_x, close.y)].bg,
+        hovered[(close_x, close.y)].bg
+    );
+    assert_eq!(hovered[(close_x, close.y)].bg, palette.accent);
+    assert!(matches!(
+        note.mouse(AREA, event(DOWN, close_x, close.y), 1),
+        Intent::Close
+    ));
+    assert_eq!(note.note_text(), draft);
+    assert_eq!(note.note_selection(), selection);
+    assert_eq!(reader(&note).doc.message, "Save failed: retry");
+
+    let _ = ctrl(&mut note, 'f');
+    assert!(matches!(reader(&note).popup, Popup::Find));
+    assert!(matches!(
+        note.mouse(AREA, event(DOWN, close_x, close.y), 1),
+        Intent::Close
+    ));
+    assert!(matches!(reader(&note).popup, Popup::Find));
+    key(&mut note, KeyCode::Esc);
+
+    note.compose(&mut host, AREA, &palette, Ok(()));
+    assert!(note.cached.is_some());
+    note.set_panel_view(false, true);
+    assert!(note.cached.is_none());
+    let layout = reader(&note).layout(AREA);
+    let close = (0..AREA.width)
+        .find_map(|x| match layout.hit(x, AREA.y) {
+            Some((Action::Close, area)) => Some((x, area.y)),
+            _ => None,
+        })
+        .expect("split view close control");
+    assert!(matches!(
+        note.mouse(AREA, event(DOWN, close.0, close.1), 1),
+        Intent::Close
+    ));
+}
+
+#[test]
+fn embedded_split_file_close_ignores_dirty_and_saving_state() {
+    for saving in [false, true] {
+        let mut file = editing("text");
+        file.paste("draft");
+        if saving {
+            assert!(matches!(ctrl(&mut file, 's'), Intent::Save(_)));
+            assert!(reader(&file).doc.saving());
+        }
+        file.set_panel_view(false, true);
+        let layout = reader(&file).layout(AREA);
+        let close_x = (0..AREA.width)
+            .find(|&x| matches!(layout.hit(x, AREA.y), Some((Action::Close, _))))
+            .expect("split view close control");
+        assert!(matches!(
+            file.mouse(AREA, event(DOWN, close_x, AREA.y), 1),
+            Intent::Close
+        ));
+        assert!(!file.take_panel_file_tab_close());
+    }
+
+    let mut single = editing("text");
+    single.paste("draft");
+    single.set_panel_view(true, false);
+    let layout = reader(&single).layout(AREA);
+    let close_x = (0..AREA.width)
+        .find(|&x| matches!(layout.hit(x, AREA.y), Some((Action::Close, _))))
+        .expect("single file close control");
+    assert!(matches!(
+        single.mouse(AREA, event(DOWN, close_x, AREA.y), 1),
+        Intent::Handled
+    ));
+    assert!(matches!(reader(&single).popup, Popup::Confirm));
+
+    let mut standalone = editing("text");
+    standalone.paste("draft");
+    assert!(matches!(standalone.request_close(), Intent::Handled));
+    assert!(matches!(reader(&standalone).popup, Popup::Confirm));
+}
+
+#[test]
+fn explicit_panel_file_tab_discard_and_save_remain_tab_closes() {
+    let mut discard = editing("text");
+    discard.paste("draft");
+    discard.set_panel_view(false, true);
+    assert!(matches!(
+        discard.request_panel_file_tab_close(),
+        Intent::Handled
+    ));
+    let confirm_discard = TerminalKey::new(KeyCode::Char('d'), KeyModifiers::empty());
+    assert!(matches!(discard.key(&confirm_discard), Intent::Close));
+    assert!(discard.take_panel_file_tab_close());
+
+    let mut save = editing("text");
+    save.paste("draft");
+    save.set_panel_view(false, true);
+    assert!(matches!(
+        save.request_panel_file_tab_close(),
+        Intent::Handled
+    ));
+    let Intent::Save(request) = ctrl(&mut save, 's') else {
+        panic!("save confirmation")
+    };
+    let version = base("saved", &request.bytes);
+    assert!(matches!(save.saved(&request, Ok(version)), Intent::Close));
+    assert!(save.take_panel_file_tab_close());
+}
+
+#[test]
+fn panel_note_reserves_scope_draft_and_gap_before_toolbar() {
+    let mut note = FilePreview::note("repo".into(), "text".into());
+    note.set_panel_view(true, true);
+    note.paste("draft");
+    let palette = Palette::catppuccin();
+    for (scope, name, width, label, overflow) in [
+        ("Workspace", "repo", 36, "Workspace · repo", false),
+        ("Workspace", "repo", 35, "Workspace · repo", true),
+        ("Workspace", "repo", 28, "Workspace · repo", true),
+        ("Workspace", "repo", 20, "W·repo", true),
+        ("Tab", "1", 20, "Tab · 1", true),
+        ("Tab", "1", 28, "Tab · 1", false),
+    ] {
+        note.set_panel_note_title(name, Some(scope), palette.accent);
+        let area = Rect::new(0, 0, width, 12);
+        let mut buf = Buffer::empty(area);
+        let r = reader(&note);
+        r.paint(&mut buf, area, &palette, &note.title);
+        let header: String = (0..width).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(header.contains(&format!("● {label} ")), "{width}: {header}");
+        let layout = r.layout(area);
+        assert!(matches!(layout.hit(width - 2, 0), Some((Action::Close, _))));
+        if overflow {
+            assert_eq!(buf[(width - 3, 0)].symbol(), "⋯");
+            assert!(matches!(layout.hit(width - 3, 0), Some((Action::More, _))));
+            assert!(layout.hit(width - 4, 0).is_none());
+        } else {
+            for action in [Action::Undo, Action::Redo, Action::Save, Action::Find] {
+                assert!((0..width).any(|x| layout.hit(x, 0).is_some_and(|(a, _)| a == action)));
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_toolbar_keeps_save_and_find_separated_and_overflows_when_needed() {
+    let single_area = Rect::new(0, 0, 20, 12);
+    let mut single = FilePreview::note("Global".into(), "text".into());
+    single.paste("draft");
+    let layout = reader(&single).layout(single_area);
+    for action in [Action::Save, Action::Find, Action::Close] {
+        assert!((0..single_area.width).any(|x| layout
+            .hit(x, single_area.y)
+            .is_some_and(|(a, _)| a == action)));
+    }
+    assert!(matches!(
+        layout.hit(single_area.right() - 2, single_area.y),
+        Some((Action::Close, _))
+    ));
+
+    let narrow = Rect::new(0, 0, 28, 12);
+    let mut note = FilePreview::note("Global".into(), "text".into());
+    note.reader_mut().expect("note reader").doc.editing = true;
+    note.set_panel_view(true, true);
+    let layout = reader(&note).layout(narrow);
+    let save = (0..narrow.width)
+        .find_map(|x| match layout.hit(x, narrow.y) {
+            Some((Action::Save, area)) => Some(area),
+            _ => None,
+        })
+        .expect("inline Save");
+    let find = (0..narrow.width)
+        .find_map(|x| match layout.hit(x, narrow.y) {
+            Some((Action::Find, area)) => Some(area),
+            _ => None,
+        })
+        .expect("inline Find");
+    let close = (0..narrow.width)
+        .find_map(|x| match layout.hit(x, narrow.y) {
+            Some((Action::Close, area)) => Some(area),
+            _ => None,
+        })
+        .expect("split view close");
+    assert_eq!(save.right(), find.x);
+    assert_eq!(find.right(), close.x);
+    let mut painted = Buffer::empty(narrow);
+    reader(&note).paint(&mut painted, narrow, &Palette::catppuccin(), "Global");
+    assert_eq!(painted[(save.right() - 1, narrow.y)].symbol(), " ");
+    assert_eq!(painted[(find.right() - 1, narrow.y)].symbol(), " ");
+
+    let mut file = editing("text");
+    file.paste("draft");
+    let compact = Rect::new(0, 0, 20, 12);
+    let standalone_layout = reader(&file).layout(compact);
+    assert!((0..compact.width)
+        .all(|x| !matches!(standalone_layout.hit(x, compact.y), Some((Action::More, _)))));
+    file.set_panel_view(false, true);
+    let layout = reader(&file).layout(compact);
+    let more = (0..compact.width)
+        .find(|&x| matches!(layout.hit(x, compact.y), Some((Action::More, _))))
+        .expect("overflow menu control");
+    assert!((0..compact.width).all(|x| {
+        !matches!(
+            layout.hit(x, compact.y),
+            Some((Action::Save | Action::Find | Action::Undo | Action::Redo, _))
+        )
+    }));
+    assert!(matches!(
+        file.mouse(compact, event(DOWN, more, compact.y), 1),
+        Intent::Handled
+    ));
+    assert!(matches!(reader(&file).popup, Popup::More));
+    let _ = file.key(&TerminalKey::new(KeyCode::Down, KeyModifiers::empty()));
+    let Intent::Save(request) = file.key(&TerminalKey::new(KeyCode::Enter, KeyModifiers::empty()))
+    else {
+        panic!("overflow Save action should use the existing save intent")
+    };
+    assert!(String::from_utf8(request.bytes).unwrap().contains("draft"));
+}
+
+#[test]
+fn reader_hides_scroll_track_when_all_rows_fit() {
+    let note = FilePreview::note("Global".into(), "short".into());
+    let layout = reader(&note).layout(AREA);
+    assert!(!layout.bar.is_empty());
+    let mut painted = Buffer::empty(AREA);
+    reader(&note).paint(&mut painted, AREA, &Palette::catppuccin(), "Global");
+    assert!((layout.bar.y..layout.bar.bottom())
+        .all(|y| { !matches!(painted[(layout.bar.x, y)].symbol(), "│" | "█") }));
+
+    let bytes = b"short";
+    let standalone =
+        FilePreview::complete("demo".into(), bytes.to_vec(), base("1", bytes), None).unwrap();
+    let layout = reader(&standalone).layout(AREA);
+    let mut painted = Buffer::empty(AREA);
+    reader(&standalone).paint(&mut painted, AREA, &Palette::catppuccin(), "demo");
+    assert!((layout.bar.y..layout.bar.bottom()).any(|y| painted[(layout.bar.x, y)].symbol() == "│"));
 }

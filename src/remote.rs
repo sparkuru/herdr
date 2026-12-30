@@ -16,6 +16,9 @@ pub(crate) use args::*;
 pub(crate) use attach::*;
 pub(crate) use host::run_remote_client_bridge;
 pub(crate) use ports::run_remote_ports;
+// Non-Unix builds retain the forwarding stub even without a native manager.
+#[cfg_attr(not(unix), allow(unused_imports))]
+pub(crate) use ports::PortForward;
 pub(crate) use saved::*;
 
 pub(crate) fn run_remote_api_bridge(args: &[String]) -> std::io::Result<()> {

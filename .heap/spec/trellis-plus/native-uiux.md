@@ -60,9 +60,24 @@ Center spaces and agents. Hovering the agent heading reveals the current order, 
 - Share button geometry between rendering, hover and activation. Hover changes presentation only and must never authorize or invalidate a confirmation.
 - When Transfers is the only footer action, center the label on one row like the Spaces add control. Use overlay1 at rest and bold theme text on active_row_bg across the whole row on hover. Both edges must open the same panel. Use Tasks or List when space is tight. During a transfer, restrict Cancel to its visible label and keep progress text passive.
 
+## Global menu and current server
+
+- Keep five actions in order: settings, keybinds, reload-config, shutdown, detach. Separate the last two from configuration with a non-selectable rule. Keep the integration badge on settings. Keep Ports on the activity rail and the unclaimed prefix+f route.
+- Show the host, session and process impact before stopping a server. Start on Cancel. Require a visible explicit Shutdown choice and invalidate stale targets. Detach only disconnects the client. Exercise both keyboard and mouse, short windows, a second live session and a separate Ports listener.
+
+## Independent Ports sidebar
+
+- Reserve space between WORKSPACE and the terminal only while PORTS is visible. Keep the no-plugin startup geometry, bottom menu and unclaimed prefix+f route. Restore preferred width after a compact resize. Use the same rectangles for painting, hit testing, dragging and cursor exclusion.
+- Count all visible-scope rules, including failed, stopped and CLI entries. Show the group total as `lab-aio (3)` even when collapsed. Show active connections separately on the right of each mapping, omitting zero. Green means a local listener. Preserve textual failure details and a distinct stopped marker.
+- Selection shows the address and status. Put actions in grouped context menus. Form dismissal preserves the sidebar. Clicking back into the terminal restores input. Test coexisting panels, resize, retained patches and stale menu actions.
+- Let the outer layout draw the only right divider. Highlight each of +, ... and x independently using its click rectangle and clear the highlight on exit or focus loss. Keep the empty action clickable and distinct from a failed list read.
+- Keep the list in the sidebar. Center add and edit dialogs in the available client area with the Settings panel background and accent border. Use bold text labels beside independently highlighted inputs. Separate fields with a blank row when space permits. Give the local address and remote service distinct colors and captions. Use placeholders for missing values and show the route only when valid. Keep the group action scoped to its host.
+- Use SSH host, Remote port and Local port in visual and Tab order. Focus the host when blank, otherwise the remote port. Show Same as remote while blank and the effective port in the route and keep Identity under Advanced. Preserve the draft on failure, place validation near the field and keep polling errors out of the form. Check resize, dismissal, cursor placement and mouse isolation on compact and full desktops.
+- Embedded Panel footer Edit and active live-preview language controls use the accent foreground at rest and the active hover background under the pointer. Restore the previous style on exit without changing draft, menu state or standalone reader behavior.
+
 ## Native Search
 
-- Keep the rail limited to HERDR, WORKSPACE and the menu. Inside the native Workspace toolbar use Files, Search, Git in that order. Omit Git outside repositories and keep Search in the same position. Hide unsupported actions. Reuse the same rectangles for hover, clicks and rendering.
+- Keep HERDR, WORKSPACE and PORTS in that order above the bottom menu. Reserve rows for compact controls before expanding labels. Ports works independently of the Workspace plugin. Inside the native Workspace toolbar use Files, Search, Git in that order. Omit Git outside repositories and keep Search in the same position. Hide unsupported actions. Reuse the same rectangles for hover, clicks and rendering.
 - Switching tabs preserves the tree, marks, pending transfers, query and per-tab scroll anchors. A changed root invalidates old search results. Only Files owns Transfers. Search input must never reach the terminal. Exercise remote_search_tabs_keep_independent_lists_marks_and_background_transfers and activity_search_switches_in_place_without_leaking_queries_to_the_console.
 
 - Use SearchLayout for drawing, option_at for both hover and clicks, and the same input origin and width for TextEditor::viewport and place_cursor. Measure display columns. Reuse ⌕ and leave a cell inside each border when space permits.
@@ -177,3 +192,12 @@ Use the same theme grid for painting, hit testing, scrolling and keyboard naviga
 Use the same close target and footer across Settings sections. On wide screens, place the draft state beside the right-aligned actions. Keep Install distinct from Apply. In Theme, use the filled segment for the current value and mark keyboard focus on the row label. Check that both segment columns align. Keep preview and audition controls accessible when stacked on compact screens.
 
 For grouped Settings controls, use thin rounded borders and centered bracketed titles. Paint only visible edges when the gallery scrolls. Derive mouse targets from the content rectangle and keep borders out of hit areas. On smaller terminals, give the controls and their previews priority over decoration.
+
+## Pane menu and notes panel
+
+- Group actions by purpose. Keep Close pane alone at the bottom after a separator, including when the selection or organization actions change. Derive keyboard selection, scroll, hover and activation from the same visible actions. Skip separators and explain the configured right-click modifier.
+- Reserve actual terminal cells for the client Panel. A hidden or clipped panel cannot claim input. Dismissing a note editor with Esc gives typing back to the terminal without discarding its text. Preserve the file editor's confirmation when closing a dirty file.
+- Keep one view per G/W/T scope on the active endpoint. Splitting or merging changes presentation only. Verify scope changes, overflow at narrow widths and terminal resize on collapse. A Markdown view changes presentation only. Keep unrenderable text and the active line available as source.
+- Within each group, keep note slots in Global, Workspace, Tab order after adding, dragging or merging. Preserve file slots and selected identity. The note title × hides a single group with drafts intact. With multiple groups it closes just the targeted split. Verify hover, mouse release, reopened focus and terminal geometry in notes_panel.
+- Make the Panel divider visible against the theme and give it dedicated hit cells. Preserve the grab offset, route mouse release to the current capture owner, and leave room for a usable terminal. Provide a single visible Save action for the note editor. Overflow must keep hidden file tabs and editor actions reachable. A confirmed save updates the editor baseline without replacing a newer draft or resetting undo history.
+- For initial text link navigation, keep short documents fully visible and retain context around the target in long documents, including at EOF. Use rendered display columns and visual wraps in the minimap. Keep search hits and viewport markings distinct. Bound sampling work independently of total document length. When a scrollable notice displays a diagnostic, keep the title and avoid repeating the same message in the status area.

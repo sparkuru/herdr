@@ -153,6 +153,9 @@ impl ClientShellState {
         self.dock_min_context_revision = 0;
         self.dock_frame_revision = 0;
         self.dock_focused = self.dock_instance_id.is_some() && self.dock_focus_when_ready;
+        if self.dock_focused {
+            self.ports.focused = false;
+        }
         self.dock_focus_when_ready = false;
         outcome.repaint = true;
     }
@@ -168,11 +171,32 @@ impl ClientShellState {
             if let Some(preview) = &mut self.file_preview {
                 preview.cancel_capture();
             }
+            if self.compact_ports_visible() {
+                self.dock_transition_pending = true;
+                self.hits.ports_sidebar = ports::Hits::default();
+                outcome.repaint = true;
+            }
+        }
+        if self
+            .dock_layout_size
+            .is_some_and(|(old_cols, old_rows)| cols < old_cols || rows < old_rows)
+        {
+            self.ports_allow_compact = false;
         }
         let previous = self
             .dock_layout_size
             .map(|(old_cols, old_rows)| self.layout(old_cols, old_rows).dock_surface);
         self.dock_layout_size = Some((cols, rows));
+        if self.ports_allow_compact {
+            let layout = self.layout(cols, rows);
+            if !layout.ports.is_empty() && !layout.ports_overlay {
+                self.ports_allow_compact = false;
+            }
+        }
+        if self.ports.focused && !self.ports_sidebar_present() {
+            self.ports.focused = false;
+            outcome.repaint = true;
+        }
         let next = self.layout(cols, rows).dock_surface;
         if let Some(previous) = previous {
             self.dock_geometry_changed(previous, next, outcome);
@@ -433,6 +457,7 @@ impl ClientShellState {
         self.dock_focus_when_ready = visible && self.dock_instance_id.is_none();
         if visible && self.dock_instance_id.is_some() {
             self.dock_focused = true;
+            self.ports.focused = false;
         }
         self.dock_visible = visible;
         self.dock_transition_pending = true;
@@ -447,6 +472,7 @@ impl ClientShellState {
             focused && self.dock_available && self.dock_visible && self.dock_instance_id.is_some();
         if focused {
             self.focus_browser();
+            self.ports.focused = false;
         }
         if self.dock_focused == focused {
             return;

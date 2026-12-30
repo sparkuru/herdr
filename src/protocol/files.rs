@@ -1,5 +1,6 @@
 //! Optional JSON controls carried by the existing endpoint connection.
 pub(crate) mod edit;
+pub(crate) mod notes;
 pub(crate) mod resume;
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,8 @@ pub(crate) const SEARCH_OPTIONS: &str = "files.search.options.v1";
 pub(crate) const LINK_IMAGE: &str = "files.link.image.chunk.v1";
 pub(crate) const GIF: &str = "files.image.gif.v1";
 pub(crate) const LINK_PREVIEW: &str = "files.link.preview.v1";
+/// An independently authorized, versioned document opened from a terminal link.
+pub(crate) const LINK_EDIT: &str = "files.link.edit.v1";
 pub(crate) const IMAGE_CHUNK: &str = "files.image.chunk.v1";
 pub(crate) const IMAGE: &str = "files.image.v1";
 pub(crate) const DOWNLOAD_MANIFEST: &str = "files.download.manifest.v1";
@@ -144,6 +147,7 @@ pub(crate) struct Request {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Action {
+    Notes(notes::Command),
     ResumeContext,
     Resume {
         batch: u64,
@@ -175,6 +179,19 @@ pub(crate) enum Action {
     LinkPreview {
         params: crate::api::schema::PaneLinkActivateParams,
         url: String,
+    },
+    LinkPreviewBound {
+        params: crate::api::schema::PaneLinkActivateParams,
+        url: String,
+    },
+    LinkEditOpen {
+        params: crate::api::schema::PaneLinkActivateParams,
+        url: String,
+        ticket: u64,
+    },
+    LinkEdit {
+        grant: u64,
+        step: edit::Step,
     },
     Command {
         token: u64,
@@ -238,6 +255,7 @@ pub(crate) struct Reply {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Payload {
+    Notes(notes::Reply),
     ResumeContext {
         token: u64,
         root: String,
@@ -247,6 +265,14 @@ pub(crate) enum Payload {
     Resumed(Box<resume::Response>),
     Invalidated(Vec<String>),
     Edit(edit::Response),
+    LinkEditOpened {
+        grant: u64,
+        document: edit::Response,
+    },
+    BoundLinkPreview {
+        ticket: u64,
+        data: Data,
+    },
     BatchAccepted,
     Transfer(Receipt),
     Context {

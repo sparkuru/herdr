@@ -1,0 +1,58 @@
+{
+  "history": [
+    {
+      "time": "2026-12-30T06:35:21.832046+00:00",
+      "task": "12-30-global-menu-shutdown",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "menu40-suite1 snapshot taken while global_menu_shutdown tests were being authored, suite2 5240/5241 passed, generated_protocol_schema_artifact_is_current failed, 23 skipped. pty0 peer session data dir missing, pty1 passed."
+    },
+    {
+      "time": "2026-12-30T06:50:33.165443+00:00",
+      "task": "12-30-global-menu-shutdown",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "menu40 final1 870/870 including normal schema verification; final2 147/147, final3 6/6 incl 19 target cases; fmt, Clippy, architecture, docs, native PTY isolation passed. See verification.md."
+    },
+    {
+      "time": "2026-12-30T07:35:56.962019+00:00",
+      "task": "12-30-global-menu-shutdown",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "ports41 checks1 64/66. SSH URI preview and compact modal sidebar hit assertion failed on development snapshot."
+    },
+    {
+      "time": "2026-12-30T07:48:25.303062+00:00",
+      "task": "12-30-global-menu-shutdown",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "ports41 final1 824/826. Snapshot during copy edits, two preview hint assertions failed."
+    },
+    {
+      "time": "2026-12-30T07:52:23.551962+00:00",
+      "task": "12-30-global-menu-shutdown",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "ports41 final2 72/72 including previous failures, fmt, Clippy, build, architecture 6/6, docs 7/7 and isolated native PTY passed. See verification.md."
+    },
+    {
+      "time": "2026-12-30T08:52:48.422896+00:00",
+      "task": "12-30-global-menu-shutdown",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "finish43 unchanged Ports form after first43 and suite43. portsFinal native PTY passed. See verification.md."
+    }
+  ]
+}

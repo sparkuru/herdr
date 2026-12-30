@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/trellis-plus/index.md", "reason": "项目政策和安全边界"}
+{"file": ".trellis/spec/trellis-plus/development-principles.md", "reason": "变更范围和保护已有状态"}
+{"file": ".trellis/spec/trellis-plus/development.md", "reason": "远端隔离验收"}
+{"file": ".trellis/spec/trellis-plus/architecture.md", "reason": "终端身份与回调租约，须读取完整文件"}
+{"file": ".trellis/spec/trellis-plus/remote-ssh.md", "reason": "远端身份及会话隔离"}
+{"file": ".trellis/spec/trellis-plus/fork-release.md", "reason": "集成与旧端兼容"}
+{"file": ".trellis/spec/trellis-plus/commit-policy.md", "reason": "本地提交与归档权限"}

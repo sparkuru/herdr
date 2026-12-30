@@ -722,15 +722,7 @@ impl ClientShellState {
                     Ok(_) => (false, Vec::new()),
                     Err(_) => {
                         if self.overlay.is_none() {
-                            if let Some(notes) = self
-                                .snapshot
-                                .as_deref()
-                                .and_then(|snapshot| snapshot.release_notes.as_ref())
-                            {
-                                self.overlay = Some(ClientShellOverlay::ReleaseNotes(
-                                    release_notes_state(notes),
-                                ));
-                            }
+                            self.open_release_notes();
                         }
                         (true, Vec::new())
                     }
@@ -774,6 +766,13 @@ impl ClientShellState {
                     }
                     Err(_) => (true, Vec::new()),
                 };
+            }
+            PendingEndpointKind::NoteSelection {
+                scope,
+                todo,
+                endpoint,
+            } => {
+                return self.complete_note_selection(scope, todo, endpoint, result);
             }
             PendingEndpointKind::WordSelection {
                 pane_id,
@@ -829,7 +828,9 @@ impl ClientShellState {
                     }) if replay.is_some()
                         && params.content_revision.is_some()
                         && crate::app::actions::file_link::parse(&url).is_some_and(|file| {
-                            file_links || super::preview::is_preview_path(&file.path)
+                            file_links
+                                || super::preview::is_preview_path(&file.path)
+                                || crate::app::actions::file_link::is_relative(&file.path)
                         }) =>
                     {
                         self.url_click_consumes_until_up = completed_before_release;

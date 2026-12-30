@@ -12,7 +12,9 @@ pub(super) enum Popup {
     Replacement,
     Goto,
     Language,
+    Editing,
     Encoding,
+    More,
     Confirm,
     Notice(u16),
 }
@@ -27,8 +29,19 @@ impl Popup {
     }
 
     pub fn menu(self) -> bool {
-        matches!(self, Self::Language | Self::Encoding)
+        matches!(
+            self,
+            Self::Language | Self::Editing | Self::Encoding | Self::More
+        )
     }
+}
+
+fn clamp_char(text: &str, mut position: usize) -> usize {
+    position = position.min(text.len());
+    while position > 0 && !text.is_char_boundary(position) {
+        position -= 1;
+    }
+    position
 }
 
 #[derive(Clone, Copy)]
@@ -85,12 +98,17 @@ impl Reader {
     }
 
     fn changed(&mut self) {
+        let anchor = self.starts.get(self.top).copied().unwrap_or(0);
+        self.changed_at(anchor);
+    }
+
+    pub(super) fn changed_at(&mut self, anchor: usize) {
         self.target_line = None;
         self.target_column = None;
         self.goal = None;
         self.digits = self.doc.lines.len().to_string().len();
         self.recolor();
-        let anchor = self.starts[self.top].min(self.doc.current.text.len());
+        let anchor = clamp_char(&self.doc.current.text, anchor);
         let area = Rect::new(0, 0, self.width, self.height as u16);
         self.width = 0;
         self.starts.clear();
@@ -105,6 +123,104 @@ impl Reader {
         }
     }
 
+    pub(super) fn replace_note_text(&mut self, text: String) {
+        if !self.doc.note {
+            return;
+        }
+        let anchor = self.starts.get(self.top).copied().unwrap_or(0);
+        let cursor = self.doc.current.cursor;
+        let selection_anchor = self.doc.current.anchor;
+        if !self.doc.set_note_text(text) {
+            self.doc.message = "Note text rejected".into();
+            return;
+        }
+        self.doc.current.cursor = clamp_char(&self.doc.current.text, cursor);
+        self.doc.current.anchor = clamp_char(&self.doc.current.text, selection_anchor);
+        self.doc.editing = true;
+        self.changed_at(anchor);
+    }
+
+    fn insert_newline(&mut self) {
+        let selection = self.doc.current.selection();
+        if selection.is_empty() {
+            if let Some((line, range, cursor)) = self.current_markdown_line() {
+                let raw = &self.doc.current.text[range.clone()];
+                if markdown::list_candidate(raw, cursor)
+                    && !markdown::in_code_fence(&self.doc.current.text, &self.doc.lines, line)
+                {
+                    if let Some(action) = markdown::list_edit(raw, cursor, self.doc.newline) {
+                        match action {
+                            markdown::ListEdit::PreserveAbove => {
+                                let newline = self.doc.newline;
+                                self.edit(range.start..range.start, newline, false);
+                            }
+                            markdown::ListEdit::Continue(next) => {
+                                self.edit(selection, &next, false)
+                            }
+                            markdown::ListEdit::Outdent(line) => self.edit(range, &line, false),
+                            markdown::ListEdit::Exit => self.edit(range, "", false),
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        self.insert(self.doc.newline, false);
+    }
+
+    fn current_markdown_line(&self) -> Option<(usize, Range<usize>, usize)> {
+        if !(self.live_preview || self.markdown_active()) {
+            return None;
+        }
+        let line = self.doc.line(self.doc.current.cursor);
+        let start = self.doc.lines[line];
+        let end = self.doc.end(line);
+        let cursor = self.doc.current.cursor.saturating_sub(start);
+        Some((line, start..end, cursor))
+    }
+
+    fn toggle_checkbox(&mut self, row_offset: usize, column: usize) -> bool {
+        if !self.doc.editable() {
+            return false;
+        }
+        let row = self.top + row_offset;
+        if row >= self.starts.len() {
+            return false;
+        }
+        let start = self.starts[row];
+        let line = self.doc.line(start);
+        if start != self.doc.lines.get(line).copied().unwrap_or(0) {
+            return false;
+        }
+        let Some(target) = markdown::checkbox_target(&self.doc.current.text, &self.doc.lines, line)
+        else {
+            return false;
+        };
+        let current_line = self.doc.line(self.doc.current.cursor);
+        let rendered = self.live_preview
+            && !self.popup.search()
+            && self.doc.current.selection().is_empty()
+            && line != current_line
+            && markdown::display_line(
+                &self.doc.current.text,
+                &self.doc.lines,
+                line,
+                usize::from(self.width.max(1)),
+            )
+            .is_some_and(|display| display.width() <= usize::from(self.width));
+        let hit = if rendered {
+            column == target.display_col
+        } else {
+            target.source_columns.contains(&column)
+        };
+        if !hit {
+            return false;
+        }
+        let replacement = if target.checked { "[ ]" } else { "[x]" };
+        self.edit(target.range, replacement, false);
+        true
+    }
+
     fn edit(&mut self, range: Range<usize>, value: &str, typing: bool) {
         if self.doc.replace(range, value, typing) {
             self.changed();
@@ -117,33 +233,50 @@ impl Reader {
 
     fn indent(&mut self, reverse: bool) {
         let selection = self.doc.current.selection();
-        if !reverse && selection.is_empty() {
+        if !reverse
+            && selection.is_empty()
+            && !(self.markdown_active() || self.doc.note || self.live_preview)
+        {
             self.insert("\t", false);
             return;
         }
         let first = self.doc.line(selection.start);
-        let last = self
-            .doc
-            .line(selection.end.saturating_sub(1).max(selection.start));
+        let last = if selection.is_empty() {
+            first
+        } else {
+            self.doc
+                .line(selection.end.saturating_sub(1).max(selection.start))
+        };
         let start = self.doc.lines[first];
         let end = self.doc.next_line(last);
+        let cursor = self.doc.current.cursor;
+        let mut delta = 0isize;
         let mut text = String::new();
         for line in first..=last {
             let row = &self.doc.current.text[self.doc.lines[line]..self.doc.next_line(line)];
             if reverse {
                 let spaces = row.bytes().take(4).take_while(|&b| b == b' ').count();
+                let strip = if row.starts_with('\t') { 1 } else { spaces };
+                if selection.is_empty() && cursor >= start + strip {
+                    delta -= strip as isize;
+                } else if selection.is_empty() {
+                    delta -= cursor.saturating_sub(start) as isize;
+                }
                 text.push_str(row.strip_prefix('\t').unwrap_or(&row[spaces..]));
             } else {
                 text.push('\t');
                 text.push_str(row);
+                if selection.is_empty() {
+                    delta += 1;
+                }
             }
         }
         if self.doc.replace(start..end, &text, false) {
             if selection.is_empty() {
-                let removed = end - start - text.len();
-                self.doc
-                    .current
-                    .position(selection.start.saturating_sub(removed).max(start), false);
+                let position = (cursor as isize + delta)
+                    .clamp(start as isize, self.doc.current.text.len() as isize)
+                    as usize;
+                self.doc.current.position(position, false);
             } else {
                 self.doc.current.anchor = start;
             }
@@ -236,12 +369,54 @@ impl Reader {
     pub(super) fn options(&self) -> Vec<(usize, String, bool)> {
         let query = self.prompt.to_lowercase();
         if self.popup == Popup::Language {
-            ["Auto Detect", "Plain Text"]
+            let mut options = Vec::new();
+            let panel_note = self.embedded && self.doc.note;
+            if !panel_note && self.doc.writable() && "Live Preview".to_lowercase().contains(&query)
+            {
+                options.push((usize::MAX, "Live Preview".to_owned(), self.live_preview));
+            }
+            options.extend(
+                ["Auto Detect", "Plain Text"]
+                    .into_iter()
+                    .chain(highlight::SYNTAXES.iter().map(|s| s.name))
+                    .enumerate()
+                    .filter(|(_, name)| name.to_lowercase().contains(&query))
+                    .map(|(i, name)| {
+                        (
+                            i,
+                            name.to_owned(),
+                            (panel_note || !self.live_preview) && i == self.language,
+                        )
+                    }),
+            );
+            options
+        } else if self.popup == Popup::Editing {
+            if self.embedded && self.doc.note && self.doc.writable() {
+                [
+                    (0, "Read only", !self.doc.editing),
+                    (1, "Editing", self.doc.editing),
+                    (usize::MAX, "Live Preview", self.live_preview),
+                ]
                 .into_iter()
-                .chain(highlight::SYNTAXES.iter().map(|s| s.name))
-                .enumerate()
-                .filter(|(_, name)| name.to_lowercase().contains(&query))
-                .map(|(i, name)| (i, name.to_owned(), i == self.language))
+                .filter(|(_, name, _)| name.to_lowercase().contains(&query))
+                .map(|(id, name, checked)| (id, name.to_owned(), checked))
+                .collect()
+            } else {
+                Vec::new()
+            }
+        } else if self.popup == Popup::More {
+            let mut options = vec![(0, "Find", false)];
+            if self.doc.editing || self.doc.dirty {
+                options.push((1, "Save", false));
+            }
+            if self.doc.editing {
+                options.push((2, "Undo", false));
+                options.push((3, "Redo", false));
+            }
+            options
+                .into_iter()
+                .filter(|(_, name, _)| name.to_lowercase().contains(&query))
+                .map(|(id, name, checked)| (id, name.to_owned(), checked))
                 .collect()
         } else {
             ["Decode", "Save as"]
@@ -266,8 +441,19 @@ impl Reader {
             return;
         };
         if self.popup == Popup::Language {
-            self.language = id;
-            self.recolor();
+            if id == usize::MAX {
+                self.live_preview = !self.live_preview;
+            } else {
+                self.language = id;
+                self.live_preview = false;
+                self.recolor();
+            }
+        } else if self.popup == Popup::Editing {
+            if id == usize::MAX {
+                self.live_preview = !self.live_preview;
+            } else {
+                self.doc.editing = id == 1;
+            }
         } else {
             let convert = id >= Encoding::ALL.len();
             let encoding = Encoding::ALL[id % Encoding::ALL.len()];
@@ -281,6 +467,20 @@ impl Reader {
         if self.popup.search() {
             self.scan(false);
         }
+    }
+
+    fn activate_more(&mut self, index: usize) -> Intent {
+        let Some((id, _, _)) = self.options().into_iter().nth(index) else {
+            return Intent::Handled;
+        };
+        self.popup = std::mem::take(&mut self.return_to);
+        self.activate(match id {
+            0 => Action::Find,
+            1 => Action::Save,
+            2 => Action::Undo,
+            3 => Action::Redo,
+            _ => return Intent::Handled,
+        })
     }
 
     fn open(&mut self, popup: Popup) {
@@ -318,6 +518,9 @@ impl Reader {
 
     pub(super) fn close(&mut self) -> Intent {
         self.drag = None;
+        if self.doc.note {
+            return Intent::Close;
+        }
         if self.doc.saving() {
             self.doc.message = "Waiting for save receipt".into();
         } else if self.doc.dirty {
@@ -328,7 +531,7 @@ impl Reader {
         Intent::Handled
     }
 
-    fn explain_read_only(&mut self) {
+    pub(super) fn explain_read_only(&mut self) {
         if self.doc.saving() {
             self.doc.message = "Waiting for save receipt".into();
         } else if self.diff.is_some() {
@@ -336,12 +539,7 @@ impl Reader {
         } else if let Some(reason) = &self.read_only_reason {
             self.doc.message.clone_from(reason);
         } else if self.path.starts_with("[truncated] ") {
-            if !self.doc.message.starts_with("Truncated preview") {
-                let reason = self.doc.message.trim();
-                self.doc.message = format!("Truncated preview cannot be edited. {reason}")
-                    .trim_end()
-                    .to_owned();
-            }
+            self.doc.message = "Truncated preview cannot be edited".into();
         } else if self.doc.message.is_empty() || self.doc.message == "Read only" {
             self.doc.message = "Read-only preview. No editable source from this server".into();
         }
@@ -411,7 +609,10 @@ impl Reader {
         use Action::*;
         self.doc.break_group();
         match action {
+            Close if self.embedded && self.panel_split => return Intent::Close,
             Close => return self.close(),
+            Panel => return Intent::Panel,
+            More => self.open(Popup::More),
             Details => {
                 if self.read_only_reason.is_some() {
                     self.explain_read_only();
@@ -419,7 +620,12 @@ impl Reader {
                     self.open(Popup::Notice(0));
                 }
             }
-            Cancel => self.popup = std::mem::take(&mut self.return_to),
+            Cancel => {
+                if self.popup == Popup::Confirm {
+                    self.panel_file_tab_close = false;
+                }
+                self.popup = std::mem::take(&mut self.return_to);
+            }
             ToggleReplace if self.doc.editable() => {
                 self.popup = if self.popup.replace() {
                     Popup::Find
@@ -446,9 +652,19 @@ impl Reader {
                     self.changed();
                 }
             }
+            Edit if self.doc.writable() && self.embedded && self.doc.note => {
+                self.open(Popup::Editing)
+            }
             Edit if self.doc.writable() => {
                 self.doc.editing = !self.doc.editing;
                 self.popup = Popup::None;
+            }
+            Edit if !self.doc.writable()
+                && !self.doc.saving()
+                && self.diff.is_none()
+                && self.read_only_reason.is_none() =>
+            {
+                return Intent::EditSource;
             }
             Edit | Encoding if !self.doc.writable() => {
                 self.explain_read_only();
@@ -490,7 +706,9 @@ impl Reader {
                     self.focus_hit();
                 }
             }
+            Choice(index) if self.popup == Popup::More => return self.activate_more(index),
             Choice(index) => self.choose(index),
+            Accept if self.popup == Popup::More => return self.activate_more(self.choice),
             Accept if self.popup.menu() => self.choose(self.choice),
             Accept if self.popup == Popup::Goto => {
                 let (line, col) = self
@@ -512,7 +730,9 @@ impl Reader {
         match self.popup {
             Popup::Find | Popup::Replace => Some(&mut self.find.query),
             Popup::Replacement => Some(&mut self.find.replacement),
-            Popup::Language | Popup::Encoding | Popup::Goto => Some(&mut self.prompt),
+            Popup::Language | Popup::Editing | Popup::Encoding | Popup::Goto => {
+                Some(&mut self.prompt)
+            }
             _ => None,
         }
     }
@@ -722,6 +942,21 @@ impl Reader {
             KeyCode::PageUp => self.vertical(-(self.height as isize), shift),
             KeyCode::PageDown => self.vertical(self.height as isize, shift),
             KeyCode::Backspace | KeyCode::Delete if self.doc.editable() => {
+                if code == KeyCode::Backspace && selection.is_empty() {
+                    if let Some((line, range, cursor)) = self.current_markdown_line() {
+                        let raw = &self.doc.current.text[range.clone()];
+                        if markdown::empty_list_marker_at_cursor(raw, cursor)
+                            && !markdown::in_code_fence(
+                                &self.doc.current.text,
+                                &self.doc.lines,
+                                line,
+                            )
+                        {
+                            self.edit(range, "", false);
+                            return Intent::Handled;
+                        }
+                    }
+                }
                 let range = if !selection.is_empty() {
                     selection
                 } else if code == KeyCode::Backspace {
@@ -731,7 +966,7 @@ impl Reader {
                 };
                 self.edit(range, "", false);
             }
-            KeyCode::Enter if self.doc.editable() => self.insert(self.doc.newline, false),
+            KeyCode::Enter if self.doc.editable() => self.insert_newline(),
             KeyCode::BackTab | KeyCode::Tab if self.doc.editable() => {
                 self.indent(shift || code == KeyCode::BackTab)
             }
@@ -789,6 +1024,12 @@ impl Reader {
                     self.drag = Some(Drag::Lines(self.doc.line(start)));
                 }
             } else if contains(body, (x, y)) {
+                if down
+                    && self.doc.editable()
+                    && self.toggle_checkbox(offset, usize::from(x.saturating_sub(body.x)))
+                {
+                    return;
+                }
                 self.drag = Some(Drag::Text);
             }
         }
@@ -855,6 +1096,15 @@ impl Reader {
         let x = event.column.saturating_sub(area.x);
         let y = event.row.saturating_sub(area.y);
         let hit = layout.hit(x, y);
+        // Hiding a single-note Panel leaves its editor state intact.
+        if self.embedded
+            && self.doc.note
+            && !self.panel_split
+            && matches!(event.kind, MouseEventKind::Down(MouseButton::Left))
+            && matches!(hit, Some((Action::Close, _)))
+        {
+            return Intent::Close;
+        }
         if matches!(self.popup, Popup::Notice(_)) {
             match event.kind {
                 MouseEventKind::ScrollUp => self.scroll_notice(-1),

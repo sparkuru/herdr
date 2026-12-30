@@ -1443,6 +1443,322 @@ fn codex_v2_integration_status_is_outdated() {
 }
 
 #[test]
+fn codex_config_handles_real_toml_shapes_without_changing_other_text() {
+    let fixtures = [
+        (
+            "# root\r\nmodel = 'demo'\r\nfeatures.multi_agent = true # keep\r\n[profiles.work.features]\r\nhooks = false\r\ncodex_hooks = false\r\n",
+            "# root\r\nmodel = 'demo'\r\nfeatures.multi_agent = true # keep\r\nfeatures.hooks = true\r\n[profiles.work.features]\r\nhooks = false\r\ncodex_hooks = false\r\n",
+        ),
+        (
+            "features = { other = 'x', \"hooks\" = false } # keep\n",
+            "features = { other = 'x', \"hooks\" = true } # keep\n",
+        ),
+        (
+            "features = { other = 'x' }\n",
+            "features = { other = 'x' , hooks = true}\n",
+        ),
+        (
+            "[\"features\"] # header\n# above\n'codex_hooks' = false # legacy explanation\nother = true\n",
+            "[\"features\"] # header\n# above\n'hooks' = true # legacy explanation\nother = true\n",
+        ),
+        (
+            "[features] # header\ncodex_hooks = false # preserve explanation\nhooks = false # preserve hook\nother = true\n",
+            "[features] # header\n# preserve explanation\nhooks = true # preserve hook\nother = true\n",
+        ),
+        (
+            "features = { codex_hooks = false, hooks = false, other = 2 }\n",
+            "features = {  hooks = true, other = 2 }\n",
+        ),
+        (
+            "features = { hooks = true, codex_hooks = false }\n",
+            "features = { hooks = true }\n",
+        ),
+        (
+            "[features.other]\nvalue = 1\n",
+            "[features.other]\nvalue = 1\n[features]\nhooks = true\n",
+        ),
+        (
+            "[features] # header\nother = true\n",
+            "[features] # header\nhooks = true\nother = true\n",
+        ),
+        (
+            "features . 'codex_hooks' = false # retained\nmodel = 'x'\n",
+            "features . 'hooks' = true # retained\nmodel = 'x'\n",
+        ),
+        (
+            "features.hooks = false # keep\nother = \"features.hooks = false\"\n",
+            "features.hooks = true # keep\nother = \"features.hooks = false\"\n",
+        ),
+        ("features = {}\n", "features = {hooks = true}\n"),
+    ];
+    for (original, expected) in fixtures {
+        let updated = super::codex_config::with_hooks(original).unwrap();
+        assert_eq!(updated, expected);
+        assert!(toml::from_str::<toml::Value>(&updated).is_ok());
+        assert!(super::codex_config::hooks_enabled(&updated));
+        assert_eq!(super::codex_config::with_hooks(&updated).unwrap(), updated);
+    }
+}
+
+#[test]
+fn codex_config_rejects_invalid_and_unsafe_feature_values() {
+    for original in [
+        "features.other = true\n[features]\nhooks = true\n",
+        "[features\nhooks = true\n",
+        "features = 'not a table'\n",
+        "[features]\nhooks = 'false'\n",
+        "[features]\ncodex_hooks = [false]\n",
+    ] {
+        assert!(super::codex_config::with_hooks(original).is_err());
+        assert!(!super::codex_config::hooks_enabled(original));
+    }
+}
+
+#[test]
+fn codex_install_preflight_and_backup_failure_leave_all_existing_files_unchanged() {
+    let base = unique_base_without_clearing_env();
+    fs::create_dir_all(&base).unwrap();
+    let config = base.join("config.toml");
+    let hooks = base.join("hooks.json");
+    let asset = base.join(CODEX_HOOK_INSTALL_NAME);
+    let hooks_original = "{\"hooks\":{\"Stop\":[{\"hooks\":[]}]}}";
+    fs::write(&hooks, hooks_original).unwrap();
+    fs::write(&asset, "old asset").unwrap();
+
+    let invalid = "features.foo = true\n[features]\nhooks = true\n";
+    fs::write(&config, invalid).unwrap();
+    assert!(install_codex_at(&base, |_, _| panic!("invalid input must not be backed up")).is_err());
+    assert_eq!(fs::read_to_string(&config).unwrap(), invalid);
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), hooks_original);
+    assert_eq!(fs::read_to_string(&asset).unwrap(), "old asset");
+
+    let valid = "features.foo = true\n";
+    fs::write(&config, valid).unwrap();
+    let error = install_codex_at(&base, |_, _| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "injected backup failure",
+        ))
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("original not changed"));
+    assert_eq!(fs::read_to_string(&config).unwrap(), valid);
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), hooks_original);
+    assert_eq!(fs::read_to_string(&asset).unwrap(), "old asset");
+
+    let mut backup_attempts = 0;
+    let error = install_codex_at(&base, |_, _| {
+        backup_attempts += 1;
+        if backup_attempts == 2 {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "second backup failed",
+            ))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert_eq!(backup_attempts, 2);
+    assert!(error.to_string().contains("original not changed"));
+    assert_eq!(fs::read_to_string(&config).unwrap(), valid);
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), hooks_original);
+    assert_eq!(fs::read_to_string(&asset).unwrap(), "old asset");
+
+    let external = "features.external = true\n";
+    let error = install_codex_at(&base, |path, _| {
+        if path == config.as_path() {
+            fs::write(path, external)?;
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("changed during preflight"));
+    assert_eq!(fs::read_to_string(&config).unwrap(), external);
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), hooks_original);
+    assert_eq!(fs::read_to_string(&asset).unwrap(), "old asset");
+    fs::write(&config, valid).unwrap();
+
+    fs::write(&hooks, "{invalid").unwrap();
+    assert!(install_codex_at(&base, |_, _| panic!("invalid hooks must not be backed up")).is_err());
+    assert_eq!(fs::read_to_string(&config).unwrap(), valid);
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), "{invalid");
+    assert_eq!(fs::read_to_string(&asset).unwrap(), "old asset");
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn codex_install_retains_a_private_exact_backup_and_is_idempotent() {
+    let base = unique_base_without_clearing_env();
+    fs::create_dir_all(&base).unwrap();
+    let original = "# keep\r\nfeatures.foo = true\r\n";
+    fs::write(base.join("config.toml"), original).unwrap();
+    let command = hook_command(&base.join(CODEX_HOOK_INSTALL_NAME), Some("session"));
+    let original_hooks = json!({
+        "hooks": {
+            "Stop": [{"hooks": []}],
+            "SessionStart": [{
+                "matcher": "manual",
+                "note": "keep",
+                "hooks": [{"type": "command", "command": command, "timeout": 10}]
+            }]
+        }
+    })
+    .to_string();
+    fs::write(base.join("hooks.json"), &original_hooks).unwrap();
+
+    let installed = install_codex_at(&base, super::codex_config::backup).unwrap();
+    let updated = fs::read_to_string(&installed.config_path).unwrap();
+    let hooks: Value =
+        serde_json::from_str(&fs::read_to_string(&installed.hooks_path).unwrap()).unwrap();
+    assert!(super::codex_config::hooks_enabled(&updated));
+    assert_eq!(hooks["hooks"]["Stop"][0]["hooks"], json!([]));
+    assert_eq!(hooks["hooks"]["SessionStart"][0]["note"], "keep");
+    assert_eq!(hooks["hooks"]["SessionStart"][0]["hooks"], json!([]));
+    let backups = fs::read_dir(&base)
+        .unwrap()
+        .map(Result::unwrap)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".herdr-codex-")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(backups.len(), 2);
+    let config_backup = backups
+        .iter()
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".herdr-codex-config.toml-")
+        })
+        .unwrap();
+    let hooks_backup = backups
+        .iter()
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".herdr-codex-hooks.json-")
+        })
+        .unwrap();
+    assert_eq!(fs::read(config_backup).unwrap(), original.as_bytes());
+    assert_eq!(fs::read(hooks_backup).unwrap(), original_hooks.as_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for backup in &backups {
+            assert_eq!(
+                fs::metadata(backup).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+    }
+    install_codex_at(&base, super::codex_config::backup).unwrap();
+    assert_eq!(fs::read_to_string(&installed.config_path).unwrap(), updated);
+    assert_eq!(
+        fs::read_dir(&base)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".herdr-codex-"))
+            .count(),
+        2
+    );
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn codex_status_requires_valid_enabled_config_and_unconditional_session_hook() {
+    let base = unique_base_without_clearing_env();
+    fs::create_dir_all(&base).unwrap();
+    let hook_path = base.join(CODEX_HOOK_INSTALL_NAME);
+    fs::write(&hook_path, CODEX_HOOK_ASSET).unwrap();
+    let status = || {
+        integration_status_at(
+            crate::api::schema::IntegrationTarget::Codex,
+            hook_path.clone(),
+            CODEX_INTEGRATION_VERSION,
+        )
+        .state
+    };
+    assert_eq!(status(), IntegrationStatusKind::Outdated);
+    let config = base.join("config.toml");
+    let hooks_path = base.join("hooks.json");
+    fs::write(&config, "features.hooks = true\n").unwrap();
+    fs::write(&hooks_path, "{}").unwrap();
+    assert_eq!(status(), IntegrationStatusKind::Outdated);
+    let command = hook_command(&hook_path, Some("session"));
+    let hook = json!({"type": "command", "command": command, "timeout": 10});
+    fs::write(
+        &hooks_path,
+        json!({"hooks": {"SessionStart": [{"matcher": "startup", "hooks": [hook.clone()]}]}})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(status(), IntegrationStatusKind::Outdated);
+    fs::write(
+        &hooks_path,
+        json!({"hooks": {"SessionStart": [{"hooks": [hook]}]}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(status(), IntegrationStatusKind::Current);
+    let duplicate = json!({"type": "command", "command": hook_command(&hook_path, Some("session")), "timeout": 10});
+    fs::write(
+        &hooks_path,
+        json!({"hooks": {"SessionStart": [{"hooks": [duplicate.clone(), duplicate]}]}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(status(), IntegrationStatusKind::Outdated);
+    let legacy = json!({"type": "command", "command": hook_command(&hook_path, Some("idle")), "timeout": 10});
+    let current = json!({"type": "command", "command": hook_command(&hook_path, Some("session")), "timeout": 10});
+    fs::write(
+        &hooks_path,
+        json!({"hooks": {"SessionStart": [{"hooks": [current, legacy]}]}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(status(), IntegrationStatusKind::Outdated);
+    install_codex_at(&base, super::codex_config::backup).unwrap();
+    assert_eq!(status(), IntegrationStatusKind::Current);
+    for invalid in [
+        "features.hooks = false\n",
+        "[profiles.work.features]\nhooks = true\n",
+        "features.hooks = true\n[features]\nhooks = true\n",
+        "[features]\nhooks = true\ncodex_hooks = false\n",
+        "profile = 'work'\n[features]\nhooks = true\n[profiles.work.features]\nhooks = false\n",
+    ] {
+        fs::write(&config, invalid).unwrap();
+        assert_eq!(status(), IntegrationStatusKind::Outdated);
+    }
+    fs::write(&config, "features = { hooks = true }\n").unwrap();
+    fs::write(&hooks_path, "{invalid").unwrap();
+    assert_eq!(status(), IntegrationStatusKind::Outdated);
+    install_codex_at(&base, super::codex_config::backup).unwrap_err();
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn codex_install_rejects_asset_aliasing_config() {
+    let base = unique_base_without_clearing_env();
+    fs::create_dir_all(&base).unwrap();
+    let config = base.join("config.toml");
+    let asset = base.join(CODEX_HOOK_INSTALL_NAME);
+    let original = "features.other = true\n";
+    fs::write(&config, original).unwrap();
+    if super::test_support::symlink_file(&config, &asset) {
+        assert!(install_codex_at(&base, super::codex_config::backup).is_err());
+        assert_eq!(fs::read_to_string(&config).unwrap(), original);
+        assert!(!base.join("hooks.json").exists());
+    }
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
 fn install_codex_writes_hook_and_updates_hooks_and_config() {
     let _lock = integration_env_lock();
     let base = unique_base();

@@ -6,6 +6,14 @@ pub(super) const DEFAULT_DOCK_WIDTH: u16 = 28;
 pub(super) const MIN_DOCK_WIDTH: u16 = 12;
 pub(super) const MAX_DOCK_WIDTH: u16 = 80;
 pub(super) const MIN_DOCK_MAIN_WIDTH: u16 = 16;
+pub(super) const DEFAULT_PORTS_WIDTH: u16 = 28;
+pub(super) const MIN_PORTS_WIDTH: u16 = 12;
+pub(super) const MAX_PORTS_WIDTH: u16 = 80;
+pub(super) const PORTS_DIVIDER_WIDTH: u16 = 3;
+pub(super) const DEFAULT_NOTES_WIDTH: u16 = 36;
+pub(super) const MIN_NOTES_WIDTH: u16 = 16;
+pub(super) const NOTES_DIVIDER_WIDTH: u16 = 3;
+pub(super) const MIN_NOTES_MAIN_WIDTH: u16 = 16;
 const ENDPOINT_ERROR_TIMEOUT_SECS: u64 = 5;
 
 pub(super) fn suppress_upstream_update_presentation(snapshot: &mut ClientShellSnapshot) {
@@ -69,6 +77,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) redraw_on_focus_gained: bool,
     pub(super) switch_ascii_input_source_in_prefix: bool,
     pub(super) local_config_path: std::path::PathBuf,
+    /// The socket selected for the initial client connection.
+    pub(super) connected_socket_path: Option<std::path::PathBuf>,
     pub(super) preferences_path: Option<std::path::PathBuf>,
     pub(super) preferences: preferences::ClientChromePreferences,
     pub(super) startup_config_diagnostic: Option<String>,
@@ -85,6 +95,11 @@ pub(super) struct ClientShellLayout {
     pub pane_surface: Rect,
     pub dock_divider: Rect,
     pub dock_surface: Rect,
+    pub ports: Rect,
+    pub ports_divider: Rect,
+    pub ports_overlay: bool,
+    pub notes: Rect,
+    pub notes_divider: Rect,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +131,7 @@ pub(super) enum HoverControl {
     EmptyWorkspaceAction,
     NewTab,
     Tab(usize),
+    NotesLauncher,
 }
 
 #[derive(Default)]
@@ -145,6 +161,11 @@ pub(super) struct ShellHitMap {
     pub(super) sidebar_toggle: Rect,
     pub(super) dock_divider: Rect,
     pub(super) dock_surface: Rect,
+    pub(super) ports_sidebar: ports::Hits,
+    pub(super) ports_divider: Rect,
+    pub(super) notes: Rect,
+    pub(super) notes_divider: Rect,
+    pub(super) notes_launcher: Rect,
     pub(super) new_workspace: Rect,
     pub(super) empty_workspace_action: Rect,
     pub(super) new_tab: Rect,
@@ -158,9 +179,11 @@ pub(super) struct ShellHitMap {
     pub(super) notification_toast: Rect,
     pub(super) global_menu_rows: Vec<(Rect, usize)>,
     pub(super) context_menu_rows: Vec<(Rect, usize)>,
+    pub(super) context_menu_separators: Vec<Rect>,
     pub(super) overlay_primary: Rect,
     pub(super) overlay_clear: Rect,
     pub(super) overlay_cancel: Rect,
+    pub(super) ports: ports::Hits,
     pub(super) navigator_popup: Rect,
     pub(super) navigator_search: Rect,
     pub(super) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
@@ -249,6 +272,13 @@ pub(super) enum ClientChromeDrag {
     SidebarWidth,
     SidebarSection(usize),
     DockWidth,
+    PortsWidth {
+        grab_offset: u16,
+        start_column: u16,
+    },
+    NotesWidth {
+        grab_offset: u16,
+    },
     WorkspaceScrollbar {
         grab_row_offset: u16,
     },
@@ -306,6 +336,12 @@ pub(crate) enum ClientShellAction {
         boot_id: String,
         request: Box<crate::api::schema::Request>,
     },
+    Shutdown {
+        endpoint_id: ClientEndpointId,
+        generation: u64,
+        boot_id: String,
+        request: Box<crate::api::schema::Request>,
+    },
     ClipboardWrite(Vec<u8>),
     OpenSafeWebUrl(String),
     PreviewFileLink {
@@ -350,6 +386,7 @@ pub(super) enum ClientShellOverlayKind {
     ReleaseNotes,
     Rename,
     ConfirmClose,
+    ConfirmShutdown,
     Help,
     Navigator,
     WorktreeCreate,
@@ -358,6 +395,7 @@ pub(super) enum ClientShellOverlayKind {
     ContextMenu,
     GlobalMenu,
     Settings,
+    Ports,
 }
 
 #[derive(Debug)]
@@ -447,6 +485,17 @@ pub(super) struct ClientHelpOverlay {
 #[derive(Debug)]
 pub(super) struct ClientGlobalMenuOverlay {
     pub(super) highlighted: usize,
+    pub(super) first_visible: usize,
+}
+
+#[derive(Debug)]
+pub(super) struct ClientShutdownConfirmation {
+    pub(super) endpoint_id: ClientEndpointId,
+    pub(super) generation: u64,
+    pub(super) boot_id: String,
+    pub(super) host: String,
+    pub(super) session: String,
+    pub(super) shutdown_selected: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -618,6 +667,13 @@ pub(in crate::client) struct StagedPaneImage {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoteScopeTarget {
+    Global,
+    Workspace,
+    Tab,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClientContextMenuAction {
     Rename,
     Close,
@@ -646,6 +702,9 @@ pub(super) enum ClientContextMenuAction {
     Details,
     CopyId,
     CopyCommand,
+    NoteOpen(NoteScopeTarget),
+    NoteAppendSelection(NoteScopeTarget, bool),
+    NoteHide,
     Choose(usize),
     NewSession,
     PoolAttach,
@@ -674,7 +733,16 @@ pub(super) enum ClientContextMenuTarget {
         can_attach: bool,
         can_terminate: bool,
     },
+    Notes {
+        endpoint: ClientEndpointId,
+        boot: String,
+        generation: Option<u64>,
+        workspace_id: String,
+        tab_id: String,
+        visible: bool,
+    },
     Workspace {
+        endpoint: ClientEndpointId,
         workspace_id: String,
         sidebar: Option<sections::Item>,
         organize: Option<Box<organization::Menu>>,
@@ -685,18 +753,23 @@ pub(super) enum ClientContextMenuTarget {
         collapsed: bool,
     },
     Tab {
+        endpoint: ClientEndpointId,
         organize: Option<Box<organization::Menu>>,
         tab_id: String,
         workspace_id: String,
     },
     Pane {
+        endpoint: ClientEndpointId,
         pane_id: String,
         workspace_id: String,
+        tab_id: String,
         source_pane_id: Option<String>,
         organize: Option<Box<organization::Menu>>,
         has_manual_label: bool,
         staged_image: Option<u64>,
         right_click_passthrough: bool,
+        right_click_label: String,
+        has_selection: bool,
     },
 }
 
@@ -711,6 +784,14 @@ pub(super) struct ClientContextMenuOverlay {
 pub(super) struct ClientContextMenuItem<'a> {
     pub(super) label: &'a str,
     pub(super) action: ClientContextMenuAction,
+}
+
+pub(super) enum ClientContextMenuLayoutRow<'a> {
+    Item {
+        item: ClientContextMenuItem<'a>,
+        index: usize,
+    },
+    Separator,
 }
 
 #[derive(Debug)]
@@ -736,6 +817,7 @@ pub(super) enum ClientShellOverlay {
     ReleaseNotes(crate::app::state::ReleaseNotesState),
     Rename(ClientRenameOverlay),
     ConfirmClose(ClientConfirmCloseOverlay),
+    ConfirmShutdown(ClientShutdownConfirmation),
     Help(ClientHelpOverlay),
     Navigator(ClientNavigatorOverlay),
     WorktreeCreate(ClientWorktreeCreateOverlay),
@@ -744,6 +826,7 @@ pub(super) enum ClientShellOverlay {
     ContextMenu(ClientContextMenuOverlay),
     GlobalMenu(ClientGlobalMenuOverlay),
     Settings(ClientSettingsOverlay),
+    Ports,
 }
 
 impl ClientShellOverlay {
@@ -754,6 +837,7 @@ impl ClientShellOverlay {
             Self::ReleaseNotes(_) => ClientShellOverlayKind::ReleaseNotes,
             Self::Rename(_) => ClientShellOverlayKind::Rename,
             Self::ConfirmClose(_) => ClientShellOverlayKind::ConfirmClose,
+            Self::ConfirmShutdown(_) => ClientShellOverlayKind::ConfirmShutdown,
             Self::Help(_) => ClientShellOverlayKind::Help,
             Self::Navigator(_) => ClientShellOverlayKind::Navigator,
             Self::WorktreeCreate(_) => ClientShellOverlayKind::WorktreeCreate,
@@ -762,6 +846,7 @@ impl ClientShellOverlay {
             Self::ContextMenu(_) => ClientShellOverlayKind::ContextMenu,
             Self::GlobalMenu(_) => ClientShellOverlayKind::GlobalMenu,
             Self::Settings(_) => ClientShellOverlayKind::Settings,
+            Self::Ports => ClientShellOverlayKind::Ports,
         }
     }
 }
@@ -832,6 +917,11 @@ pub(super) enum PendingEndpointKind {
         repeat: bool,
         generation: u64,
         session_generation: u64,
+    },
+    NoteSelection {
+        scope: crate::protocol::files::notes::Scope,
+        todo: bool,
+        endpoint: ClientEndpointId,
     },
 }
 
@@ -924,6 +1014,7 @@ pub(super) struct ClientInputContext {
     pub(super) popup_terminal_id: Option<String>,
     pub(super) popup_pending: bool,
     pub(super) dock_instance_id: Option<String>,
+    pub(super) ports_focused: bool,
     pub(super) preview_generation: Option<u64>,
     pub(super) retained_selection: bool,
 }
@@ -1036,6 +1127,8 @@ pub(crate) struct ClientShellState {
     pub(in crate::client) staged_image: Option<StagedPaneImage>,
     pub(super) dock_available: bool,
     pub(super) terminal_link: Option<terminal_link::PendingLink>,
+    pub(super) notes: notes::Panel,
+    pub(super) notes_layout_resize_pending: bool,
     pub(super) reader_route: file_preview::ReaderRoute,
     pub(super) file_preview: Option<file_preview::FilePreview>,
     pub(super) preview_worker: preview_worker::PreviewWorker,
@@ -1048,6 +1141,8 @@ pub(crate) struct ClientShellState {
     pub(super) dock_visible: bool,
     pub(super) activity_width: u16,
     pub(super) dock_width: u16,
+    pub(super) ports_width: u16,
+    pub(super) ports_allow_compact: bool,
     pub(super) dock_focused: bool,
     pub(super) dock_focus_when_ready: bool,
     pub(super) dock_instance_id: Option<String>,
@@ -1105,6 +1200,8 @@ pub(crate) struct ClientShellState {
     pub(super) pending_workspace_highlight: Option<PendingWorkspaceHighlight>,
     pub(super) reveal_navigation_workspace: bool,
     pub(super) overlay: Option<ClientShellOverlay>,
+    pub(super) shutdown_mouse_press: bool,
+    pub(super) ports: ports::Ports,
     pub(super) previous_pane_id: Option<String>,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
     pub(super) link_hover: Option<super::link_hover::LinkHover>,
@@ -1232,7 +1329,8 @@ impl ClientShellState {
                 .or_default()
                 .extend(saved.collapsed_groups);
         }
-        Self {
+        let local = local_endpoint(config.connected_socket_path.as_deref());
+        let mut state = Self {
             machine_diagnostics: Default::default(),
             config,
             snapshot: None,
@@ -1249,6 +1347,8 @@ impl ClientShellState {
             staged_image: None,
             dock_available: false,
             terminal_link: None,
+            notes: Default::default(),
+            notes_layout_resize_pending: false,
             reader_route: Default::default(),
             file_preview: None,
             preview_worker: Default::default(),
@@ -1267,6 +1367,11 @@ impl ClientShellState {
                 .dock_width
                 .unwrap_or(DEFAULT_DOCK_WIDTH)
                 .clamp(MIN_DOCK_WIDTH, MAX_DOCK_WIDTH),
+            ports_width: preferences
+                .ports_width
+                .unwrap_or(DEFAULT_PORTS_WIDTH)
+                .clamp(MIN_PORTS_WIDTH, MAX_PORTS_WIDTH),
+            ports_allow_compact: false,
             dock_focused: false,
             dock_focus_when_ready: false,
             dock_instance_id: None,
@@ -1316,7 +1421,7 @@ impl ClientShellState {
             selection_repaint_deadline: None,
             agent_motion: Default::default(),
             hits: ShellHitMap::default(),
-            endpoints: vec![local_endpoint()],
+            endpoints: vec![local],
             active_endpoint_id: ClientEndpointId::Local,
             collapsed_endpoints: HashSet::new(),
             mode: ClientShellMode::Terminal,
@@ -1324,6 +1429,8 @@ impl ClientShellState {
             pending_workspace_highlight: None,
             reveal_navigation_workspace: false,
             overlay,
+            shutdown_mouse_press: false,
+            ports: ports::Ports::from_process(),
             previous_pane_id: None,
             pane_mouse_gesture: None,
             link_hover: None,
@@ -1375,7 +1482,9 @@ impl ClientShellState {
             endpoint_error: None,
             endpoint_error_deadline: None,
             dismissed_product_announcement: None,
-        }
+        };
+        state.notes.bind(&state.active_endpoint_id);
+        state
     }
 
     pub(super) fn resume_mobile_switcher_if_ready(&mut self) -> bool {
@@ -1495,7 +1604,91 @@ impl ClientShellState {
             layout.sidebar = layout.activity;
             layout.activity = Rect::default();
         }
+        self.layout_ports(&mut layout);
+        self.layout_notes(&mut layout);
+        self.layout_compact_ports(&mut layout);
         layout
+    }
+
+    fn layout_notes(&self, layout: &mut ClientShellLayout) {
+        if !self.notes.visible || layout.pane_surface.is_empty() {
+            return;
+        }
+        let main = if !layout.tab_bar.is_empty() {
+            match self.config.tab_bar_position {
+                TabBarPositionConfig::Top => Rect::new(
+                    layout.tab_bar.x,
+                    layout.tab_bar.y,
+                    layout.tab_bar.width,
+                    layout
+                        .tab_bar
+                        .height
+                        .saturating_add(layout.pane_surface.height),
+                ),
+                TabBarPositionConfig::Bottom => Rect::new(
+                    layout.pane_surface.x,
+                    layout.pane_surface.y,
+                    layout.pane_surface.width,
+                    layout
+                        .pane_surface
+                        .height
+                        .saturating_add(layout.tab_bar.height),
+                ),
+            }
+        } else {
+            layout.pane_surface
+        };
+        if main.width == 0 || main.height == 0 {
+            return;
+        }
+        let panel_width = if self.notes.zoom {
+            main.width
+        } else {
+            let desired = if self.notes.width == 0 {
+                DEFAULT_NOTES_WIDTH
+            } else {
+                self.notes.width
+            };
+            let max_panel = main
+                .width
+                .saturating_sub(MIN_NOTES_MAIN_WIDTH + NOTES_DIVIDER_WIDTH);
+            if max_panel < 8 {
+                return;
+            }
+            desired.max(MIN_NOTES_WIDTH.min(max_panel)).min(max_panel)
+        };
+
+        // Leave enough room for the panel tabs, actions and an editor body.
+        if !layout.tab_bar.is_empty() && layout.pane_surface.height >= 6 {
+            if self.config.tab_bar_position == TabBarPositionConfig::Top {
+                layout.pane_surface.y = layout.pane_surface.y.saturating_add(1);
+            }
+            layout.pane_surface.height -= 1;
+        }
+        if self.notes.zoom {
+            layout.notes = Rect::new(
+                main.x,
+                layout.pane_surface.y,
+                panel_width,
+                layout.pane_surface.height,
+            );
+            layout.pane_surface.width = 0;
+            return;
+        }
+        let panel_x = main.right().saturating_sub(panel_width);
+        let notes_y = layout.pane_surface.y;
+        let notes_height = layout.pane_surface.height;
+        layout.pane_surface.width = layout
+            .pane_surface
+            .width
+            .saturating_sub(panel_width.saturating_add(NOTES_DIVIDER_WIDTH));
+        layout.notes_divider = Rect::new(
+            panel_x.saturating_sub(NOTES_DIVIDER_WIDTH),
+            notes_y,
+            NOTES_DIVIDER_WIDTH,
+            notes_height,
+        );
+        layout.notes = Rect::new(panel_x, notes_y, panel_width, notes_height);
     }
 
     pub(crate) fn surface_size(&self, cols: u16, rows: u16) -> ClientSurfaceSize {
@@ -1515,6 +1708,9 @@ impl ClientShellState {
     }
 
     pub(super) fn reset_endpoint_projection(&mut self) {
+        self.notes.bind(&self.active_endpoint_id);
+        self.notes.focused = false;
+        self.notes_layout_resize_pending = false;
         self.clear_file_preview();
         self.hits = ShellHitMap::default();
         self.pane_surface = None;
@@ -1587,6 +1783,7 @@ impl ClientShellState {
         mut snapshot: Box<ClientShellSnapshot>,
         generation: Option<u64>,
     ) {
+        self.notes.bind(&self.active_endpoint_id);
         suppress_upstream_update_presentation(&mut snapshot);
         snapshot
             .commands
@@ -1599,6 +1796,9 @@ impl ClientShellState {
         let endpoint_boot_changed =
             self.snapshot.is_some() && self.graphics.scope() != graphics_scope;
         let generation_changed = self.active_snapshot_generation != generation;
+        if generation_changed || endpoint_boot_changed {
+            self.cancel_shutdown_confirmation();
+        }
         if !endpoint_boot_changed
             && !generation_changed
             && self.snapshot.as_ref().is_some_and(|current| {
@@ -2202,9 +2402,12 @@ impl ClientShellState {
     }
 
     pub(crate) fn tick_endpoint_error(&mut self, now: std::time::Instant) -> bool {
+        let ports_changed = self.poll_ports(now);
         if self.endpoint_error.is_none() {
             self.endpoint_error_deadline = None;
-            return false;
+            return ports_changed
+                && (self.ports_sidebar_present()
+                    || matches!(self.overlay, Some(ClientShellOverlay::Ports)));
         }
         if self
             .endpoint_error_deadline
@@ -2214,7 +2417,9 @@ impl ClientShellState {
             self.endpoint_error_deadline = None;
             return true;
         }
-        false
+        ports_changed
+            && (self.ports_sidebar_present()
+                || matches!(self.overlay, Some(ClientShellOverlay::Ports)))
     }
 
     pub(crate) fn timer_delay(&self, now: std::time::Instant) -> std::time::Duration {

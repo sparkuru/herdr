@@ -62,6 +62,8 @@ fn fast_path_blocker(
         Some("client_surface_patch.fallback.mode")
     } else if state.overlay.is_some() || state.file_preview.is_some() {
         Some("client_surface_patch.fallback.overlay")
+    } else if state.compact_ports_visible() {
+        Some("client_surface_patch.fallback.ports_overlay")
     } else if state.endpoint_error.is_some() {
         Some("client_surface_patch.fallback.endpoint_error")
     } else if state.config_diagnostic.is_some() {
@@ -213,7 +215,9 @@ impl ClientShellState {
                         cells: map_patch_cells(&row.cells, terminal_defaults),
                     })
                     .collect(),
-                cursor: if self.dock_is_focused() {
+                cursor: if self.ports_sidebar_input_focused() {
+                    None
+                } else if self.dock_is_focused() {
                     let (cols, rows) = self.last_composed_size.unwrap_or_default();
                     self.dock_cursor(self.layout(cols, rows).dock_surface)
                 } else {

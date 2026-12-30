@@ -12,15 +12,19 @@ pub(super) fn apply_reload(
     host_sgr_pixels_active: &std::sync::atomic::AtomicBool,
     prefix_input_source: &mut impl crate::platform::PrefixInputSource,
 ) -> Result<(), ClientError> {
+    state.finish_cursor_motion();
     let previous_mouse_capture = state.shell_mouse_capture_preference;
     let mut mouse_capture = previous_mouse_capture;
+    let mut animate_host_cursor = state.animate_host_cursor;
     reload_local_client_config(
         &mut state.sound_config,
         &mut state.redraw_on_focus_gained,
         &mut state.draw_host_cursor,
+        &mut animate_host_cursor,
         &mut state.remote_image_paste_key,
         &mut mouse_capture,
     );
+    state.animate_host_cursor = state.attach_escape.is_none() && animate_host_cursor;
     state.shell_mouse_capture_preference = mouse_capture;
     state.direct_mouse_capture_preference = state.attach_escape.is_some() && mouse_capture;
     if state.shell.is_some() && previous_mouse_capture != mouse_capture {
@@ -94,6 +98,7 @@ pub(super) fn reload_local_client_config(
     sound_config: &mut crate::config::SoundConfig,
     redraw_on_focus_gained: &mut bool,
     draw_host_cursor: &mut bool,
+    animate_host_cursor: &mut bool,
     remote_image_paste_key: &mut Option<(
         crossterm::event::KeyCode,
         crossterm::event::KeyModifiers,
@@ -116,6 +121,7 @@ pub(super) fn reload_local_client_config(
                 *sound_config = loaded.config.ui.sound.clone();
                 *redraw_on_focus_gained = loaded.config.ui.redraw_on_focus_gained;
                 *draw_host_cursor = should_draw_host_cursor(loaded.config.ui.host_cursor);
+                *animate_host_cursor = should_animate_host_cursor(loaded.config.ui.host_cursor);
                 *mouse_capture = loaded.config.ui.mouse_capture;
             }
             if !invalid_section("keys") {

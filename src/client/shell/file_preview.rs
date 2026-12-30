@@ -8,6 +8,7 @@ mod document;
 mod encoding;
 mod find;
 mod interaction;
+mod markdown;
 #[cfg(test)]
 mod reader_tests;
 mod route;
@@ -49,11 +50,37 @@ enum Body {
     Animation(preview::animation::Animation),
 }
 
+fn is_markdown_path(path: &str) -> bool {
+    let path = path
+        .rsplit_once(':')
+        .filter(|(_, line)| line.parse::<usize>().is_ok())
+        .map_or(path, |(name, _)| name);
+    let Some(name) = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+    else {
+        return false;
+    };
+    let extension = name
+        .rsplit_once('.')
+        .map_or("", |(_, extension)| extension)
+        .to_ascii_lowercase();
+    matches!(
+        extension.as_str(),
+        "md" | "markdown" | "mdown" | "mkd" | "mdx"
+    )
+}
+
 #[derive(Default)]
 struct Reader {
     doc: Document,
     read_only_reason: Option<String>,
     path: String,
+    embedded: bool,
+    panel_focused: bool,
+    panel_split: bool,
+    panel_title_color: Option<ratatui::style::Color>,
+    note_title_width: usize,
     detected: Option<&'static highlight::Syntax>,
     language: usize,
     colors: Vec<(Range<usize>, ratatui::style::Color)>,
@@ -62,6 +89,8 @@ struct Reader {
     digits: usize,
     target_line: Option<std::ops::RangeInclusive<usize>>,
     target_column: Option<usize>,
+    // Keep the initial link placement across resizes until the user scrolls.
+    link_placement_top: Option<usize>,
     width: u16,
     height: usize,
     starts: Vec<usize>,
@@ -75,10 +104,14 @@ struct Reader {
     click: Option<(std::time::Instant, usize)>,
     hover: Option<Action>,
     close_after_save: bool,
+    panel_file_tab_close: bool,
     confirm_visible: bool,
     column: usize,
     selected: usize,
     goal: Option<usize>,
+    markdown: bool,
+    live_preview: bool,
+    note_line_numbers: bool,
 }
 
 impl Reader {
@@ -111,8 +144,25 @@ impl Reader {
     }
 
     fn recolor(&mut self) {
-        self.detected = highlight::detect(&self.path, &self.doc.current.text);
-        self.colors = highlight::spans(self.syntax(), &self.doc.current.text);
+        self.markdown = self.doc.note || is_markdown_path(&self.path);
+        self.detected = if self.markdown {
+            None
+        } else {
+            highlight::detect(&self.path, &self.doc.current.text)
+        };
+        self.colors = if self.markdown_active() {
+            markdown::source_spans(&self.doc.current.text)
+        } else {
+            highlight::spans(self.syntax(), &self.doc.current.text)
+        };
+    }
+
+    fn markdown_active(&self) -> bool {
+        self.markdown && self.language == 0
+    }
+
+    fn inactive_panel_split(&self) -> bool {
+        self.embedded && self.panel_split && !self.panel_focused
     }
 
     fn linked(
@@ -134,9 +184,9 @@ impl Reader {
                 .nth(n.saturating_sub(1))
                 .map(|(i, _)| start + i)
         });
-        reader.starts[0] = start;
         reader.target_line = Some(start..=end);
         reader.target_column = target;
+        reader.link_placement_top = Some(0);
         reader.doc.current.position(target.unwrap_or(start), false);
         reader.measure();
         Some(reader)
@@ -274,6 +324,14 @@ impl Reader {
         if area.is_empty() {
             return;
         }
+        let linked_target = self
+            .link_placement_top
+            .filter(|&top| top == self.top)
+            .and(self.target_line.as_ref())
+            .map(|line| self.target_column.unwrap_or(*line.start()));
+        if linked_target.is_none() {
+            self.link_placement_top = None;
+        }
         let cursor = self.doc.current.cursor;
         let initial = self.width == 0;
         let resize = self.width != area.width || self.height != usize::from(area.height);
@@ -301,18 +359,31 @@ impl Reader {
             });
             self.drag = None;
         }
-        if keep_cursor {
-            let row = self.row(cursor);
-            self.top = self.top.min(row).max((row + 1).saturating_sub(self.height));
-        }
-        if resize && !initial {
-            self.top = self.top.min(self.max_top());
+        if resize {
+            if let Some(target) = linked_target {
+                // Fill the initial view at EOF; manual scrolling keeps its existing range.
+                self.top = self
+                    .row(target)
+                    .saturating_sub(self.height / 3)
+                    .min(self.starts.len().saturating_sub(self.height));
+            } else {
+                if keep_cursor {
+                    let row = self.row(cursor);
+                    self.top = self.top.min(row).max((row + 1).saturating_sub(self.height));
+                }
+                if !initial {
+                    self.top = self.top.min(self.max_top());
+                }
+            }
         }
         if lines != 0 {
+            self.link_placement_top = None;
             self.top = self
                 .top
                 .saturating_add_signed(lines)
                 .min(self.max_top().max(self.top));
+        } else if linked_target.is_some() {
+            self.link_placement_top = Some(self.top);
         }
     }
 }
@@ -392,11 +463,15 @@ impl FilePreview {
         let style = Style::default().fg(palette.text).bg(palette.panel_bg);
         let muted = style.fg(palette.overlay1);
         if let Body::Text(reader) = &self.body {
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(muted)
-                .style(style)
-                .render(bounds, &mut buffer);
+            if reader.embedded {
+                buffer.set_style(bounds, style);
+            } else {
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(muted)
+                    .style(style)
+                    .render(bounds, &mut buffer);
+            }
             reader.paint(&mut buffer, bounds, palette, &self.title);
             return FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
         }
@@ -498,17 +573,37 @@ impl ClientShellState {
         line: Option<usize>,
         column: Option<usize>,
     ) {
-        let body = Reader::linked(&title, text, line, column)
+        let body = Self::linked_body(&title, text, line, column);
+        self.show_link_body(title, body);
+    }
+
+    pub(crate) fn show_link_text_with_display_title(
+        &mut self,
+        path: &str,
+        title: String,
+        text: String,
+        line: Option<usize>,
+        column: Option<usize>,
+    ) {
+        let body = Self::linked_body(path, text, line, column);
+        self.show_link_body(title, body);
+    }
+
+    fn linked_body(path: &str, text: String, line: Option<usize>, column: Option<usize>) -> Body {
+        Reader::linked(path, text, line, column)
             .map(Box::new)
             .map(Body::Text)
-            .unwrap_or_else(|| Body::Message("Line outside available preview".into()));
-        self.show_link_body(title, body);
+            .unwrap_or_else(|| Body::Message("Line outside available preview".into()))
     }
 
     /// The connection must also be a native local provider. Direct SSH
     /// sessions share the default endpoint id with local sessions.
     pub(crate) fn show_link_image(&mut self, path: String) {
         if self.document_dirty() {
+            return;
+        }
+        if crate::app::actions::file_link::is_relative(&path) {
+            self.show_link_message(path, "Expected an absolute image path".into());
             return;
         }
         if self.active_endpoint_id != ClientEndpointId::Local {
@@ -685,7 +780,146 @@ impl ClientShellState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::{KeyModifiers, MouseButton};
     use ratatui::style::Color;
+
+    fn numbered_lines(count: usize) -> String {
+        (1..=count)
+            .map(|line| format!("line {line:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn terminal_link_short_document_shows_all_lines_and_marks_target() {
+        let mut reader = Reader::linked("doc.md", numbered_lines(10), Some(9), Some(3)).unwrap();
+        let bounds = Rect::new(0, 0, 64, 14);
+        let layout = reader.layout(bounds);
+        reader.scroll(layout.body, 0);
+        assert_eq!(reader.top, 0);
+        assert_eq!(reader.starts.len(), 10);
+        assert_eq!(reader.doc.line(reader.doc.current.cursor), 8);
+
+        let palette = Palette::catppuccin();
+        let mut buf = Buffer::empty(bounds);
+        reader.paint(&mut buf, bounds, &palette, "doc.md");
+        let row = |y| {
+            (0..7)
+                .map(|x| buf[(layout.body.x + x, layout.body.y + y)].symbol())
+                .collect::<String>()
+        };
+        assert_eq!(row(0), "line 01");
+        assert_eq!(row(9), "line 10");
+        assert_eq!(buf[(layout.body.x, layout.body.y + 8)].bg, palette.surface1);
+        assert_eq!(buf[(layout.body.x + 2, layout.body.y + 8)].symbol(), "n");
+        assert!(buf[(layout.body.x + 2, layout.body.y + 8)]
+            .modifier
+            .contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn terminal_link_long_document_places_target_with_context_and_fills_end() {
+        let area = Rect::new(0, 0, 32, 12);
+        for (line, expected_top) in [(1, 0), (30, 25), (60, 48)] {
+            let mut reader =
+                Reader::linked("long.rs", numbered_lines(60), Some(line), None).unwrap();
+            reader.scroll(area, 0);
+            assert_eq!(reader.top, expected_top);
+            let target_row = reader.row(reader.doc.current.cursor);
+            assert_eq!(target_row, line - 1);
+            assert!((reader.top..reader.top + reader.height).contains(&target_row));
+            if line == 60 {
+                assert_eq!(reader.top + reader.height, reader.starts.len());
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_link_reflows_wrapped_unicode_target_and_short_resize() {
+        let text = format!(
+            "{}12345678文界 after\n{}",
+            "head\n".repeat(20),
+            "tail\n".repeat(20)
+        );
+        let mut reader = Reader::linked("doc.md", text, Some(21), Some(10)).unwrap();
+        let target = reader.target_column.unwrap();
+        assert!(reader.doc.current.text[target..].starts_with('界'));
+        for area in [
+            Rect::new(0, 0, 8, 6),
+            Rect::new(0, 0, 12, 6),
+            Rect::new(0, 0, 12, 9),
+            Rect::new(0, 0, 8, 9),
+        ] {
+            reader.scroll(area, 0);
+            let row = reader.row(target);
+            assert_eq!(row - reader.top, usize::from(area.height) / 3);
+            assert!(reader.target_line.as_ref().unwrap().contains(&target));
+            let mut column = None;
+            reader.visit_row(reader.starts[row], |pos, col, _| {
+                if pos == target {
+                    column = Some(col as u16);
+                }
+            });
+            let mut buf = Buffer::empty(Rect::new(0, 0, area.width, 1));
+            reader.draw_row(reader.starts[row], &mut buf, 0, 0, Style::default());
+            let column = column.unwrap();
+            assert_eq!(buf[(column, 0)].symbol(), "界");
+            assert!(buf[(column, 0)].modifier.contains(Modifier::REVERSED));
+        }
+        reader.scroll(Rect::new(0, 0, 40, 60), 0);
+        assert_eq!(reader.top, 0);
+        assert!(reader.starts.len() <= reader.height);
+    }
+
+    #[test]
+    fn terminal_link_manual_wheel_and_scrollbar_survive_resize() {
+        let bounds = Rect::new(0, 0, 72, 12);
+        for wheel in [true, false] {
+            let mut reader = Reader::linked("long.rs", numbered_lines(60), Some(40), None).unwrap();
+            let layout = reader.layout(bounds);
+            reader.scroll(layout.body, 0);
+            let initial = reader.top;
+            let event = MouseEvent {
+                kind: if wheel {
+                    MouseEventKind::ScrollUp
+                } else {
+                    MouseEventKind::Down(MouseButton::Left)
+                },
+                column: if wheel { layout.body.x } else { layout.bar.x },
+                row: if wheel {
+                    layout.body.y
+                } else {
+                    layout.bar.y + 1
+                },
+                modifiers: KeyModifiers::empty(),
+            };
+            let _ = reader.mouse(bounds, event, 10);
+            if !wheel {
+                let _ = reader.mouse(
+                    bounds,
+                    MouseEvent {
+                        kind: MouseEventKind::Up(MouseButton::Left),
+                        column: layout.bar.x,
+                        row: layout.bar.y + 1,
+                        modifiers: KeyModifiers::empty(),
+                    },
+                    10,
+                );
+            }
+            assert!(reader.top < initial);
+            let anchor = reader.starts[reader.top];
+            let resized = Rect::new(0, 0, 50, 15);
+            let resized_layout = reader.layout(resized);
+            reader.scroll(resized_layout.body, 0);
+            assert_eq!(reader.starts[reader.top], anchor);
+
+            reader.scroll(resized_layout.body, 1000);
+            assert_eq!(reader.top, reader.max_top());
+            assert_eq!(reader.starts.len() - 1 - reader.top, reader.height / 2);
+            reader.scroll(resized_layout.body, -1000);
+            assert_eq!(reader.top, 0);
+        }
+    }
 
     #[test]
     fn terminal_link_anchor_marks_wrapped_unicode_and_preserves_scroll_back() {

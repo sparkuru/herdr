@@ -470,6 +470,9 @@ impl HeadlessServer {
     /// close client connections, remove socket files, and clean up.
     pub(super) async fn complete_shutdown(&mut self) -> io::Result<()> {
         info!("completing server shutdown");
+        // Stop note intake and drain accepted work before clients are told the
+        // server is gone or another server can open the same note store.
+        self.notes_queue.finish();
         self.reject_late_client_connections().await;
 
         // Send ServerShutdown to all remaining clients.

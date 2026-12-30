@@ -1,0 +1,13 @@
+{
+  "history": [
+    {
+      "time": "2026-12-29T06:50:35.315992+00:00",
+      "task": "12-28-backlog-scope",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "设计评审完成。review.md 按 A/main、A/do、B/main 推演位置与唯一性，核对 WorkspaceStateIdentity、TabSnapshot、文件保存和安全插回，非运行时验收。"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "id": "sidebar-ports",
+  "name": "sidebar-ports",
+  "title": "左侧 Ports 主动配置 SSH 转发",
+  "description": "与 HERDR 和 WORKSPACE 并列，复用 SSH 本地端口转发并提供主动配置和管理",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P2",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-30",
+  "completedAt": null,
+  "branch": "master",
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-30-ports-manager"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

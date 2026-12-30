@@ -31,6 +31,29 @@ pub(crate) fn with_short_unix_socket_path<T>(
     operation(path)
 }
 
+/// Tie only a forwarding SSH child to the thread that spawns and owns it.
+pub(super) fn protect_ssh_forward_parent(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+
+    // The forwarding worker calls spawn itself and stays alive while it owns
+    // the child. Linux delivers this signal when that particular thread exits.
+    let parent_pid = unsafe { libc::getpid() };
+    // SAFETY: the child only invokes Linux syscalls and constructs raw OS
+    // errors here; no locks, allocation, or other shared state are touched.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // The parent may already have died before prctl was installed.
+            if libc::getppid() != parent_pid {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
 pub(super) const REMOTE_BRIDGE_CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
 
 use super::{ClipboardCommand, ClipboardImage, ForegroundJob, ForegroundProcess, Signal};
@@ -1202,6 +1225,143 @@ mod tests {
     fn env_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    struct ForwardFixture(std::process::Child);
+
+    impl Drop for ForwardFixture {
+        fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(None)) {
+                let _ = self.0.kill();
+            }
+            let _ = self.0.wait();
+        }
+    }
+
+    fn forward_fixture(race: bool) -> (ForwardFixture, std::net::TcpStream, std::net::TcpStream) {
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut owner = ForwardFixture(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "platform::linux::tests::ssh_forward_process_fixture",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(
+                    "HERDR_TEST_FORWARD_ADDRESS",
+                    listener.local_addr().unwrap().to_string(),
+                )
+                .env("HERDR_TEST_FORWARD_RACE", if race { "1" } else { "0" })
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let mut accept = || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(5)))
+                            .unwrap();
+                        stream
+                            .set_write_timeout(Some(Duration::from_secs(5)))
+                            .unwrap();
+                        break stream;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            owner.0.try_wait().unwrap().is_none(),
+                            "fixture exited early"
+                        );
+                        assert!(Instant::now() < deadline, "fixture did not connect");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("fixture accept failed: {error}"),
+                }
+            }
+        };
+        let control = accept();
+        let data = accept();
+        (owner, control, data)
+    }
+
+    // Run in a separate test process so the owning process can really die.
+    #[test]
+    #[ignore = "subprocess fixture for SSH forwarding lifetime tests"]
+    fn ssh_forward_process_fixture() {
+        use std::os::{fd::AsRawFd as _, unix::process::CommandExt as _};
+
+        let address = std::env::var("HERDR_TEST_FORWARD_ADDRESS").unwrap();
+        let race = std::env::var("HERDR_TEST_FORWARD_RACE").unwrap() == "1";
+        let mut control = std::net::TcpStream::connect(&address).unwrap();
+        let data = std::net::TcpStream::connect(&address).unwrap();
+        let mut command = Command::new("cat");
+        if race {
+            let fd = control.as_raw_fd();
+            // SAFETY: only async-signal-safe I/O and raw OS error construction
+            // run between fork and exec. The descriptor is inherited at fork.
+            unsafe {
+                command.pre_exec(move || {
+                    let ready = [b'R'];
+                    if libc::write(fd, ready.as_ptr().cast(), ready.len()) != 1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    let mut proceed = 0_u8;
+                    if libc::read(fd, (&mut proceed as *mut u8).cast(), 1) != 1 {
+                        return Err(std::io::Error::from_raw_os_error(libc::EIO));
+                    }
+                    Ok(())
+                });
+            }
+        }
+        crate::platform::ssh_forward_stdio(&mut command, data).unwrap();
+        let mut child = command.spawn().unwrap();
+        // An unrelated thread exiting must not terminate the forwarding child.
+        std::thread::spawn(|| {}).join().unwrap();
+        control.write_all(b"R").unwrap();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn ssh_forward_child_dies_when_parent_is_killed() {
+        let (mut owner, mut control, mut data) = forward_fixture(false);
+        let mut ready = [0];
+        control.read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"R");
+        data.write_all(b"forwarding").unwrap();
+        let mut echoed = [0; 10];
+        data.read_exact(&mut echoed).unwrap();
+        assert_eq!(&echoed, b"forwarding");
+
+        owner.0.kill().unwrap();
+        owner.0.wait().unwrap();
+        let mut byte = [0];
+        assert_eq!(
+            data.read(&mut byte).unwrap(),
+            0,
+            "child retained the socket"
+        );
+    }
+
+    #[test]
+    fn ssh_forward_child_rejects_parent_death_before_signal_setup() {
+        let (mut owner, mut control, mut data) = forward_fixture(true);
+        let mut ready = [0];
+        control.read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"R");
+        owner.0.kill().unwrap();
+        owner.0.wait().unwrap();
+        control.write_all(b"C").unwrap();
+        let mut byte = [0];
+        assert_eq!(data.read(&mut byte).unwrap(), 0, "orphan reached exec");
     }
 
     #[test]

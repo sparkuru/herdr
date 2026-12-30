@@ -1,6 +1,7 @@
 use super::*;
 
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
+const NOTES_LAUNCHER_WIDTH: u16 = 3;
 const MIN_TAB_STRIP_WIDTH: u16 =
     MIN_TAB_WIDTH + NEW_TAB_WIDTH + TAB_SCROLL_BUTTON_WIDTH.saturating_mul(2);
 
@@ -12,6 +13,7 @@ pub(crate) fn render_tab_bar(
     tab_scroll: &mut usize,
     reveal_focused_tab: &mut bool,
     tab_drag_insert_index: Option<usize>,
+    notes_visible: bool,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
@@ -45,7 +47,6 @@ pub(crate) fn render_tab_bar(
             display_width(&label).saturating_add(4).max(MIN_TAB_WIDTH)
         })
         .collect::<Vec<_>>();
-    let content = tab_bar_content_area(snapshot, area);
     let mouse_chrome = config.mouse_capture;
     let new_tab_width = if mouse_chrome { NEW_TAB_WIDTH } else { 0 };
     let desired_total = desired_widths
@@ -54,6 +55,21 @@ pub(crate) fn render_tab_bar(
         .fold(0_u16, u16::saturating_add)
         .saturating_add(tabs.len().saturating_sub(1).min(u16::MAX as usize) as u16)
         .saturating_add(new_tab_width);
+    let mut launcher_width =
+        if mouse_chrome && area.width >= MIN_TAB_STRIP_WIDTH.saturating_add(NOTES_LAUNCHER_WIDTH) {
+            NOTES_LAUNCHER_WIDTH
+        } else {
+            0
+        };
+    let mut status_area = tab_bar_status_area(snapshot, area, launcher_width);
+    let mut content = tab_bar_content_area(snapshot, area, launcher_width);
+    let overflow_with_launcher =
+        desired_total > content.width && (!mouse_chrome || content.width >= MIN_TAB_STRIP_WIDTH);
+    if overflow_with_launcher && launcher_width > 0 {
+        launcher_width = 0;
+        status_area = tab_bar_status_area(snapshot, area, 0);
+        content = tab_bar_content_area(snapshot, area, 0);
+    }
     let overflow =
         desired_total > content.width && (!mouse_chrome || content.width >= MIN_TAB_STRIP_WIDTH);
     let available = if overflow && mouse_chrome {
@@ -228,9 +244,37 @@ pub(crate) fn render_tab_bar(
             );
         }
     }
+    if launcher_width > 0 {
+        let launcher = Rect::new(
+            area.right().saturating_sub(launcher_width),
+            area.y,
+            launcher_width.min(area.width),
+            1,
+        );
+        let style = if notes_visible {
+            Style::default()
+                .fg(palette.accent)
+                .bg(bar_bg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(inactive_fg).bg(bar_bg)
+        };
+        put_text(
+            buffer,
+            launcher.x + launcher.width.saturating_sub(1) / 2,
+            launcher.y,
+            launcher.width.min(1),
+            "▤",
+            style,
+        );
+        if mouse_chrome {
+            hits.notes_launcher = launcher;
+        }
+    }
     render_tab_bar_status(
         buffer,
         area,
+        status_area,
         snapshot,
         palette,
         inactive_fg,
@@ -250,22 +294,42 @@ pub(crate) fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
     )
 }
 
-fn tab_bar_status_area(snapshot: &ClientShellSnapshot, area: Rect) -> Option<Rect> {
+fn tab_bar_status_area(
+    snapshot: &ClientShellSnapshot,
+    area: Rect,
+    reserved_right: u16,
+) -> Option<Rect> {
     let width = tab_bar_status_width(snapshot);
     if width == 0 {
         return None;
     }
     let reserved = width.saturating_add(1);
-    (area.width.saturating_sub(reserved) >= MIN_TAB_STRIP_WIDTH)
-        .then(|| Rect::new(area.right().saturating_sub(width), area.y, width, 1))
+    (area
+        .width
+        .saturating_sub(reserved_right)
+        .saturating_sub(reserved)
+        >= MIN_TAB_STRIP_WIDTH)
+        .then(|| {
+            Rect::new(
+                area.right()
+                    .saturating_sub(reserved_right)
+                    .saturating_sub(width),
+                area.y,
+                width,
+                1,
+            )
+        })
 }
 
-fn tab_bar_content_area(snapshot: &ClientShellSnapshot, area: Rect) -> Rect {
-    let reserved = tab_bar_status_area(snapshot, area)
+fn tab_bar_content_area(snapshot: &ClientShellSnapshot, area: Rect, reserved_right: u16) -> Rect {
+    let reserved = tab_bar_status_area(snapshot, area, reserved_right)
         .map(|status| status.width.saturating_add(1))
         .unwrap_or(0);
     Rect {
-        width: area.width.saturating_sub(reserved),
+        width: area
+            .width
+            .saturating_sub(reserved_right)
+            .saturating_sub(reserved),
         ..area
     }
 }
@@ -273,13 +337,14 @@ fn tab_bar_content_area(snapshot: &ClientShellSnapshot, area: Rect) -> Rect {
 fn render_tab_bar_status(
     buffer: &mut Buffer,
     area: Rect,
+    status: Option<Rect>,
     snapshot: &ClientShellSnapshot,
     palette: &Palette,
     inactive_fg: ratatui::style::Color,
     inactive_secondary_fg: ratatui::style::Color,
     bar_bg: ratatui::style::Color,
 ) {
-    let Some(status) = tab_bar_status_area(snapshot, area) else {
+    let Some(status) = status else {
         return;
     };
     let separator_width = display_width(&snapshot.tab_bar_right_separator);

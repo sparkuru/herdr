@@ -76,6 +76,29 @@ impl HeadlessServer {
             return false;
         }
 
+        // Run only after the connection, boot, surface and in-flight checks above.
+        // Reply directly before the normal shutdown loop drains the client.
+        if matches!(&request.method, api::schema::Method::ServerStopV1(_)) {
+            let message = if self.server_stop.request(ShutdownReason::ApiStop {
+                caller: Some(format!("client shell connection {client_id}")),
+            }) {
+                crate::server::client_commands::success_message_with_result(
+                    boot_id,
+                    request_id,
+                    api::schema::ResponseResult::Ok {},
+                )
+            } else {
+                crate::server::client_commands::error_message(
+                    boot_id,
+                    request_id,
+                    "handoff_reserved",
+                    "session reserved for handoff",
+                )
+            };
+            self.send_to_client(client_id, message);
+            return false;
+        }
+
         let api_request_id = format!(
             "endpoint:{}:{client_id}:{request_id}",
             self.client_shell_boot_id

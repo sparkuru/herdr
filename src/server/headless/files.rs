@@ -6,16 +6,20 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
 
 static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+static NEXT_LINK_EDIT: AtomicU64 = AtomicU64::new(1);
 
 mod batch;
 mod edit;
 mod local_pin;
+mod notes;
+mod notes_queue;
+pub(in crate::server::headless) use notes_queue::NotesQueue;
 mod path_batch;
 mod staging;
 mod transfer;
@@ -24,16 +28,64 @@ mod watch;
 struct ImageLink {
     params: crate::api::schema::PaneLinkActivateParams,
     url: String,
+    path: String,
     runtime: crate::pane::RuntimeIdentity,
     gif: bool,
     next: u64,
     blocks: Arc<crate::remote_files::LinkBlocks>,
 }
 
+#[derive(Clone)]
+struct LinkEditGrant {
+    binding: edit::Binding,
+    path: String,
+    pane_id: String,
+}
+
+#[derive(Clone)]
+struct LinkPreviewSource {
+    ticket: u64,
+    path: String,
+    owner: Target,
+    params: crate::api::schema::PaneLinkActivateParams,
+    url: String,
+}
+
+impl LinkPreviewSource {
+    fn matches(
+        &self,
+        ticket: u64,
+        path: &str,
+        owner: &Target,
+        params: &crate::api::schema::PaneLinkActivateParams,
+        url: &str,
+    ) -> bool {
+        self.ticket == ticket
+            && self.path == path
+            && &self.owner == owner
+            && &self.params == params
+            && self.url == url
+    }
+}
+
+impl LinkEditGrant {
+    fn allows_step(&self, step: &files::edit::Step) -> bool {
+        match step {
+            files::edit::Step::Open { .. } => false,
+            files::edit::Step::Begin { path, .. } | files::edit::Step::Result { path, .. } => {
+                path == &self.path
+            }
+            _ => true,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     watch: Option<watch::Subscription>,
     edits: Arc<Mutex<edit::Slot>>,
+    link_edits: Arc<Mutex<HashMap<u64, LinkEditGrant>>>,
+    link_source: Arc<Mutex<Option<LinkPreviewSource>>>,
     edit_closed: Arc<AtomicBool>,
     transfer: transfer::Channel,
     batches: batch::Batches,
@@ -63,6 +115,11 @@ impl Session {
             Action::Edit { .. } => {
                 return files::edit::SUPPORTED && self.local.is_some_and(|v| !v || local_host);
             }
+            Action::LinkPreviewBound { .. }
+            | Action::LinkEditOpen { .. }
+            | Action::LinkEdit { .. } => {
+                return files::edit::SUPPORTED;
+            }
             Action::LocalContext | Action::LocalPin { .. } | Action::LocalFetch { .. } => true,
             Action::ResumeContext | Action::Context | Action::Pin { .. } | Action::Fetch { .. } => {
                 false
@@ -76,9 +133,10 @@ impl Session {
             Action::Path { .. } | Action::PathBatch { .. } => {
                 return self.local.is_some_and(|local| !local || local_host);
             }
-            Action::Cancel | Action::LinkPreview { .. } | Action::LinkImageChunk { .. } => {
-                return true
-            }
+            Action::Cancel
+            | Action::LinkPreview { .. }
+            | Action::LinkImageChunk { .. }
+            | Action::Notes(_) => return true,
         };
         if local && !local_host {
             return false;
@@ -205,7 +263,46 @@ fn queue_paths(
     Ok(Payload::PathQueued)
 }
 
+fn send_file_reply(
+    writer: &crate::server::client_transport::ClientControlWriter,
+    id: u64,
+    result: Result<Payload, String>,
+) {
+    let Ok(mut data) = serde_json::to_string(&Reply { id, result }) else {
+        return;
+    };
+    if data.len() > files::LIMIT {
+        data = serde_json::to_string(&Reply {
+            id,
+            result: Err("Result too large".into()),
+        })
+        .unwrap_or_default();
+    }
+    let message = ServerMessage::EndpointControl {
+        kind: files::RESPONSE.into(),
+        data,
+    };
+    if let Ok(frame) = HeadlessServer::frame_server_message(&message) {
+        let _ = writer.send(frame);
+    }
+}
+
 impl HeadlessServer {
+    fn file_link_target(&self, pane_id: &str) -> Option<Target> {
+        let (index, pane) = self.app.parse_pane_id(pane_id)?;
+        let workspace = self.app.state.workspaces.get(index)?;
+        let runtime = self.app.state.runtime_for_pane_in_workspace(
+            &self.app.terminal_runtimes,
+            index,
+            pane,
+        )?;
+        Some(Target {
+            space: workspace.state_identity.key.clone(),
+            pane,
+            runtime: runtime.runtime_identity(),
+        })
+    }
+
     pub(super) fn file_request(&mut self, client_id: u64, data: String) {
         let Ok(Request { boot, id, action }) = serde_json::from_str(&data) else {
             return;
@@ -213,6 +310,30 @@ impl HeadlessServer {
         if boot != self.client_shell_boot_id {
             return;
         }
+        let (active, writer) = {
+            let Some(client) = self.clients.get_mut(&client_id) else {
+                return;
+            };
+            (
+                client.is_active_shell_client(),
+                client.writer.as_ref().map(|w| w.control.clone()),
+            )
+        };
+        if !active {
+            return;
+        }
+        let Some(writer) = writer else {
+            return;
+        };
+        let reply_writer = writer.clone();
+        let send = move |result| send_file_reply(&writer, id, result);
+        let action = match action {
+            Action::Notes(command) => {
+                self.notes_file_request(id, command, data.len(), reply_writer);
+                return;
+            }
+            action => action,
+        };
         let Some(client) = self.clients.get_mut(&client_id) else {
             return;
         };
@@ -223,32 +344,10 @@ impl HeadlessServer {
             return;
         }
         let local = client.files.local == Some(true);
-        if !client.is_active_shell_client() {
-            return;
-        }
-        let Some(writer) = client.writer.as_ref().map(|w| w.control.clone()) else {
-            return;
-        };
-        let send = move |result| {
-            let Ok(mut data) = serde_json::to_string(&Reply { id, result }) else {
-                return;
-            };
-            if data.len() > files::LIMIT {
-                data = serde_json::to_string(&Reply {
-                    id,
-                    result: Err("Result too large".into()),
-                })
-                .unwrap_or_default();
-            }
-            let message = ServerMessage::EndpointControl {
-                kind: files::RESPONSE.into(),
-                data,
-            };
-            if let Ok(frame) = Self::frame_server_message(&message) {
-                let _ = writer.send(frame);
-            }
-        };
-        let editing = matches!(action, Action::Edit { .. });
+        let editing = matches!(
+            action,
+            Action::Edit { .. } | Action::LinkEditOpen { .. } | Action::LinkEdit { .. }
+        );
         if editing
             && (data.len() > files::REQUEST_LIMIT
                 || self.handoff_in_progress
@@ -263,7 +362,7 @@ impl HeadlessServer {
                 Action::Edit {
                     step: files::edit::Step::Open { .. },
                     ..
-                }
+                } | Action::LinkEditOpen { .. }
             );
         let edits = editing.then(|| client.files.edits.clone());
         if let Action::Resume {
@@ -306,7 +405,10 @@ impl HeadlessServer {
         // Its requests never change the workspace provider, token or pending job.
         let link_preview = matches!(
             action,
-            Action::LinkPreview { .. } | Action::LinkImageChunk { .. }
+            Action::LinkPreview { .. }
+                | Action::LinkPreviewBound { .. }
+                | Action::LinkImageChunk { .. }
+                | Action::LinkEditOpen { .. }
         );
         let watching = matches!(action, Action::Watch { .. });
         let transfer = if let Action::Transfer {
@@ -335,17 +437,28 @@ impl HeadlessServer {
             Arc::new(AtomicBool::new(false))
         };
         if link_preview {
-            if matches!(action, Action::LinkPreview { .. }) {
-                client.files.image_link = None;
-            }
             if let Some(previous) = client.files.link_preview.replace(cancelled.clone()) {
                 previous.store(true, Ordering::Release);
+            }
+            if !matches!(action, Action::LinkEditOpen { .. }) {
+                if let Ok(mut source) = client.files.link_source.lock() {
+                    *source = None;
+                }
+            }
+            if matches!(
+                action,
+                Action::LinkPreview { .. } | Action::LinkPreviewBound { .. }
+            ) {
+                client.files.image_link = None;
             }
         } else if transfer.is_none() && !saving && !watching {
             client.files.running = Some(cancelled.clone());
         }
         let staged = client.files.transfer.staging.clone();
         let roots = client.files.roots.clone();
+        let link_edits = client.files.link_edits.clone();
+        let link_source = client.files.link_source.clone();
+        let edit_closed = client.files.edit_closed.clone();
         let target = self.shell_focus_target(client_id).and_then(|focus| {
             let workspace = self.app.state.workspaces.get(focus.workspace_index)?;
             let runtime = self.app.state.runtime_for_pane_in_workspace(
@@ -408,6 +521,7 @@ impl HeadlessServer {
                 *slot = Some(ImageLink {
                     params: params.clone(),
                     url: url.clone(),
+                    path: path.clone(),
                     runtime: runtime.clone(),
                     gif,
                     next: 0,
@@ -418,6 +532,7 @@ impl HeadlessServer {
                 s.next == offset
                     && s.params == params
                     && s.url == url
+                    && s.path == path
                     && s.runtime == runtime
                     && s.gif == gif
             }) else {
@@ -435,6 +550,55 @@ impl HeadlessServer {
                 let result =
                     crate::remote_files::link_image(&path, offset, gif, &blocks, &cancelled)
                         .map(Payload::Data);
+                if !cancelled.load(Ordering::Acquire) {
+                    send(result);
+                }
+            });
+            return;
+        }
+        if let Action::LinkPreviewBound { params, url } = action {
+            if data.len() > files::REQUEST_LIMIT
+                || self.handoff_in_progress
+                || self.app.state.popup_pane.is_some()
+            {
+                send(Err("Pane unavailable".into()));
+                return;
+            }
+            let Some(path) = self.app.checked_file_link_path(&params, &url) else {
+                send(Err("File link is invalid or has changed".into()));
+                return;
+            };
+            let owner = self.file_link_target(&params.pane_id);
+            let Some(owner) = owner else {
+                send(Err("Source pane unavailable".into()));
+                return;
+            };
+            let Ok(permit) = READERS.try_acquire() else {
+                send(Err("File reader busy".into()));
+                return;
+            };
+            let ticket = NEXT_LINK_EDIT.fetch_add(1, Ordering::Relaxed);
+            if ticket == 0 {
+                send(Err("File preview unavailable".into()));
+                return;
+            }
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let result = (|| {
+                    let data = crate::remote_files::preview_link(&path, &cancelled)?;
+                    let mut source = link_source.lock().map_err(|_| "File preview unavailable")?;
+                    if cancelled.load(Ordering::Acquire) || edit_closed.load(Ordering::Acquire) {
+                        return Err("Source endpoint unavailable".into());
+                    }
+                    *source = Some(LinkPreviewSource {
+                        ticket,
+                        path,
+                        owner,
+                        params,
+                        url,
+                    });
+                    Ok(Payload::BoundLinkPreview { ticket, data })
+                })();
                 if !cancelled.load(Ordering::Acquire) {
                     send(result);
                 }
@@ -461,6 +625,125 @@ impl HeadlessServer {
                 if !cancelled.load(Ordering::Acquire) {
                     send(result);
                 }
+            });
+            return;
+        }
+        if let Action::LinkEditOpen {
+            params,
+            url,
+            ticket,
+        } = action
+        {
+            let Some(path) = self.app.checked_file_link_path(&params, &url) else {
+                send(Err("File link has changed. Open it again".into()));
+                return;
+            };
+            let owner = self.file_link_target(&params.pane_id);
+            let Some(owner) = owner else {
+                send(Err("Source pane unavailable".into()));
+                return;
+            };
+            let original = link_source.lock().ok().and_then(|source| source.clone());
+            if !original.is_some_and(|source| source.matches(ticket, &path, &owner, &params, &url))
+            {
+                send(Err(
+                    "Source file changed since preview. Open the link again".into(),
+                ));
+                return;
+            }
+            let pane_id = params.pane_id.clone();
+            let (binding, path) = match edit::Binding::for_link(owner, &path, boot) {
+                Ok(value) => value,
+                Err(error) => {
+                    send(Err(error));
+                    return;
+                }
+            };
+            let Ok(permit) = READERS.try_acquire() else {
+                send(Err("File reader busy".into()));
+                return;
+            };
+            let Some(edits) = edits else {
+                send(Err("Editing unavailable".into()));
+                return;
+            };
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let result = (|| {
+                    let mut slot = edits.try_lock().map_err(|_| "Editor busy")?;
+                    let grant = NEXT_LINK_EDIT.fetch_add(1, Ordering::Relaxed);
+                    if grant == 0 {
+                        return Err("Editing unavailable".into());
+                    }
+                    let document = slot.run(
+                        binding.clone(),
+                        grant,
+                        files::edit::Step::Open { path: path.clone() },
+                        || {
+                            !cancelled.load(Ordering::Acquire)
+                                && !edit_closed.load(Ordering::Acquire)
+                        },
+                    )?;
+                    let mut grants = link_edits.lock().map_err(|_| "Editing unavailable")?;
+                    if cancelled.load(Ordering::Acquire) || edit_closed.load(Ordering::Acquire) {
+                        return Err("Source endpoint unavailable".into());
+                    }
+                    // The client has one linked reader. A later successful
+                    // open retires its previous grant without affecting Files.
+                    grants.clear();
+                    grants.insert(
+                        grant,
+                        LinkEditGrant {
+                            binding,
+                            path,
+                            pane_id,
+                        },
+                    );
+                    Ok(Payload::LinkEditOpened { grant, document })
+                })();
+                if !cancelled.load(Ordering::Acquire) {
+                    send(result);
+                }
+            });
+            return;
+        }
+        if let Action::LinkEdit { grant, step } = action {
+            let selected = link_edits
+                .lock()
+                .ok()
+                .and_then(|grants| grants.get(&grant).cloned());
+            let Some(selected) = selected.filter(|selected| {
+                self.file_link_target(&selected.pane_id)
+                    .is_some_and(|owner| selected.binding.owned_by(&owner))
+            }) else {
+                send(Err("Source pane or editing authorization changed".into()));
+                return;
+            };
+            if !selected.allows_step(&step) {
+                send(Err("Invalid linked document".into()));
+                return;
+            }
+            let Ok(permit) = READERS.try_acquire() else {
+                send(Err("File reader busy".into()));
+                return;
+            };
+            let Some(edits) = edits else {
+                send(Err("Editing unavailable".into()));
+                return;
+            };
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let result = (|| {
+                    let mut slot = edits.try_lock().map_err(|_| "Editor busy")?;
+                    slot.run(selected.binding, grant, step, || {
+                        !edit_closed.load(Ordering::Acquire)
+                            && link_edits
+                                .lock()
+                                .is_ok_and(|grants| grants.contains_key(&grant))
+                    })
+                    .map(Payload::Edit)
+                })();
+                send(result);
             });
             return;
         }
@@ -708,6 +991,192 @@ impl HeadlessServer {
             }
         });
     }
+
+    fn notes_live(&self) -> notes::Live {
+        let mut live = notes::Live::with_global();
+        for workspace in &self.app.state.workspaces {
+            live.add_workspace(&workspace.id, &workspace.state_identity.key);
+            for (index, _) in workspace.tabs.iter().enumerate() {
+                let Some(number) = workspace.public_tab_number(index) else {
+                    continue;
+                };
+                let public_id = crate::workspace::public_tab_id_for_number(&workspace.id, number);
+                live.add_tab(&workspace.state_identity.key, number, &public_id);
+            }
+        }
+        live
+    }
+
+    pub(super) fn note_tab_key_for_public_tab_id(&self, tab_id: &str) -> Option<String> {
+        let (workspace_index, tab_index) = self.app.parse_tab_id(tab_id)?;
+        let workspace = self.app.state.workspaces.get(workspace_index)?;
+        if self
+            .app
+            .public_tab_id(workspace_index, tab_index)
+            .as_deref()
+            != Some(tab_id)
+        {
+            return None;
+        }
+        let number = workspace.public_tab_number(tab_index)?;
+        Some(notes::tab_key(&workspace.state_identity.key, number))
+    }
+
+    fn note_tab_move_identity(
+        &self,
+        workspace_id: &str,
+        tab_id: &str,
+    ) -> Option<(String, String, usize)> {
+        let (workspace_index, tab_index) = self.app.parse_tab_id(tab_id)?;
+        let workspace = self.app.state.workspaces.get(workspace_index)?;
+        if workspace.id != workspace_id
+            || self
+                .app
+                .public_tab_id(workspace_index, tab_index)
+                .as_deref()
+                != Some(tab_id)
+        {
+            return None;
+        }
+        let number = workspace.public_tab_number(tab_index)?;
+        let key = notes::tab_key(&workspace.state_identity.key, number);
+        Some((key, workspace.state_identity.key.clone(), number))
+    }
+
+    fn note_key_is_active(&self, key: &str) -> bool {
+        self.app.state.workspaces.iter().any(|workspace| {
+            workspace.state_identity.key == key
+                || workspace.tabs.iter().enumerate().any(|(index, _)| {
+                    workspace.public_tab_number(index).is_some_and(|number| {
+                        notes::tab_key(&workspace.state_identity.key, number) == key
+                    })
+                })
+        })
+    }
+
+    /// Consumes a successful TabMoveV1 response without altering the move or
+    /// its response. The note key migration joins the server's FIFO queue.
+    pub(super) fn schedule_notes_tab_move(&mut self, response: &str, source_key: Option<String>) {
+        let Some(source) = source_key else {
+            return;
+        };
+        let Ok(success) = serde_json::from_str::<crate::api::schema::SuccessResponse>(response)
+        else {
+            return;
+        };
+        let crate::api::schema::ResponseResult::Relocated {
+            changed: true,
+            workspace_id,
+            tab_id,
+            ..
+        } = success.result
+        else {
+            return;
+        };
+        let Some((target, target_state_key, target_number)) =
+            self.note_tab_move_identity(&workspace_id, &tab_id)
+        else {
+            tracing::warn!("notes tab move skipped: target tab unresolved");
+            return;
+        };
+        if source == target {
+            tracing::warn!("notes tab move skipped: ownership keys match");
+            return;
+        }
+        if self.note_key_is_active(&source) {
+            tracing::warn!("notes tab move skipped: source ownership still active");
+            return;
+        }
+        if !self.note_key_is_active(&target) {
+            tracing::warn!("notes tab move skipped: target ownership not active");
+            return;
+        }
+        let root = self.notes_root.clone();
+        let target_scope = crate::protocol::files::notes::Scope::Tab(tab_id.clone());
+        if let Err(err) = self.notes_queue.submit_migration(move || {
+            let mut live = notes::Live::with_global();
+            live.add_tab(&target_state_key, target_number, &tab_id);
+            if let Err(err) = notes::migrate_tab(&root, &source, &target, &target_scope, &live) {
+                tracing::warn!(%err, "notes tab move did not complete");
+            }
+        }) {
+            tracing::warn!(?err, "notes tab move was not queued");
+        }
+    }
+
+    fn notes_file_request(
+        &self,
+        id: u64,
+        command: crate::protocol::files::notes::Command,
+        data_len: usize,
+        writer: crate::server::client_transport::ClientControlWriter,
+    ) {
+        if data_len > files::LIMIT {
+            send_file_reply(&writer, id, Err("Notes request too large".into()));
+            return;
+        }
+        match command {
+            crate::protocol::files::notes::Command::Insert { pane_id, text } => {
+                let result = (|| {
+                    if !notes::valid_insert_text(&text) {
+                        return Err("Cannot safely insert this note".into());
+                    }
+                    let (workspace_index, pane_id) = self
+                        .app
+                        .parse_current_public_pane_id(&pane_id)
+                        .ok_or("Pane unavailable")?;
+                    if self.handoff_in_progress || self.app.state.popup_pane.is_some() {
+                        return Err("Pane input unavailable".into());
+                    }
+                    let runtime = self
+                        .app
+                        .state
+                        .runtime_for_pane_in_workspace(
+                            &self.app.terminal_runtimes,
+                            workspace_index,
+                            pane_id,
+                        )
+                        .ok_or("Pane unavailable")?;
+                    runtime
+                        .try_send_paste(text)
+                        .map_err(|_| "Pane input unavailable")?;
+                    Ok(Payload::Notes(crate::protocol::files::notes::Reply::Done))
+                })();
+                send_file_reply(&writer, id, result);
+            }
+            command => {
+                let live = self.notes_live();
+                let root = self.notes_root.clone();
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_secs())
+                    .unwrap_or(0);
+                let busy_writer = writer.clone();
+                let queued = self.notes_queue.submit_ordinary(move || {
+                    let result = notes::handle(&root, command, &live, now).map(Payload::Notes);
+                    send_file_reply(&writer, id, result);
+                });
+                match queued {
+                    Ok(()) => {}
+                    Err(notes_queue::SubmitError::Full) => {
+                        send_file_reply(&busy_writer, id, Err("Notes busy; retry".into()));
+                    }
+                    Err(notes_queue::SubmitError::Unavailable) => {
+                        send_file_reply(&busy_writer, id, Err("Notes unavailable".into()));
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_notes_idle_for_test(&self) {
+        assert!(
+            self.notes_queue
+                .wait_idle(std::time::Duration::from_secs(5)),
+            "notes queue did not become idle"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -719,6 +1188,66 @@ mod tests {
             pane: crate::layout::PaneId::from_raw(7),
             runtime: runtime.runtime_identity(),
         }
+    }
+
+    #[tokio::test]
+    async fn linked_edit_grant_rejects_other_runtime_and_path() {
+        let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        let (other, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        let owner = target("one", &runtime);
+        let path = std::env::temp_dir().join("linked-grant-document");
+        let (binding, relative) =
+            edit::Binding::for_link(owner.clone(), path.to_str().unwrap(), "boot".into()).unwrap();
+        let grant = LinkEditGrant {
+            binding,
+            path: relative.clone(),
+            pane_id: "pane_1".into(),
+        };
+        assert!(grant.binding.owned_by(&owner));
+        assert!(!grant.binding.owned_by(&target("one", &other)));
+        assert!(grant.allows_step(&files::edit::Step::Result {
+            operation: 1,
+            path: relative
+        }));
+        assert!(!grant.allows_step(&files::edit::Step::Result {
+            operation: 1,
+            path: "other".into()
+        }));
+        assert!(!grant.allows_step(&files::edit::Step::Open {
+            path: grant.path.clone()
+        }));
+    }
+
+    #[tokio::test]
+    async fn linked_preview_authorization_rejects_changed_cwd_and_pane() {
+        let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        let (replacement, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        let owner = target("one", &runtime);
+        let params = crate::api::schema::PaneLinkActivateParams {
+            pane_id: "pane_1".into(),
+            viewport_row: 0,
+            col: 1,
+            content_revision: Some(2),
+            offset_from_bottom: Some(0),
+        };
+        let source = LinkPreviewSource {
+            ticket: 8,
+            path: "/original/doc".into(),
+            owner: owner.clone(),
+            params: params.clone(),
+            url: "./doc".into(),
+        };
+        assert!(source.matches(8, "/original/doc", &owner, &params, "./doc"));
+        assert!(!source.matches(8, "/new-cwd/doc", &owner, &params, "./doc"));
+        assert!(!source.matches(
+            8,
+            "/original/doc",
+            &target("one", &replacement),
+            &params,
+            "./doc"
+        ));
+        assert!(!source.matches(9, "/original/doc", &owner, &params, "./doc"));
+        assert!(!source.matches(8, "/original/doc", &owner, &params, "./other"));
     }
 
     #[tokio::test]

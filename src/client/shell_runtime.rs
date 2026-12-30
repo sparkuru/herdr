@@ -12,6 +12,43 @@ pub(super) fn dispatch_client_shell_actions(
     let mut repaint = false;
     for action in actions {
         match action {
+            shell::ClientShellAction::Shutdown {
+                endpoint_id,
+                generation,
+                boot_id,
+                request,
+            } => {
+                let current = endpoints.active_id() == &endpoint_id
+                    && endpoints.active_surface_available()
+                    && endpoints
+                        .connection(&endpoint_id)
+                        .is_some_and(|connection| {
+                            connection.generation == generation
+                                && connection.negotiation.supports_method("server.stop.v1")
+                        })
+                    && shell.as_deref().is_some_and(|shell| {
+                        shell.shutdown_target_is_current(&endpoint_id, generation, &boot_id)
+                    });
+                let request_id = request.id.clone();
+                if !current
+                    || !endpoint_commands.send_now(
+                        endpoint_id,
+                        generation,
+                        boot_id,
+                        request,
+                        endpoints,
+                    )
+                {
+                    let Some(shell) = shell.as_deref_mut() else {
+                        continue;
+                    };
+                    repaint |= shell.cancel_endpoint_request(&request_id);
+                    repaint |= shell.receive_endpoint_unavailable(
+                        "Shutdown was not sent: the connection changed or another action is pending."
+                            .into(),
+                    );
+                }
+            }
             shell::ClientShellAction::Endpoint {
                 endpoint_id,
                 boot_id,
@@ -882,6 +919,14 @@ fn finish_client_shell_input_inner(
     captured_focus: Option<bool>,
 ) -> Result<(bool, bool), ClientError> {
     apply_client_shell_input_source_changes(state, prefix_input_source);
+    if state
+        .shell
+        .as_mut()
+        .is_some_and(shell::ClientShellState::take_notes_resize_pending)
+    {
+        outcome.resize = true;
+        outcome.repaint = true;
+    }
     let mut repaint = defer_repaint && outcome.repaint;
     let had_actions = !outcome.actions.is_empty();
     let reconcile = outcome.repaint || outcome.resize || had_actions;

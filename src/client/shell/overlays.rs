@@ -7,6 +7,7 @@ mod worktree_overlays;
 pub(crate) struct OverlayRender {
     pub(crate) area: Rect,
     pub(crate) menu_rows: Vec<(Rect, usize)>,
+    pub(crate) menu_separators: Vec<Rect>,
     pub(crate) primary: Rect,
     pub(crate) clear: Rect,
     pub(crate) cancel: Rect,
@@ -63,6 +64,7 @@ pub(crate) fn render_client_overlay(
         }
         ClientShellOverlay::Rename(v) => render_rename_overlay(b, v, p),
         ClientShellOverlay::ConfirmClose(v) => render_confirm_close_overlay(b, v, p),
+        ClientShellOverlay::ConfirmShutdown(v) => render_shutdown_confirmation(b, v, p),
         ClientShellOverlay::Help(v) => render_help_overlay(b, v, k, p),
         ClientShellOverlay::Navigator(v) => {
             render_navigator_overlay(b, v, endpoints, active_endpoint_id, p)
@@ -79,7 +81,9 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::WorktreeRemove(v) => {
             worktree_overlays::render_worktree_remove_overlay(b, v, p)
         }
-        ClientShellOverlay::ContextMenu(_) | ClientShellOverlay::GlobalMenu(_) => None,
+        ClientShellOverlay::ContextMenu(_)
+        | ClientShellOverlay::GlobalMenu(_)
+        | ClientShellOverlay::Ports => None,
     }
 }
 
@@ -116,14 +120,38 @@ pub(crate) fn render_global_menu(
     let rect = Rect::new(x, y, width, height);
     let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
     let mut rows = Vec::new();
-    for (index, (label, action)) in items.iter().enumerate() {
-        let row_y = inner.y.saturating_add(index as u16);
+    let first = menu
+        .first_visible
+        .min(items.len().saturating_sub(usize::from(inner.height)));
+    for (offset, (label, action)) in items.iter().skip(first).enumerate() {
+        let index = first + offset;
+        let row_y = inner.y.saturating_add(offset as u16);
         if row_y >= inner.bottom() {
             break;
         }
         let row = Rect::new(inner.x, row_y, inner.width, 1);
+        if *action == super::super::global_menu::ClientGlobalMenuAction::Separator {
+            put_text(
+                buffer,
+                row.x,
+                row.y,
+                row.width,
+                &"─".repeat(usize::from(row.width)),
+                Style::default().fg(palette.overlay0).bg(palette.panel_bg),
+            );
+            continue;
+        }
         let highlighted = index == menu.highlighted;
-        let style = if highlighted {
+        let style = if *action == super::super::global_menu::ClientGlobalMenuAction::Shutdown {
+            Style::default()
+                .fg(palette.red)
+                .bg(if highlighted {
+                    palette.surface0
+                } else {
+                    palette.panel_bg
+                })
+                .add_modifier(Modifier::BOLD)
+        } else if highlighted {
             Style::default()
                 .fg(palette.accent_foreground())
                 .bg(palette.accent)
@@ -163,65 +191,551 @@ pub(crate) fn render_global_menu(
     })
 }
 
+fn shutdown_lines(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    let mut used = 0;
+    for ch in text.chars() {
+        let width_of_char = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + width_of_char > width && used > 0 {
+            lines.push(String::new());
+            used = 0;
+        }
+        if let Some(line) = lines.last_mut() {
+            line.push(ch);
+        }
+        used += width_of_char;
+    }
+    lines
+}
+
+fn render_shutdown_confirmation(
+    buffer: &mut Buffer,
+    confirmation: &ClientShutdownConfirmation,
+    palette: &Palette,
+) -> Option<OverlayRender> {
+    let width = 64_u16.min(buffer.area.width.saturating_sub(4));
+    let text_width = usize::from(width.saturating_sub(4).max(1));
+    let mut lines = vec!["Shutdown server?".to_owned()];
+    lines.extend(shutdown_lines(
+        &format!("Host: {}", confirmation.host),
+        text_width,
+    ));
+    lines.extend(shutdown_lines(
+        &format!("Session: {}", confirmation.session),
+        text_width,
+    ));
+    lines.extend(shutdown_lines(
+        "All terminals and agents on this server will stop.",
+        text_width,
+    ));
+    let required_height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(4);
+    let area = popup(buffer.area, width, required_height)?;
+    let inner = panel(buffer, area, palette.red, palette.panel_bg)?;
+    let fits = area.height >= required_height && inner.width >= 21;
+    if fits {
+        for (index, line) in lines.iter().enumerate() {
+            let style = if index == 0 {
+                Style::default()
+                    .fg(palette.red)
+                    .bg(palette.panel_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(palette.text).bg(palette.panel_bg)
+            };
+            put_text(
+                buffer,
+                inner.x.saturating_add(1),
+                inner.y + index as u16,
+                inner.width.saturating_sub(2),
+                line,
+                style,
+            );
+        }
+    } else {
+        put_text(
+            buffer,
+            inner.x,
+            inner.y,
+            inner.width,
+            "Shutdown server?",
+            Style::default().fg(palette.text).bg(palette.panel_bg),
+        );
+        if inner.height > 2 {
+            put_text(
+                buffer,
+                inner.x,
+                inner.y + 1,
+                inner.width,
+                "Enlarge window to confirm",
+                Style::default().fg(palette.text).bg(palette.panel_bg),
+            );
+        }
+    }
+    let button_y = inner.bottom().saturating_sub(1);
+    let cancel = Rect::new(inner.x, button_y, inner.width.min(10), 1);
+    let shutdown = if fits {
+        Rect::new(inner.right().saturating_sub(10), button_y, 10, 1)
+    } else {
+        Rect::default()
+    };
+    button(
+        buffer,
+        cancel,
+        " Cancel ",
+        Style::default()
+            .fg(if confirmation.shutdown_selected {
+                palette.text
+            } else {
+                palette.accent_foreground()
+            })
+            .bg(if confirmation.shutdown_selected {
+                palette.surface0
+            } else {
+                palette.accent
+            })
+            .add_modifier(Modifier::BOLD),
+    );
+    if fits {
+        button(
+            buffer,
+            shutdown,
+            " Shutdown ",
+            Style::default()
+                .fg(if confirmation.shutdown_selected {
+                    palette.fill_foreground()
+                } else {
+                    palette.red
+                })
+                .bg(if confirmation.shutdown_selected {
+                    palette.red
+                } else {
+                    palette.surface0
+                })
+                .add_modifier(Modifier::BOLD),
+        );
+    }
+    Some(OverlayRender {
+        area,
+        primary: shutdown,
+        cancel,
+        ..OverlayRender::default()
+    })
+}
+
+pub(crate) enum NativeContextMenuRow<'a> {
+    Item {
+        label: &'a str,
+        index: Option<usize>,
+    },
+    Separator,
+}
+
+#[derive(Clone, Copy)]
+struct NativeMenuLabel<'a> {
+    text: &'a str,
+    shortcut: Option<&'a str>,
+    checked: Option<bool>,
+    submenu: bool,
+}
+
+#[derive(Clone, Copy)]
+struct NativeMenuMetrics {
+    label_width: u16,
+    shortcut_width: u16,
+    has_check: bool,
+    has_submenu: bool,
+}
+
+#[derive(Clone, Copy)]
+struct NativeMenuColumns {
+    shortcut_width: u16,
+    has_check: bool,
+    has_submenu: bool,
+}
+
+fn native_menu_label(label: &str) -> NativeMenuLabel<'_> {
+    let (checked, label) = if let Some(label) = label.strip_prefix("✓ ") {
+        (Some(true), label)
+    } else if let Some(label) = label.strip_prefix("  ") {
+        (Some(false), label)
+    } else {
+        (None, label)
+    };
+    let (label, submenu) = label
+        .strip_suffix(" ›")
+        .map_or((label, false), |label| (label, true));
+    let (text, shortcut) = label
+        .rsplit_once("  ")
+        .map_or((label, None), |(text, key)| {
+            if ["Ctrl+", "Alt+", "Shift+", "Super+", "Cmd+", "⌘"]
+                .iter()
+                .any(|prefix| key.starts_with(*prefix))
+            {
+                (text, Some(key))
+            } else {
+                (label, None)
+            }
+        });
+    NativeMenuLabel {
+        text,
+        shortcut,
+        checked,
+        submenu,
+    }
+}
+
+fn native_menu_metrics(items: &[NativeContextMenuRow<'_>]) -> NativeMenuMetrics {
+    let mut metrics = NativeMenuMetrics {
+        label_width: 0,
+        shortcut_width: 0,
+        has_check: false,
+        has_submenu: false,
+    };
+    for item in items {
+        let NativeContextMenuRow::Item { label, .. } = item else {
+            continue;
+        };
+        let parts = native_menu_label(label);
+        metrics.label_width = metrics.label_width.max(super::display_width(parts.text));
+        metrics.shortcut_width = metrics
+            .shortcut_width
+            .max(parts.shortcut.map_or(0, super::display_width));
+        metrics.has_check |= parts.checked.is_some();
+        metrics.has_submenu |= parts.submenu;
+    }
+    metrics
+}
+
+fn native_menu_columns(metrics: NativeMenuMetrics, available: u16) -> NativeMenuColumns {
+    let mut columns = NativeMenuColumns {
+        shortcut_width: metrics.shortcut_width,
+        has_check: metrics.has_check,
+        has_submenu: metrics.has_submenu,
+    };
+    loop {
+        let markers = u16::from(columns.has_check) + u16::from(columns.has_submenu);
+        let accessory_width = columns
+            .shortcut_width
+            .saturating_add(markers)
+            .saturating_add(u16::from(columns.shortcut_width > 0 || markers > 0));
+        if metrics.label_width.saturating_add(accessory_width) <= available {
+            return columns;
+        }
+        if columns.shortcut_width > 0 {
+            columns.shortcut_width = 0;
+        } else if columns.has_submenu {
+            columns.has_submenu = false;
+        } else if columns.has_check {
+            columns.has_check = false;
+        } else {
+            return columns;
+        }
+    }
+}
+
+fn native_menu_tail_width(columns: NativeMenuColumns) -> u16 {
+    let markers = u16::from(columns.has_check) + u16::from(columns.has_submenu);
+    columns
+        .shortcut_width
+        .saturating_add(markers)
+        .saturating_add(u16::from(columns.shortcut_width > 0 || markers > 0))
+}
+
+pub(crate) fn render_native_context_menu(
+    buffer: &mut Buffer,
+    screen: Rect,
+    anchor: (u16, u16),
+    max_item_width: u16,
+    item_count: usize,
+    first_item: usize,
+    items: &[NativeContextMenuRow<'_>],
+    highlighted: usize,
+    palette: &Palette,
+    mut draw_item: impl FnMut(&mut Buffer, Rect, &str, Option<usize>, bool, Style),
+) -> Option<OverlayRender> {
+    let metrics = native_menu_metrics(items);
+    let full_columns = NativeMenuColumns {
+        shortcut_width: metrics.shortcut_width,
+        has_check: metrics.has_check,
+        has_submenu: metrics.has_submenu,
+    };
+    let content_width = max_item_width.max(
+        metrics
+            .label_width
+            .saturating_add(native_menu_tail_width(full_columns)),
+    );
+    let width = content_width
+        .saturating_add(4)
+        .max(14)
+        .min(screen.width.max(1));
+    let height = (item_count.min(u16::MAX as usize) as u16)
+        .saturating_add(2)
+        .min(screen.height.max(1));
+    let x = anchor
+        .0
+        .min(screen.right().saturating_sub(width))
+        .max(screen.x);
+    let y = anchor
+        .1
+        .min(screen.bottom().saturating_sub(height))
+        .max(screen.y);
+    let rect = Rect::new(x, y, width, height);
+    let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
+    let mut menu_rows = Vec::new();
+    let mut menu_separators = Vec::new();
+    let visible_height = usize::from(inner.height);
+    let columns = native_menu_columns(metrics, inner.width);
+    let tail_width = native_menu_tail_width(columns);
+    let marker = Style::default().fg(palette.accent).bg(palette.panel_bg);
+    if first_item > 0 {
+        put_text(buffer, inner.x, rect.y, inner.width, "▲", marker);
+    }
+    if first_item.saturating_add(visible_height) < item_count {
+        put_text(buffer, inner.x, rect.bottom() - 1, inner.width, "▼", marker);
+    }
+    let row_start = if items.len() == item_count {
+        first_item
+    } else {
+        0
+    };
+    for (offset, item) in items
+        .iter()
+        .skip(row_start)
+        .enumerate()
+        .take(visible_height)
+    {
+        let row_y = inner.y.saturating_add(offset as u16);
+        if row_y >= inner.bottom() {
+            break;
+        }
+        let row = Rect::new(inner.x, row_y, inner.width, 1);
+        match item {
+            NativeContextMenuRow::Separator => {
+                let style = Style::default().fg(palette.overlay1).bg(palette.panel_bg);
+                buffer.set_style(row, style);
+                let line = "─".repeat(usize::from(row.width));
+                put_text(buffer, row.x, row.y, row.width, &line, style);
+                menu_separators.push(row);
+            }
+            NativeContextMenuRow::Item { label, index } => {
+                let is_highlighted = *index == Some(highlighted);
+                let style = if is_highlighted {
+                    Style::default()
+                        .fg(palette.accent_foreground())
+                        .bg(palette.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else if index.is_none() {
+                    Style::default().fg(palette.overlay1).bg(palette.panel_bg)
+                } else {
+                    Style::default().fg(palette.text).bg(palette.panel_bg)
+                };
+                buffer.set_style(row, style);
+                let parts = native_menu_label(label);
+                let mut trailing_x = row.right();
+                let check_x = columns.has_check.then(|| {
+                    trailing_x = trailing_x.saturating_sub(1);
+                    trailing_x
+                });
+                let submenu_x = columns.has_submenu.then(|| {
+                    trailing_x = trailing_x.saturating_sub(1);
+                    trailing_x
+                });
+                let shortcut_x = (columns.shortcut_width > 0).then(|| {
+                    trailing_x = trailing_x.saturating_sub(columns.shortcut_width);
+                    trailing_x
+                });
+                let label_width = row.width.saturating_sub(tail_width);
+                let label_area = Rect::new(row.x, row.y, label_width, row.height);
+                draw_item(
+                    buffer,
+                    label_area,
+                    parts.text,
+                    *index,
+                    is_highlighted,
+                    style,
+                );
+                let accessory_style = if is_highlighted {
+                    style
+                } else {
+                    Style::default().fg(palette.overlay1).bg(palette.panel_bg)
+                };
+                if let (Some(x), Some(shortcut)) = (shortcut_x, parts.shortcut) {
+                    let shortcut_width = super::display_width(shortcut).min(columns.shortcut_width);
+                    put_text(
+                        buffer,
+                        x.saturating_add(columns.shortcut_width.saturating_sub(shortcut_width)),
+                        row.y,
+                        shortcut_width,
+                        shortcut,
+                        accessory_style,
+                    );
+                }
+                if let Some(x) = submenu_x.filter(|_| parts.submenu) {
+                    put_text(buffer, x, row.y, 1, "›", accessory_style);
+                }
+                if let Some(x) = check_x.filter(|_| parts.checked == Some(true)) {
+                    let check_style = if is_highlighted {
+                        style
+                    } else {
+                        Style::default().fg(palette.accent).bg(palette.panel_bg)
+                    };
+                    put_text(buffer, x, row.y, 1, "✓", check_style);
+                }
+                if let Some(index) = index {
+                    menu_rows.push((row, *index));
+                }
+            }
+        }
+    }
+    Some(OverlayRender {
+        area: rect,
+        menu_rows,
+        menu_separators,
+        ..OverlayRender::default()
+    })
+}
+
 pub(crate) fn render_context_menu(
     buffer: &mut Buffer,
     screen: Rect,
     menu: &ClientContextMenuOverlay,
     palette: &Palette,
 ) -> Option<OverlayRender> {
-    let (max_item_width, count, first, items) =
-        menu.visible_items(usize::from(screen.height.saturating_sub(2)));
-    let width = max_item_width
-        .saturating_add(4)
-        .max(14)
-        .min(screen.width.max(1));
-    let height = (count.min(u16::MAX as usize) as u16)
-        .saturating_add(2)
-        .min(screen.height.max(1));
-    let x = menu
-        .x
-        .min(screen.right().saturating_sub(width))
-        .max(screen.x);
-    let y = menu
-        .y
-        .min(screen.bottom().saturating_sub(height))
-        .max(screen.y);
-    let rect = Rect::new(x, y, width, height);
-    let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
-    let mut rows = Vec::new();
-    let height = usize::from(inner.height);
-    let marker = Style::default().fg(palette.accent).bg(palette.panel_bg);
-    if first > 0 {
-        put_text(buffer, inner.x, rect.y, inner.width, "▲", marker);
-    }
-    if first + height < count {
-        put_text(buffer, inner.x, rect.bottom() - 1, inner.width, "▼", marker);
-    }
-    for (offset, item) in items.iter().enumerate() {
-        let index = first + offset;
-        let row_y = inner.y.saturating_add(offset as u16);
-        if row_y >= inner.bottom() {
-            break;
-        }
-        let row = Rect::new(inner.x, row_y, inner.width, 1);
-        let highlighted = index == menu.highlighted;
-        let style = if highlighted {
-            Style::default()
-                .fg(palette.accent_foreground())
-                .bg(palette.accent)
-                .add_modifier(Modifier::BOLD)
+    let height = usize::from(screen.height.saturating_sub(2));
+    let (max_item_width, count, first, layout) =
+        if matches!(&menu.target, ClientContextMenuTarget::Picker(_)) {
+            menu.visible_items(height)
         } else {
-            Style::default().fg(palette.text).bg(palette.panel_bg)
+            let layout = menu.layout_rows();
+            let count = layout.len();
+            let max_item_width = layout
+                .iter()
+                .filter_map(|row| match row {
+                    ClientContextMenuLayoutRow::Item { item, .. } => {
+                        Some(super::display_width(item.label))
+                    }
+                    ClientContextMenuLayoutRow::Separator => None,
+                })
+                .max()
+                .unwrap_or(0);
+            let highlighted = layout
+                .iter()
+                .position(|row| {
+                    matches!(
+                        row,
+                        ClientContextMenuLayoutRow::Item { index, .. }
+                            if *index == menu.highlighted
+                    )
+                })
+                .unwrap_or(menu.highlighted);
+            let first = menu.first_row_at(height, count, highlighted);
+            (max_item_width, count, first, layout)
         };
-        buffer.set_style(row, style);
-        put_text(buffer, row.x, row.y, row.width, item.label, style);
-        rows.push((row, index));
-    }
-    Some(OverlayRender {
-        area: rect,
-        menu_rows: rows,
-        ..OverlayRender::default()
-    })
+    let rows = layout
+        .iter()
+        .map(|row| match row {
+            ClientContextMenuLayoutRow::Item { item, index } => NativeContextMenuRow::Item {
+                label: item.label,
+                index: Some(*index),
+            },
+            ClientContextMenuLayoutRow::Separator => NativeContextMenuRow::Separator,
+        })
+        .collect::<Vec<_>>();
+    render_native_context_menu(
+        buffer,
+        screen,
+        (menu.x, menu.y),
+        max_item_width,
+        count,
+        first,
+        &rows,
+        menu.highlighted,
+        palette,
+        |buffer, row, label, index, highlighted, style| {
+            let tone = if highlighted {
+                None
+            } else {
+                index
+                    .and_then(|index| menu.action_at(index))
+                    .and_then(|action| note_action_tone(menu, action, palette))
+            };
+            if let Some(tone) = tone.filter(|_| label.starts_with(['G', 'W', 'T'])) {
+                let mut chars = label.chars();
+                if let Some(first) = chars.next() {
+                    put_text(
+                        buffer,
+                        row.x,
+                        row.y,
+                        1,
+                        &first.to_string(),
+                        Style::default()
+                            .fg(tone)
+                            .bg(palette.panel_bg)
+                            .add_modifier(Modifier::BOLD),
+                    );
+                    put_text(
+                        buffer,
+                        row.x.saturating_add(1),
+                        row.y,
+                        row.width.saturating_sub(1),
+                        chars.as_str(),
+                        style,
+                    );
+                }
+            } else {
+                put_text(buffer, row.x, row.y, row.width, label, style);
+            }
+        },
+    )
+}
+
+fn note_action_tone(
+    menu: &ClientContextMenuOverlay,
+    action: ClientContextMenuAction,
+    palette: &Palette,
+) -> Option<ratatui::style::Color> {
+    let scope = match action {
+        ClientContextMenuAction::NoteOpen(scope) => scope,
+        ClientContextMenuAction::NoteAppendSelection(scope, _) => scope,
+        _ => return None,
+    };
+    let (endpoint, workspace_id) = match &menu.target {
+        ClientContextMenuTarget::Notes {
+            endpoint,
+            workspace_id,
+            ..
+        }
+        | ClientContextMenuTarget::Workspace {
+            endpoint,
+            workspace_id,
+            ..
+        }
+        | ClientContextMenuTarget::Tab {
+            endpoint,
+            workspace_id,
+            ..
+        }
+        | ClientContextMenuTarget::Pane {
+            endpoint,
+            workspace_id,
+            ..
+        } => (endpoint, workspace_id),
+        _ => return None,
+    };
+    let tone = match scope {
+        NoteScopeTarget::Global => palette.accent,
+        NoteScopeTarget::Workspace => super::space_colors::accent_color(
+            super::space_colors::accent_index(endpoint, workspace_id),
+        ),
+        NoteScopeTarget::Tab => palette.overlay1,
+    };
+    Some(super::space_colors::protect_foreground(
+        tone,
+        Some(palette.panel_bg),
+        3.0,
+    ))
 }
 
 pub(crate) fn panel(
@@ -1314,4 +1828,76 @@ fn render_confirm_close_overlay(
         cursor: None,
         ..OverlayRender::default()
     })
+}
+
+#[cfg(test)]
+mod context_menu_tests {
+    use super::*;
+
+    #[test]
+    fn native_menu_aligns_accessories_and_prioritizes_labels() {
+        let items = [
+            NativeContextMenuRow::Item {
+                label: "Undo  Ctrl+Z",
+                index: Some(0),
+            },
+            NativeContextMenuRow::Item {
+                label: "Redo  Ctrl+Shift+Z",
+                index: Some(1),
+            },
+            NativeContextMenuRow::Item {
+                label: "Split right ›",
+                index: Some(2),
+            },
+            NativeContextMenuRow::Item {
+                label: "✓ Live preview",
+                index: Some(3),
+            },
+            NativeContextMenuRow::Item {
+                label: "  Show line numbers",
+                index: Some(4),
+            },
+        ];
+        let palette = Palette::catppuccin();
+        let screen = Rect::new(0, 0, 64, 12);
+        let mut buffer = Buffer::empty(screen);
+        let rendered = render_native_context_menu(
+            &mut buffer,
+            screen,
+            (2, 2),
+            19,
+            items.len(),
+            0,
+            &items,
+            2,
+            &palette,
+            |buffer, row, label, _, _, style| {
+                put_text(buffer, row.x, row.y, row.width, label, style);
+            },
+        )
+        .expect("menu fits on screen");
+        let row_for = |index| {
+            rendered
+                .menu_rows
+                .iter()
+                .find_map(|(row, item)| (*item == index).then_some(*row))
+                .expect("visible menu item")
+        };
+        let undo = row_for(0);
+        let redo = row_for(1);
+        let split = row_for(2);
+        let checked = row_for(3);
+        let unchecked = row_for(4);
+
+        assert_eq!(buffer[(undo.x, undo.y)].symbol(), "U");
+        assert_eq!(buffer[(undo.right() - 3, undo.y)].symbol(), "Z");
+        assert_eq!(buffer[(redo.right() - 3, redo.y)].symbol(), "Z");
+        assert_eq!(buffer[(split.right() - 2, split.y)].symbol(), "›");
+        assert_eq!(buffer[(checked.right() - 1, checked.y)].symbol(), "✓");
+        assert_eq!(buffer[(unchecked.right() - 1, unchecked.y)].symbol(), " ");
+        assert!((split.x..split.right()).all(|x| buffer[(x, split.y)].bg == palette.accent));
+
+        let narrow = native_menu_columns(native_menu_metrics(&items), 18);
+        assert_eq!(native_menu_tail_width(narrow), 0);
+    }
 }

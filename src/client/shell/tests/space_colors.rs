@@ -449,6 +449,7 @@ fn sidebar_hover_follows_the_pointer_after_reordering_and_is_hidden_by_overlays(
     state.sidebar_pointer = Some((actual.x + 1, actual.y));
     state.overlay = Some(ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay {
         highlighted: 0,
+        first_visible: 0,
     }));
     let overlay = state.compose(100, 40).unwrap().to_ratatui_buffer().unwrap();
     assert_eq!(

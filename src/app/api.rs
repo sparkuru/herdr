@@ -1023,6 +1023,13 @@ impl App {
                     result: ResponseResult::Ok {},
                 }
             }
+            Method::ServerStopV1(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "connection_local_only",
+                    "server.stop.v1 requires an active client shell endpoint",
+                );
+            }
             Method::ServerSshAgentRegister(_) => {
                 return responses::encode_error(
                     request.id,
@@ -1586,6 +1593,27 @@ mod tests {
         )
         .await
         .expect("matching agent detection runtime should be reset");
+    }
+
+    #[test]
+    fn endpoint_stop_cannot_quit_app_without_a_client_connection() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        let response = app.handle_api_request(crate::api::schema::Request {
+            id: "endpoint-stop".into(),
+            method: crate::api::schema::Method::ServerStopV1(
+                crate::api::schema::EmptyParams::default(),
+            ),
+        });
+        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(response["error"]["code"], "connection_local_only");
+        assert!(!app.state.should_quit);
     }
 
     #[test]

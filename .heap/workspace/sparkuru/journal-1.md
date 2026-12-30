@@ -1245,3 +1245,57 @@ Published 0071 as Latest from the approved tag. Verified seven packages and thei
 ### Next Steps
 
 - 规划混合 PTY 移交与所有权恢复。
+
+
+## Session 46: 混合 PTY 在线交接与故障恢复
+<!-- trellis-session: v=2 fp=cc3aa37afbcc41eb -->
+
+**Date**: 2026-12-28
+**Task**: 混合 PTY 在线交接与故障恢复
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+新增混合托管在线移交。断连前核验接收进程，提交后保留直接 PTY，等待完整接管证据。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `503a94e8` | feat: support live handoff for mixed PTY ownership with failure recovery |
+
+### Testing
+
+- [OK] Linux 4886 通过、21 跳过，10 组隔离验收通过。Agent 使用合成会话及长驻替身。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 升级连续性父任务两项子任务已完成，待归档。
+
+
+## Session 47: Preserve agent session identity across panes and restarts
+<!-- trellis-session: v=2 fp=0bbb752ad0064957 -->
+
+**Date**: 2026-12-29
+**Task**: Preserve agent session identity across panes and restarts
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Reproduced shared Codex daemon misrouting. Verified Linux foreground resume identity and three-pane cold restoration, Claude fork handling and OpenCode selection isolation. Linux regression passed in batches. The 70-pane handoff case failed once with two test workers and passed at default concurrency.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `18849637` | fix: preserve agent session identity across panes and restarts |
+
+### Status
+
+[OK] **Completed**

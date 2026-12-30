@@ -8,12 +8,164 @@ use super::*;
 pub(crate) enum Intent {
     Handled,
     Close,
-    Copy { text: String, cut: bool },
+    Copy {
+        text: String,
+        cut: bool,
+    },
     Paste,
     Save(SaveRequest),
+    Panel,
+    /// Request a fresh authorized original; the preview is never a baseline.
+    EditSource,
 }
 
 impl FilePreview {
+    /// Update client-local presentation state when this reader is hosted by
+    /// the Panel. Call after changing the focused split and before composing.
+    pub(crate) fn set_panel_view(&mut self, focused: bool, split: bool) {
+        let changed = if let Body::Text(reader) = &mut self.body {
+            let changed = !reader.embedded
+                || reader.panel_split != split
+                || (split && reader.panel_focused != focused);
+            reader.embedded = true;
+            reader.panel_focused = focused;
+            reader.panel_split = split;
+            changed
+        } else {
+            false
+        };
+        if changed {
+            self.cached = None;
+        }
+    }
+
+    pub(crate) fn note(title: String, text: String) -> Self {
+        let mut reader = Reader::new(&title, Document::note(text));
+        reader.note_title_width = title.width();
+        reader.embedded = true;
+        Self {
+            standalone: false,
+            title,
+            body: Body::Text(Box::new(reader)),
+            cached: None,
+        }
+    }
+
+    pub(crate) fn note_text(&self) -> &str {
+        match &self.body {
+            Body::Text(reader) => &reader.doc.current.text,
+            _ => "",
+        }
+    }
+
+    pub(crate) fn note_selection(&self) -> std::ops::Range<usize> {
+        match &self.body {
+            Body::Text(reader) => reader.doc.current.selection(),
+            _ => 0..0,
+        }
+    }
+
+    pub(crate) fn note_line_numbers(&self) -> bool {
+        matches!(&self.body, Body::Text(reader) if reader.doc.note && reader.note_line_numbers)
+    }
+
+    pub(crate) fn toggle_note_line_numbers(&mut self) {
+        if let Some(reader) = self.reader_mut() {
+            if reader.doc.note {
+                reader.note_line_numbers = !reader.note_line_numbers;
+            }
+        }
+    }
+
+    pub(crate) fn note_live_preview(&self) -> bool {
+        matches!(&self.body, Body::Text(reader) if reader.doc.note && reader.live_preview)
+    }
+
+    pub(crate) fn set_note_title(&mut self, title: &str) {
+        let Body::Text(reader) = &mut self.body else {
+            return;
+        };
+        let same_note = self.title == title
+            || self
+                .title
+                .strip_suffix(title)
+                .is_some_and(|prefix| prefix.ends_with(" · "));
+        if !reader.doc.note || same_note {
+            return;
+        }
+        self.title = title.to_owned();
+        reader.note_title_width = title.width();
+        self.cached = None;
+    }
+
+    /// Set the scope-qualified Panel title without replacing the document.
+    /// The prefix is absent for a single view and for already-qualified names.
+    pub(crate) fn set_panel_note_title(
+        &mut self,
+        display_name: &str,
+        prefix: Option<&str>,
+        color: ratatui::style::Color,
+    ) {
+        let Self {
+            body,
+            title,
+            cached,
+            ..
+        } = self;
+        let Body::Text(reader) = body else {
+            return;
+        };
+        if !reader.doc.note {
+            return;
+        }
+
+        let title_matches = match prefix {
+            Some(prefix) => {
+                title
+                    .as_str()
+                    .strip_prefix(prefix)
+                    .and_then(|rest| rest.strip_prefix(" · "))
+                    == Some(display_name)
+            }
+            None => title.as_str() == display_name,
+        };
+        let mut changed = false;
+        if !title_matches {
+            *title = prefix.map_or_else(
+                || display_name.to_owned(),
+                |prefix| format!("{prefix} · {display_name}"),
+            );
+            reader.note_title_width = title.width();
+            changed = true;
+        }
+        if reader.panel_title_color != Some(color) {
+            reader.panel_title_color = Some(color);
+            changed = true;
+        }
+        if changed {
+            *cached = None;
+        }
+    }
+
+    pub(crate) fn toggle_live_preview(&mut self) {
+        if let Some(reader) = self.reader_mut() {
+            if !reader.doc.writable() {
+                reader.doc.message =
+                    "Read-only preview. No editable source from this server".into();
+                return;
+            }
+            reader.live_preview = !reader.live_preview;
+            reader.popup = Popup::None;
+        }
+    }
+
+    /// Replace note text in place while keeping cursor, selection and scroll valid.
+    pub(crate) fn note_replace(&mut self, text: String) {
+        if let Some(reader) = self.reader_mut() {
+            reader.replace_note_text(text);
+        }
+    }
+
     /// Only for a complete byte response from a negotiated safe-save source.
     /// Selection identity and capability checks belong to the caller. Never
     /// promote text previews, historical content or diffs through this path.
@@ -68,6 +220,21 @@ impl FilePreview {
         self.reader_mut().map_or(Intent::Close, Reader::close)
     }
 
+    pub(crate) fn request_panel_file_tab_close(&mut self) -> Intent {
+        let Some(reader) = self.reader_mut() else {
+            return Intent::Close;
+        };
+        let intent = reader.close();
+        reader.panel_file_tab_close =
+            matches!(&intent, Intent::Handled) && reader.popup == Popup::Confirm;
+        intent
+    }
+
+    pub(crate) fn take_panel_file_tab_close(&mut self) -> bool {
+        self.reader_mut()
+            .is_some_and(|reader| std::mem::take(&mut reader.panel_file_tab_close))
+    }
+
     /// One-based logical line and grapheme column, independent of wrapping.
     pub(crate) fn locate(&mut self, line: usize, column: usize) {
         if let Some(r) = self.reader_mut() {
@@ -76,13 +243,27 @@ impl FilePreview {
     }
 
     pub(crate) fn key(&mut self, key: &crate::input::TerminalKey) -> Intent {
-        self.reader_mut().map_or(Intent::Handled, |r| r.key(key))
+        let intent = self.reader_mut().map_or(Intent::Handled, |r| r.key(key));
+        self.edit_source_or_explain(intent)
     }
 
     /// Pass absolute terminal coordinates and the actual pane_surface.
     pub(crate) fn mouse(&mut self, area: Rect, event: MouseEvent, speed: usize) -> Intent {
-        self.reader_mut()
-            .map_or(Intent::Handled, |r| r.mouse(area, event, speed))
+        let intent = self
+            .reader_mut()
+            .map_or(Intent::Handled, |r| r.mouse(area, event, speed));
+        self.edit_source_or_explain(intent)
+    }
+
+    fn edit_source_or_explain(&mut self, intent: Intent) -> Intent {
+        if !self.standalone && matches!(&intent, Intent::EditSource) {
+            if let Some(reader) = self.reader_mut() {
+                reader.explain_read_only();
+            }
+            Intent::Handled
+        } else {
+            intent
+        }
     }
 
     /// Also accepts bracketed paste. Deliver to the originating focused view.
@@ -120,8 +301,69 @@ impl FilePreview {
             }
             if !r.doc.saving() {
                 r.close_after_save = false;
+                r.panel_file_tab_close = false;
             }
         }
         Intent::Handled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use ratatui::style::{Color, Modifier, Style};
+
+    #[test]
+    fn panel_note_title_preserves_document_state_and_uses_scope_color() {
+        let mut preview = FilePreview::note("repo".into(), "alpha beta".into());
+        let end = crate::input::TerminalKey::new(KeyCode::End, KeyModifiers::empty());
+        let select = crate::input::TerminalKey::new(KeyCode::Left, KeyModifiers::SHIFT);
+        let _ = preview.key(&end);
+        let _ = preview.key(&select);
+        let selection = preview.note_selection();
+        let text = preview.note_text().to_owned();
+        assert!(!selection.is_empty());
+
+        preview.set_panel_note_title("repo", Some("Workspace"), Color::Cyan);
+        assert_eq!(preview.title, "Workspace · repo");
+        assert_eq!(preview.note_text(), text.as_str());
+        assert_eq!(preview.note_selection(), selection);
+
+        let palette = Palette::catppuccin();
+        let Body::Text(reader) = &preview.body else {
+            panic!("note preview must remain text");
+        };
+        let focused = reader.panel_title_style(Style::default(), &palette);
+        assert_eq!(focused.fg, Some(Color::Cyan));
+        assert!(focused.add_modifier.contains(Modifier::BOLD));
+
+        preview.set_panel_view(false, true);
+        let Body::Text(reader) = &preview.body else {
+            panic!("note preview must remain text");
+        };
+        let unfocused = reader.panel_title_style(Style::default(), &palette);
+        assert_eq!(unfocused.fg, Some(palette.overlay1));
+        assert!(!unfocused.add_modifier.contains(Modifier::BOLD));
+
+        // Per-frame scope refreshes must retain the qualified name.
+        preview.set_note_title("repo");
+        assert_eq!(preview.title, "Workspace · repo");
+        preview.set_panel_note_title("repo", None, Color::Blue);
+        assert_eq!(preview.title, "repo");
+        assert_eq!(preview.note_text(), text.as_str());
+        assert_eq!(preview.note_selection(), selection);
+    }
+
+    #[test]
+    fn unfocused_panel_file_keeps_its_reader_title_style() {
+        let mut reader = Reader::new("source.rs", Document::preview("code".into(), 0));
+        reader.embedded = true;
+        reader.panel_split = true;
+        reader.panel_focused = false;
+        let palette = Palette::catppuccin();
+        let base = Style::default().fg(Color::Magenta);
+
+        assert_eq!(reader.panel_title_style(base, &palette), base);
     }
 }

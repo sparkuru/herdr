@@ -60,6 +60,25 @@ impl ClientShellState {
             }
             return;
         }
+        if let Some(drag) = self.chrome_drag.as_ref() {
+            let rect = match drag {
+                ClientChromeDrag::ActivityWidth => render::vertical_edge(self.hits.activity),
+                ClientChromeDrag::SidebarWidth => self.hits.sidebar_divider,
+                ClientChromeDrag::DockWidth => self.hits.dock_divider,
+                ClientChromeDrag::PortsWidth { .. } => self.hits.ports_divider,
+                ClientChromeDrag::NotesWidth { .. } => self.hits.notes_divider,
+                _ => Rect::default(),
+            };
+            if !rect.is_empty() {
+                render::highlight_divider(
+                    buffer,
+                    rect,
+                    &self.config.palette,
+                    self.config.space_color_host,
+                );
+            }
+            return;
+        }
         if self.overlay.is_some() || self.chrome_drag.is_some() || self.outer_focused == Some(false)
         {
             return;
@@ -76,8 +95,16 @@ impl ClientShellState {
                 return;
             }
             HoverControl::Divider(rect) => {
+                if rect == self.hits.notes_divider && contains(rect, point) {
+                    return;
+                }
                 if render::control_at(&self.hits, point) == Some(control) {
-                    buffer.set_style(rect, Style::default().fg(self.config.palette.accent));
+                    render::highlight_divider(
+                        buffer,
+                        rect,
+                        &self.config.palette,
+                        self.config.space_color_host,
+                    );
                 }
                 return;
             }
@@ -92,6 +119,7 @@ impl ClientShellState {
             HoverControl::NewWorkspace => self.hits.new_workspace,
             HoverControl::EmptyWorkspaceAction => self.hits.empty_workspace_action,
             HoverControl::NewTab => self.hits.new_tab,
+            HoverControl::NotesLauncher => self.hits.notes_launcher,
             HoverControl::Tab(index) => {
                 let Some((rect, id)) = self.hits.tabs.get(index) else {
                     return;
@@ -186,6 +214,7 @@ impl ClientShellState {
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
+            notes_visible: self.notes.visible,
         };
         if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
@@ -215,7 +244,30 @@ impl ClientShellState {
             &mut self.hits,
             self.snapshot.as_deref(),
             self.activity_hover,
+            self.ports.open,
         );
+        if !layout.ports_overlay {
+            ports_layout::render_sidebar(
+                &mut buffer,
+                layout,
+                &self.ports,
+                &mut self.hits,
+                &self.config,
+                self.control_pointer,
+                self.chrome_drag.as_ref(),
+            );
+        }
+        if self.config.palette.sidebar_bg == ratatui::style::Color::Reset
+            && self.config.space_color_host.background.is_some()
+        {
+            render::paint_vertical_divider(
+                &mut buffer,
+                render::vertical_edge(sidebar),
+                &self.config.palette,
+                self.config.space_color_host,
+                false,
+            );
+        }
         self.render_control_hover(&mut buffer);
         if self.config.mouse_capture
             && self.overlay.is_none()
@@ -271,7 +323,11 @@ impl ClientShellState {
         }
         render::render_mode_bar(
             &mut buffer,
-            layout.content,
+            if layout.ports.is_empty() {
+                layout.content
+            } else {
+                layout.pane_surface
+            },
             self.mode,
             None,
             self.endpoint_error.as_deref(),
@@ -289,7 +345,28 @@ impl ClientShellState {
                 &self.config.palette,
             );
         }
-        let frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
+        if self.ports_overlay_visible(layout) {
+            ports_layout::render_sidebar(
+                &mut buffer,
+                layout,
+                &self.ports,
+                &mut self.hits,
+                &self.config,
+                self.control_pointer,
+                self.chrome_drag.as_ref(),
+            );
+        }
+        let cursor = if matches!(self.overlay, Some(ClientShellOverlay::Ports)) {
+            ports::render(&mut buffer, &self.ports, &self.config.palette, layout.ports).and_then(
+                |rendered| {
+                    self.hits.ports = rendered.hits;
+                    rendered.cursor
+                },
+            )
+        } else {
+            None
+        };
+        let frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, cursor, &[]);
         let mut graphics = if self.dock_transition_pending {
             self.dock_transition_pending = false;
             self.graphics.encode_output(
@@ -313,6 +390,7 @@ impl ClientShellState {
         cols: u16,
         rows: u16,
     ) -> Option<crate::client::frame_output::ComposedFrame> {
+        self.notes.bind(&self.active_endpoint_id);
         if self.config.reduced_motion || self.sidebar_collapsed {
             self.sections.stop_slides();
         }
@@ -353,6 +431,33 @@ impl ClientShellState {
             return None;
         }
         let layout = self.layout(cols, rows);
+        if let Some(ClientShellOverlay::GlobalMenu(menu)) = self.overlay.as_mut() {
+            let visible = usize::from(layout.content.height.min(8).saturating_sub(2));
+            if visible > 0 {
+                if menu.highlighted < menu.first_visible {
+                    menu.first_visible = menu.highlighted;
+                } else if menu.highlighted >= menu.first_visible + visible {
+                    menu.first_visible = menu.highlighted + 1 - visible;
+                }
+            }
+        }
+        let notes_tab_separator = if layout.notes.is_empty() || layout.tab_bar.is_empty() {
+            None
+        } else {
+            match self.config.tab_bar_position {
+                TabBarPositionConfig::Top
+                    if layout.notes.y == layout.tab_bar.bottom().saturating_add(1) =>
+                {
+                    Some(layout.tab_bar.bottom())
+                }
+                TabBarPositionConfig::Bottom
+                    if layout.notes.bottom().saturating_add(1) == layout.tab_bar.y =>
+                {
+                    Some(layout.notes.bottom())
+                }
+                _ => None,
+            }
+        };
         if self.last_tab_bar_width != Some(layout.tab_bar.width) {
             self.last_tab_bar_width = Some(layout.tab_bar.width);
             self.reveal_focused_tab = true;
@@ -412,8 +517,15 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
+                notes_visible: self.notes.visible,
             },
         );
+        self.hits.notes = layout.notes;
+        self.hits.notes_divider = if self.config.mouse_capture {
+            layout.notes_divider
+        } else {
+            Rect::default()
+        };
         activity::render_activity(
             &mut buffer,
             layout,
@@ -421,24 +533,42 @@ impl ClientShellState {
             &mut self.hits,
             self.snapshot.as_deref(),
             self.activity_hover,
+            self.ports.open,
         );
+        if !layout.ports_overlay {
+            ports_layout::render_sidebar(
+                &mut buffer,
+                layout,
+                &self.ports,
+                &mut self.hits,
+                &self.config,
+                self.control_pointer,
+                self.chrome_drag.as_ref(),
+            );
+        }
+        if self.config.palette.sidebar_bg == ratatui::style::Color::Reset
+            && self.config.space_color_host.background.is_some()
+        {
+            render::paint_vertical_divider(
+                &mut buffer,
+                render::vertical_edge(layout.sidebar),
+                &self.config.palette,
+                self.config.space_color_host,
+                false,
+            );
+        }
         if !layout.dock_surface.is_empty() {
             if self.config.mouse_capture {
                 self.hits.dock_divider = layout.dock_divider;
                 self.hits.dock_surface = layout.dock_surface;
             }
-            for row in layout.dock_divider.y..layout.dock_divider.bottom() {
-                render::put_text(
-                    &mut buffer,
-                    layout.dock_divider.x,
-                    row,
-                    1,
-                    "│",
-                    Style::default()
-                        .fg(self.config.palette.surface_dim)
-                        .bg(self.config.palette.sidebar_bg),
-                );
-            }
+            render::paint_vertical_divider(
+                &mut buffer,
+                layout.dock_divider,
+                &self.config.palette,
+                self.config.space_color_host,
+                false,
+            );
             if self.dock_frame.is_none() && self.remote_dock.is_none() {
                 render::put_text(
                     &mut buffer,
@@ -449,6 +579,56 @@ impl ClientShellState {
                     Style::default()
                         .fg(self.config.palette.overlay0)
                         .bg(self.config.palette.panel_bg),
+                );
+            }
+        }
+        let notes_divider_hovered = !layout.notes_divider.is_empty()
+            && self.control_pointer.is_some_and(|(control, point)| {
+                control == HoverControl::Divider(self.hits.notes_divider)
+                    && contains(self.hits.notes_divider, point)
+            });
+        let notes_divider_active = !layout.notes_divider.is_empty()
+            && (notes_divider_hovered
+                || matches!(self.chrome_drag, Some(ClientChromeDrag::NotesWidth { .. })));
+        let has_notes_separator = !layout.notes_divider.is_empty() || notes_tab_separator.is_some();
+        let separator_fg = if has_notes_separator {
+            render::divider_foreground(
+                &self.config.palette,
+                self.config.palette.sidebar_bg,
+                self.config.space_color_host,
+                false,
+            )
+        } else {
+            self.config.palette.surface_dim
+        };
+        if !layout.notes_divider.is_empty() {
+            render::paint_vertical_divider(
+                &mut buffer,
+                layout.notes_divider,
+                &self.config.palette,
+                self.config.space_color_host,
+                notes_divider_active,
+            );
+        }
+        if let Some(y) = notes_tab_separator {
+            let junction = (!layout.notes_divider.is_empty())
+                .then_some(layout.notes_divider.x + layout.notes_divider.width / 2);
+            for x in layout.tab_bar.x..layout.tab_bar.right() {
+                let symbol = if junction == Some(x) {
+                    match self.config.tab_bar_position {
+                        TabBarPositionConfig::Top => "┬",
+                        TabBarPositionConfig::Bottom => "┴",
+                    }
+                } else {
+                    "─"
+                };
+                render::put_text(
+                    &mut buffer,
+                    x,
+                    y,
+                    1,
+                    symbol,
+                    Style::default().fg(separator_fg),
                 );
             }
         }
@@ -471,29 +651,37 @@ impl ClientShellState {
             &self.config,
             self.overlay.is_none(),
         );
+        let clip_notes_separator = |mut rect: Rect| {
+            if notes_tab_separator.is_some() {
+                rect.height = rect
+                    .height
+                    .min(layout.pane_surface.bottom().saturating_sub(rect.y));
+            }
+            rect
+        };
         self.hits.panes = surface
             .panes
             .iter()
             .map(|pane| PaneHit {
-                rect: Rect::new(
+                rect: clip_notes_separator(Rect::new(
                     layout.pane_surface.x.saturating_add(pane.rect.x),
                     layout.pane_surface.y.saturating_add(pane.rect.y),
                     pane.rect.width,
                     pane.rect.height,
-                ),
-                inner_rect: Rect::new(
+                )),
+                inner_rect: clip_notes_separator(Rect::new(
                     layout.pane_surface.x.saturating_add(pane.inner_rect.x),
                     layout.pane_surface.y.saturating_add(pane.inner_rect.y),
                     pane.inner_rect.width,
                     pane.inner_rect.height,
-                ),
+                )),
                 scrollbar_rect: pane.scrollbar_rect.map(|rect| {
-                    Rect::new(
+                    clip_notes_separator(Rect::new(
                         layout.pane_surface.x.saturating_add(rect.x),
                         layout.pane_surface.y.saturating_add(rect.y),
                         rect.width,
                         rect.height,
-                    )
+                    ))
                 }),
                 scroll: pane.scroll.map(|metrics| crate::pane::ScrollMetrics {
                     offset_from_bottom: usize::try_from(metrics.offset_from_bottom)
@@ -530,17 +718,21 @@ impl ClientShellState {
                     split.area.width,
                     split.area.height,
                 ),
-                hit_rect: Rect::new(
+                hit_rect: clip_notes_separator(Rect::new(
                     layout.pane_surface.x.saturating_add(split.hit_rect.x),
                     layout.pane_surface.y.saturating_add(split.hit_rect.y),
                     split.hit_rect.width,
                     split.hit_rect.height,
-                ),
+                )),
                 path: split.path.clone(),
                 topology_signature,
             })
             .collect();
         if !self.config.mouse_capture {
+            self.hits.pane_splits.clear();
+        }
+        if layout.pane_surface.width == 0 || layout.pane_surface.height == 0 {
+            self.hits.panes.clear();
             self.hits.pane_splits.clear();
         }
         let mode_bar_area = if layout.mobile_header.is_empty()
@@ -574,6 +766,7 @@ impl ClientShellState {
             self.hits.new_tab = Rect::default();
             self.hits.tab_scroll_left = Rect::default();
             self.hits.tab_scroll_right = Rect::default();
+            self.hits.notes_launcher = Rect::default();
         }
         let mut frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
         let mode_bar_cells = mode_bar.map(|bar| {
@@ -609,9 +802,21 @@ impl ClientShellState {
             }
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
+        if self.ports_sidebar_input_focused() {
+            frame.cursor = None;
+        }
         let mut occlusion = crate::kitty_graphics::surface::Occlusion::default();
         occlusion.cover(layout.dock_divider);
         occlusion.cover(layout.dock_surface);
+        if !layout.ports_overlay {
+            occlusion.cover(layout.ports);
+        }
+        occlusion.cover(layout.ports_divider);
+        occlusion.cover(layout.notes);
+        occlusion.cover(layout.notes_divider);
+        if let Some(y) = notes_tab_separator {
+            occlusion.cover(Rect::new(layout.tab_bar.x, y, layout.tab_bar.width, 1));
+        }
         let has_selection = self
             .selection
             .as_ref()
@@ -731,6 +936,11 @@ impl ClientShellState {
             }
             occlusion.start_preview(layout.pane_surface);
         }
+        if !layout.notes.is_empty() {
+            self.note_draw(&mut frame, layout.notes);
+        }
+        let snapshot = self.snapshot.as_deref()?;
+        let surface = self.pane_surface.as_ref()?;
         self.hits.notification_toast = Rect::default();
         let has_config_diagnostic = self.config_diagnostic.is_some();
         let active_lifecycle = self
@@ -927,9 +1137,41 @@ impl ClientShellState {
         if let Some(bar) = mode_bar {
             occlusion.cover(bar);
         }
+        if self.ports_overlay_visible(layout) {
+            let mut composed = frame.to_ratatui_buffer()?;
+            let cursor = if self.ports.focused {
+                None
+            } else {
+                frame
+                    .cursor
+                    .clone()
+                    .filter(|cursor| !contains(layout.ports, (cursor.x, cursor.y)))
+            };
+            ports_layout::render_sidebar(
+                &mut composed,
+                layout,
+                &self.ports,
+                &mut self.hits,
+                &self.config,
+                self.control_pointer,
+                self.chrome_drag.as_ref(),
+            );
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
+            occlusion.cover(layout.ports);
+        }
         if let Some(overlay) = self.overlay.as_ref() {
             let mut composed = frame.to_ratatui_buffer()?;
-            let cursor = if let ClientShellOverlay::ContextMenu(menu) = overlay {
+            let cursor = if matches!(overlay, ClientShellOverlay::Ports) {
+                let rendered = ports::render(
+                    &mut composed,
+                    &self.ports,
+                    &self.config.palette,
+                    layout.ports,
+                )?;
+                occlusion.cover(rendered.hits.area);
+                self.hits.ports = rendered.hits;
+                rendered.cursor
+            } else if let ClientShellOverlay::ContextMenu(menu) = overlay {
                 let rendered = render::render_context_menu(
                     &mut composed,
                     layout.content,
@@ -938,6 +1180,7 @@ impl ClientShellState {
                 )?;
                 occlusion.cover(rendered.area);
                 self.hits.context_menu_rows = rendered.menu_rows;
+                self.hits.context_menu_separators = rendered.menu_separators;
                 None
             } else if let ClientShellOverlay::GlobalMenu(menu) = overlay {
                 let rendered = render::render_global_menu(

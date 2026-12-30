@@ -1,0 +1,49 @@
+{
+  "history": [
+    {
+      "time": "2026-12-30T02:22:49.658450+00:00",
+      "task": "12-30-sidebar-ports",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "desktop37-ssh1 missing perl in lab image, fixture did not start"
+    },
+    {
+      "time": "2026-12-30T02:23:12.021275+00:00",
+      "task": "12-30-sidebar-ports",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "desktop37-ssh2 requires absolute sshd path, no transfer yet"
+    },
+    {
+      "time": "2026-12-30T02:49:33.751957+00:00",
+      "task": "12-30-sidebar-ports",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "desktop37-full just test stopped 1637/5127 at initial_surface_size_uses_persisted_endpoint_chrome 96x29 vs 94x27"
+    },
+    {
+      "time": "2026-12-30T03:04:18.620096+00:00",
+      "task": "12-30-sidebar-ports",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "desktop37-suite 5077 passed 51 failed 22 skipped. Unconditional rail changed no-dock geometry. Restore original dock gated layout and initial geometry."
+    },
+    {
+      "time": "2026-12-30T03:10:26.227881+00:00",
+      "task": "12-30-sidebar-ports",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "desktop37-final 978/978 including previous failures, lint, UI 6/6, debug build, ssh-final isolated loopback; separate optional CoW benchmark unavailable"
+    }
+  ]
+}

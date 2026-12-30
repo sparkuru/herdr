@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::io;
 use std::path::Path;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering},
     Arc, Mutex, OnceLock,
 };
 
@@ -778,6 +778,82 @@ pub(crate) enum DetectionAuthority {
     Program,
 }
 
+/// The revision makes an authority round trip visible even when notifications
+/// coalesce before the detector wakes up.
+struct DetectionAuthorityState(AtomicU64);
+
+impl DetectionAuthorityState {
+    const MASK: u64 = 3;
+
+    fn new(authority: DetectionAuthority) -> Self {
+        Self(AtomicU64::new(authority as u64))
+    }
+
+    fn snapshot(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn set(&self, authority: DetectionAuthority) -> u64 {
+        self.0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
+                ((previous & Self::MASK) != authority as u64).then(|| {
+                    (previous & !Self::MASK).wrapping_add(Self::MASK + 1) | authority as u64
+                })
+            })
+            .unwrap_or_else(|previous| previous)
+            & Self::MASK
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DetectionResetIdentity {
+    agent: Option<Agent>,
+    shell_pid: u32,
+    last_foreground_group: Option<u32>,
+    previous_authority: u64,
+    current_authority: u64,
+    previous_session: u64,
+    current_session: u64,
+    release_or_exit_pending: bool,
+}
+
+/// A reset is eligible only after a fresh foreground probe proves that the
+/// exact tracked Codex process still owns the same foreground job.
+fn preserve_codex_detection_on_reset(
+    identity: DetectionResetIdentity,
+    job: &AgentJobTracker,
+    processes: &impl AgentProcessLiveness,
+    foreground_group: impl Fn(u32) -> Option<u32>,
+    probe: impl FnOnce(u32, Option<u32>) -> ProcessProbeResult,
+) -> bool {
+    if identity.agent != Some(Agent::Codex)
+        || identity.shell_pid == 0
+        || identity.release_or_exit_pending
+        || identity.previous_authority != identity.current_authority
+        || identity.previous_session != identity.current_session
+        || identity.current_authority & DetectionAuthorityState::MASK
+            != DetectionAuthority::Process as u64
+    {
+        return false;
+    }
+    let Some(group) = foreground_group(identity.shell_pid) else {
+        return false;
+    };
+    if identity.last_foreground_group != Some(group) {
+        return false;
+    }
+    let observed = probe(identity.shell_pid, Some(group));
+    observed.agent == Some(Agent::Codex)
+        && observed.process_group_id == Some(group)
+        && job.matches_foreground(
+            identity.shell_pid,
+            observed.agent_pid,
+            group,
+            |shell, pid, token| processes.live_process_group(shell, pid, token),
+        )
+        && foreground_group(identity.shell_pid) == Some(group)
+}
+
 /// Lifecycle-hook authority normally skips steady-state probes, but a held
 /// agent is invisible to its hooks once killed, so it keeps the probe cadence.
 fn should_check_foreground_process(
@@ -1067,7 +1143,7 @@ fn spawn_basic_detection_task(
     terminal: Arc<PaneTerminal>,
     content_seq: Arc<AtomicU64>,
     detection_content_seq: Arc<AtomicU64>,
-    detection_authority: Arc<AtomicU8>,
+    detection_authority: Arc<DetectionAuthorityState>,
     self_reported_agent_active: Arc<AtomicBool>,
     state_events: mpsc::Sender<AppEvent>,
 ) -> (
@@ -1103,6 +1179,8 @@ fn spawn_basic_detection_task(
         let mut pending_question_scan = PendingQuestionScan::default();
         let mut last_self_reported_shell_check = None;
         let mut agent_job = AgentJobTracker::default();
+        let mut identity_authority = detection_authority.snapshot();
+        let mut identity_session = terminal.question_detection_session_generation();
 
         loop {
             let sleep_duration = if pending_idle.active() {
@@ -1130,25 +1208,57 @@ fn spawn_basic_detection_task(
                     &mut last_codex_prompt_ready,
                 )
                 .await;
-                agent_presence = AgentDetectionPresence::from_agent(None);
-                state = AgentState::Unknown;
-                last_visible_idle = false;
-                last_visible_blocker = false;
-                last_visible_working = false;
-                last_visible_signal_refresh = None;
-                last_process_check = std::time::Instant::now();
-                last_foreground_pgid = None;
-                has_process_probe = false;
-                acquisition_started_at = None;
-                last_content_change_at = None;
-                pending_foreground_shell_clear = false;
-                foreground_shell_exit_reported = false;
-                release_was_active = false;
+                let authority = detection_authority.snapshot();
+                let session = terminal.question_detection_session_generation();
+                let release_pending = pending_release_for_task
+                    .lock()
+                    .map_or(true, |pending| pending.is_some());
+                let preserve = preserve_codex_detection_on_reset(
+                    DetectionResetIdentity {
+                        agent: agent_presence.current_agent(),
+                        shell_pid: child_pid.load(Ordering::Acquire),
+                        last_foreground_group: last_foreground_pgid,
+                        previous_authority: identity_authority,
+                        current_authority: authority,
+                        previous_session: identity_session,
+                        current_session: session,
+                        release_or_exit_pending: release_pending
+                            || release_was_active
+                            || pending_foreground_shell_clear
+                            || foreground_shell_exit_reported,
+                    },
+                    &agent_job,
+                    &PlatformAgentProcesses,
+                    crate::detect::foreground_process_group_id,
+                    probe_foreground_process,
+                ) && detection_authority.snapshot() == authority
+                    && terminal.question_detection_session_generation() == session
+                    && pending_release_for_task
+                        .lock()
+                        .is_ok_and(|pending| pending.is_none());
+                if !preserve {
+                    identity_authority = authority;
+                    identity_session = session;
+                    agent_presence = AgentDetectionPresence::from_agent(None);
+                    state = AgentState::Unknown;
+                    last_visible_idle = false;
+                    last_visible_blocker = false;
+                    last_visible_working = false;
+                    last_visible_signal_refresh = None;
+                    last_process_check = std::time::Instant::now();
+                    last_foreground_pgid = None;
+                    has_process_probe = false;
+                    acquisition_started_at = None;
+                    last_content_change_at = None;
+                    pending_foreground_shell_clear = false;
+                    foreground_shell_exit_reported = false;
+                    release_was_active = false;
+                    agent_startup_grace_until = None;
+                    agent_job = AgentJobTracker::default();
+                }
                 last_detection_text.clear();
                 last_screen_scan_detection_content_seq = None;
-                agent_startup_grace_until = None;
                 pending_idle.clear();
-                agent_job = AgentJobTracker::default();
             }
 
             let now = std::time::Instant::now();
@@ -1162,7 +1272,7 @@ fn spawn_basic_detection_task(
             let pid = child_pid.load(Ordering::Acquire);
             let mut agent_changed = false;
             let mut agent = agent_presence.current_agent();
-            let authority = detection_authority.load(Ordering::Acquire);
+            let authority = detection_authority.snapshot() & DetectionAuthorityState::MASK;
             report_self_reported_agent_shell_return(
                 &self_reported_agent_active,
                 pid,
@@ -1182,10 +1292,10 @@ fn spawn_basic_detection_task(
                     pid,
                 )
                 .await;
-            if authority == DetectionAuthority::Program as u8 {
+            if authority == DetectionAuthority::Program as u64 {
                 continue;
             }
-            let lifecycle_authority_active = authority == DetectionAuthority::Hook as u8;
+            let lifecycle_authority_active = authority == DetectionAuthority::Hook as u64;
             let foreground_pgid = (pid > 0)
                 .then(|| crate::detect::foreground_process_group_id(pid))
                 .flatten();
@@ -1274,6 +1384,9 @@ fn spawn_basic_detection_task(
                             last_visible_blocker = false;
                             last_visible_working = false;
                             last_visible_signal_refresh = None;
+                            agent_job.confirm_acquisition(agent);
+                            identity_authority = detection_authority.snapshot();
+                            identity_session = terminal.question_detection_session_generation();
                             publish_agent_process_detected_event(
                                 state_events.clone(),
                                 pane_id,
@@ -1391,6 +1504,9 @@ fn spawn_basic_detection_task(
                     visible_working,
                     process_exited: publish_process_exited,
                 } => {
+                    // Associate this fresh lifecycle observation with the
+                    // session already known when it was observed.
+                    identity_session = terminal.question_detection_session_generation();
                     apply_agent_detection_publish_update(
                         state_events.clone(),
                         pane_id,
@@ -1672,7 +1788,7 @@ pub struct PaneRuntime {
     content_seq: Arc<AtomicU64>,
     content_write_lock: Arc<Mutex<()>>,
     detection_content_seq: Arc<AtomicU64>,
-    detection_authority: Arc<AtomicU8>,
+    detection_authority: Arc<DetectionAuthorityState>,
     self_reported_agent_active: Arc<AtomicBool>,
     detect_reset_notify: Arc<Notify>,
     pending_release: Arc<Mutex<Option<PendingAgentRelease>>>,
@@ -2955,7 +3071,7 @@ impl PaneRuntime {
         } else {
             DetectionAuthority::Process
         };
-        let detection_authority = Arc::new(AtomicU8::new(authority as u8));
+        let detection_authority = Arc::new(DetectionAuthorityState::new(authority));
         let self_reported_agent_active = Arc::new(AtomicBool::new(program_status.is_some()));
         let (detect_handle, detect_reset_notify, pending_release) = spawn_basic_detection_task(
             pane_id,
@@ -3122,7 +3238,7 @@ impl PaneRuntime {
         } else {
             DetectionAuthority::Process
         };
-        let detection_authority = Arc::new(AtomicU8::new(authority as u8));
+        let detection_authority = Arc::new(DetectionAuthorityState::new(authority));
         let self_reported_agent_active = Arc::new(AtomicBool::new(program_active));
         {
             let child_pid = child_pid.clone();
@@ -3302,6 +3418,8 @@ impl PaneRuntime {
                 let mut pending_question_scan = PendingQuestionScan::default();
                 let mut last_self_reported_shell_check = None;
                 let mut agent_job = AgentJobTracker::default();
+                let mut identity_authority = detection_authority_for_task.snapshot();
+                let mut identity_session = terminal.question_detection_session_generation();
 
                 tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -3339,25 +3457,58 @@ impl PaneRuntime {
                             &mut last_codex_prompt_ready,
                         )
                         .await;
-                        agent_presence = AgentDetectionPresence::from_agent(None);
-                        state = AgentState::Unknown;
-                        last_visible_idle = false;
-                        last_foreground_pgid = None;
-                        has_process_probe = false;
-                        acquisition_started_at = None;
-                        last_content_change_at = None;
-                        pending_foreground_shell_clear = false;
-                        foreground_shell_exit_reported = false;
-                        release_was_active = false;
-                        pending_restore_probe = false;
-                        last_visible_blocker = false;
-                        last_visible_working = false;
-                        last_visible_signal_refresh = None;
+                        let authority = detection_authority_for_task.snapshot();
+                        let session = terminal.question_detection_session_generation();
+                        let release_pending = pending_release_for_task
+                            .lock()
+                            .map_or(true, |pending| pending.is_some());
+                        let preserve = preserve_codex_detection_on_reset(
+                            DetectionResetIdentity {
+                                agent: agent_presence.current_agent(),
+                                shell_pid: child_pid.load(Ordering::Acquire),
+                                last_foreground_group: last_foreground_pgid,
+                                previous_authority: identity_authority,
+                                current_authority: authority,
+                                previous_session: identity_session,
+                                current_session: session,
+                                release_or_exit_pending: release_pending
+                                    || release_was_active
+                                    || pending_foreground_shell_clear
+                                    || foreground_shell_exit_reported
+                                    || pending_restore_probe,
+                            },
+                            &agent_job,
+                            &PlatformAgentProcesses,
+                            detect::foreground_process_group_id,
+                            probe_foreground_process,
+                        ) && detection_authority_for_task.snapshot() == authority
+                            && terminal.question_detection_session_generation() == session
+                            && pending_release_for_task
+                                .lock()
+                                .is_ok_and(|pending| pending.is_none());
+                        if !preserve {
+                            identity_authority = authority;
+                            identity_session = session;
+                            agent_presence = AgentDetectionPresence::from_agent(None);
+                            state = AgentState::Unknown;
+                            last_visible_idle = false;
+                            last_foreground_pgid = None;
+                            has_process_probe = false;
+                            acquisition_started_at = None;
+                            last_content_change_at = None;
+                            pending_foreground_shell_clear = false;
+                            foreground_shell_exit_reported = false;
+                            release_was_active = false;
+                            pending_restore_probe = false;
+                            last_visible_blocker = false;
+                            last_visible_working = false;
+                            last_visible_signal_refresh = None;
+                            agent_startup_grace_until = None;
+                            agent_job = AgentJobTracker::default();
+                        }
                         last_detection_text.clear();
                         last_screen_scan_detection_content_seq = None;
-                        agent_startup_grace_until = None;
                         pending_idle.clear();
-                        agent_job = AgentJobTracker::default();
                     }
 
                     let now = Instant::now();
@@ -3370,7 +3521,8 @@ impl PaneRuntime {
                     release_was_active = suppressed_agent.is_some();
                     let pid = child_pid.load(Ordering::Acquire);
                     let mut agent = agent_presence.current_agent();
-                    let authority = detection_authority_for_task.load(Ordering::Acquire);
+                    let authority =
+                        detection_authority_for_task.snapshot() & DetectionAuthorityState::MASK;
                     report_self_reported_agent_shell_return(
                         &self_reported_agent_active_for_task,
                         pid,
@@ -3397,10 +3549,10 @@ impl PaneRuntime {
                             render_notify.notify_one();
                         }
                     }
-                    if authority == DetectionAuthority::Program as u8 {
+                    if authority == DetectionAuthority::Program as u64 {
                         continue;
                     }
-                    let lifecycle_authority_active = authority == DetectionAuthority::Hook as u8;
+                    let lifecycle_authority_active = authority == DetectionAuthority::Hook as u64;
                     let process_probe_input = ProcessProbeInput {
                         current_agent: agent,
                         suppressed_agent,
@@ -3531,6 +3683,11 @@ impl PaneRuntime {
                                         last_visible_blocker = false;
                                         last_visible_working = false;
                                         last_visible_signal_refresh = None;
+                                        agent_job.confirm_acquisition(agent);
+                                        identity_authority =
+                                            detection_authority_for_task.snapshot();
+                                        identity_session =
+                                            terminal.question_detection_session_generation();
                                         publish_agent_process_detected_event(
                                             state_events.clone(),
                                             pane_id,
@@ -3671,6 +3828,7 @@ impl PaneRuntime {
                             visible_working,
                             process_exited: publish_process_exited,
                         } => {
+                            identity_session = terminal.question_detection_session_generation();
                             apply_agent_detection_publish_update(
                                 state_events.clone(),
                                 pane_id,
@@ -3755,12 +3913,10 @@ impl PaneRuntime {
     }
 
     pub(crate) fn set_detection_authority(&self, authority: DetectionAuthority) {
-        let previous = self
-            .detection_authority
-            .swap(authority as u8, Ordering::AcqRel);
-        if previous != authority as u8
+        let previous = self.detection_authority.set(authority);
+        if previous != authority as u64
             && (authority == DetectionAuthority::Hook
-                || previous == DetectionAuthority::Program as u8)
+                || previous == DetectionAuthority::Program as u64)
         {
             self.terminal.invalidate_question_detection();
             self.detect_reset_notify.notify_one();
@@ -4586,7 +4742,9 @@ impl PaneRuntime {
                 content_seq: Arc::new(AtomicU64::new(0)),
                 content_write_lock: Arc::new(Mutex::new(())),
                 detection_content_seq: Arc::new(AtomicU64::new(0)),
-                detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
+                detection_authority: Arc::new(DetectionAuthorityState::new(
+                    DetectionAuthority::Process,
+                )),
                 self_reported_agent_active: Arc::new(AtomicBool::new(false)),
                 detect_reset_notify: Arc::new(Notify::new()),
                 pending_release: Arc::new(Mutex::new(None)),
@@ -5962,7 +6120,9 @@ mod tests {
             content_seq: Arc::new(AtomicU64::new(0)),
             content_write_lock: Arc::new(Mutex::new(())),
             detection_content_seq: Arc::new(AtomicU64::new(0)),
-            detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
+            detection_authority: Arc::new(DetectionAuthorityState::new(
+                DetectionAuthority::Process,
+            )),
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
@@ -6002,7 +6162,9 @@ mod tests {
             content_seq: Arc::new(AtomicU64::new(0)),
             content_write_lock: Arc::new(Mutex::new(())),
             detection_content_seq: Arc::new(AtomicU64::new(0)),
-            detection_authority: Arc::new(AtomicU8::new(DetectionAuthority::Process as u8)),
+            detection_authority: Arc::new(DetectionAuthorityState::new(
+                DetectionAuthority::Process,
+            )),
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
             preserve_processes_on_drop: true,
@@ -6201,6 +6363,7 @@ mod tests {
                 agent_pid: u32,
                 foreground_group: u32,
             ) -> (ForegroundShellAgentAction, bool) {
+                let previous_agent = self.presence.current_agent();
                 let result = observe_foreground_agent(
                     &mut self.presence,
                     &mut self.job,
@@ -6216,6 +6379,14 @@ mod tests {
                     &self.processes,
                     PaneId::from_raw(1),
                 );
+                if result.1
+                    && (self.presence.current_agent() != previous_agent
+                        || result.0 == ForegroundShellAgentAction::ReportReplacementProcess)
+                {
+                    if let Some(agent) = self.presence.current_agent() {
+                        self.job.confirm_acquisition(agent);
+                    }
+                }
                 // The loop publishes the pending exit before the next probe.
                 if self.pending_clear {
                     self.exit_reported = true;
@@ -6246,6 +6417,420 @@ mod tests {
                 assert!(!self.job.in_background());
             }
         }
+    }
+
+    fn reset_identity() -> DetectionResetIdentity {
+        DetectionResetIdentity {
+            agent: Some(Agent::Codex),
+            shell_pid: held_agent::SHELL,
+            last_foreground_group: Some(held_agent::WRAPPER_JOB),
+            previous_authority: DetectionAuthority::Process as u64,
+            current_authority: DetectionAuthority::Process as u64,
+            previous_session: 1,
+            current_session: 1,
+            release_or_exit_pending: false,
+        }
+    }
+
+    fn reset_preserves(
+        pane: &held_agent::Pane,
+        identity: DetectionResetIdentity,
+        identified_agent: Option<Agent>,
+        identified_pid: Option<u32>,
+    ) -> bool {
+        preserve_codex_detection_on_reset(
+            identity,
+            &pane.job,
+            &pane.processes,
+            |_| Some(held_agent::WRAPPER_JOB),
+            |_, group| ProcessProbeResult {
+                process_group_id: group,
+                foreground_is_pane_shell: false,
+                agent: identified_agent,
+                agent_pid: identified_pid,
+                process_name: None,
+            },
+        )
+    }
+
+    #[test]
+    fn codex_reload_requires_the_same_known_foreground_process() {
+        let mut pane = held_agent::Pane::with_agent(Agent::Codex);
+        let identity = reset_identity();
+        assert!(reset_preserves(
+            &pane,
+            identity,
+            Some(Agent::Codex),
+            Some(held_agent::AGENT_PID)
+        ));
+        assert!(!reset_preserves(&pane, identity, None, None));
+        assert!(!reset_preserves(&pane, identity, Some(Agent::Codex), None));
+        assert!(!reset_preserves(
+            &pane,
+            identity,
+            Some(Agent::Codex),
+            Some(31)
+        ));
+        assert!(!reset_preserves(
+            &pane,
+            identity,
+            Some(Agent::Claude),
+            Some(held_agent::AGENT_PID)
+        ));
+
+        // Reusing the pid is not the original process, even after a regular
+        // same-name probe has refreshed the job tracker's live-process field.
+        pane.processes
+            .spawn(held_agent::AGENT_PID, 9_000, held_agent::WRAPPER_JOB);
+        assert!(!reset_preserves(
+            &pane,
+            identity,
+            Some(Agent::Codex),
+            Some(held_agent::AGENT_PID)
+        ));
+        pane.probe(Some(Agent::Codex), held_agent::WRAPPER_JOB);
+        assert!(!reset_preserves(
+            &pane,
+            identity,
+            Some(Agent::Codex),
+            Some(held_agent::AGENT_PID)
+        ));
+
+        let mut pane = held_agent::Pane::with_agent(Agent::Codex);
+        pane.processes.spawn(31, 9_000, held_agent::WRAPPER_JOB);
+        pane.probe_process(Some(Agent::Codex), 31, held_agent::WRAPPER_JOB);
+        assert!(!reset_preserves(
+            &pane,
+            identity,
+            Some(Agent::Codex),
+            Some(31)
+        ));
+    }
+
+    #[test]
+    fn codex_reload_rejects_unknown_identity_release_and_foreground_changes() {
+        let mut pane = held_agent::Pane::with_agent(Agent::Codex);
+        let identity = reset_identity();
+        for invalid in [
+            DetectionResetIdentity {
+                agent: None,
+                ..identity
+            },
+            DetectionResetIdentity {
+                agent: Some(Agent::Claude),
+                ..identity
+            },
+            DetectionResetIdentity {
+                shell_pid: 0,
+                ..identity
+            },
+            DetectionResetIdentity {
+                last_foreground_group: None,
+                ..identity
+            },
+            DetectionResetIdentity {
+                last_foreground_group: Some(99),
+                ..identity
+            },
+            DetectionResetIdentity {
+                current_session: 2,
+                ..identity
+            },
+            DetectionResetIdentity {
+                release_or_exit_pending: true,
+                ..identity
+            },
+        ] {
+            assert!(!reset_preserves(
+                &pane,
+                invalid,
+                Some(Agent::Codex),
+                Some(held_agent::AGENT_PID)
+            ));
+        }
+
+        let groups_read = Cell::new(0);
+        assert!(!preserve_codex_detection_on_reset(
+            identity,
+            &pane.job,
+            &pane.processes,
+            |_| {
+                groups_read.set(groups_read.get() + 1);
+                (groups_read.get() == 1).then_some(held_agent::WRAPPER_JOB)
+            },
+            |_, group| ProcessProbeResult {
+                process_group_id: group,
+                foreground_is_pane_shell: false,
+                agent: Some(Agent::Codex),
+                agent_pid: Some(held_agent::AGENT_PID),
+                process_name: None,
+            },
+        ));
+        pane.assert_held_while_shell_in_front();
+        assert!(!reset_preserves(
+            &pane,
+            identity,
+            Some(Agent::Codex),
+            Some(held_agent::AGENT_PID)
+        ));
+        pane.processes.exit(held_agent::AGENT_PID);
+        assert!(!reset_preserves(
+            &pane,
+            identity,
+            Some(Agent::Codex),
+            Some(held_agent::AGENT_PID)
+        ));
+    }
+
+    #[test]
+    fn codex_reload_does_not_promote_a_restored_name_to_a_process_identity() {
+        let mut pane = held_agent::Pane::with_agent(Agent::Codex);
+        pane.job = AgentJobTracker::default();
+        let (_, changed) = pane.probe(Some(Agent::Codex), held_agent::WRAPPER_JOB);
+        assert!(!changed, "a restored name alone is not a new acquisition");
+        assert!(!reset_preserves(
+            &pane,
+            reset_identity(),
+            Some(Agent::Codex),
+            Some(held_agent::AGENT_PID),
+        ));
+    }
+
+    #[test]
+    fn codex_reload_rejects_coalesced_authority_round_trip() {
+        let authority = DetectionAuthorityState::new(DetectionAuthority::Process);
+        let before = authority.snapshot();
+        authority.set(DetectionAuthority::Process);
+        assert_eq!(authority.snapshot(), before);
+        authority.set(DetectionAuthority::Hook);
+        authority.set(DetectionAuthority::Process);
+        let after = authority.snapshot();
+        assert_ne!(before, after);
+        let pane = held_agent::Pane::with_agent(Agent::Codex);
+        assert!(!reset_preserves(
+            &pane,
+            DetectionResetIdentity {
+                previous_authority: before,
+                current_authority: after,
+                ..reset_identity()
+            },
+            Some(Agent::Codex),
+            Some(held_agent::AGENT_PID),
+        ));
+    }
+
+    fn codex_completion_app() -> (crate::app::AppState, PaneId, crate::terminal::TerminalId) {
+        let mut app = crate::app::AppState::test_new();
+        app.workspaces
+            .push(crate::workspace::Workspace::test_new("active"));
+        app.workspaces
+            .push(crate::workspace::Workspace::test_new("background"));
+        app.ensure_test_terminals();
+        app.active = Some(0);
+        app.mode = crate::app::Mode::Terminal;
+        let pane_id = app.workspaces[1].tabs[0].root_pane;
+        let terminal_id = app.workspaces[1].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        app.handle_app_event(AppEvent::AgentProcessDetected {
+            pane_id,
+            agent: Agent::Codex,
+            observed_at: std::time::Instant::now(),
+        });
+        (app, pane_id, terminal_id)
+    }
+
+    fn codex_state_event(app: &mut crate::app::AppState, pane_id: PaneId, state: AgentState) {
+        app.handle_app_event(AppEvent::StateChanged {
+            pane_id,
+            agent: Some(Agent::Codex),
+            state,
+            visible_blocker: false,
+            visible_working: state == AgentState::Working,
+            process_exited: false,
+            observed_at: std::time::Instant::now(),
+        });
+    }
+
+    // Exercise the real process-presence and screen-publish decisions after a
+    // reset; the synthetic detection does not encode a particular CLI screen.
+    fn reload_then_observe_idle(
+        pane: &mut held_agent::Pane,
+        app: &mut crate::app::AppState,
+        pane_id: PaneId,
+        previous: AgentState,
+    ) {
+        let preserve = reset_preserves(
+            pane,
+            reset_identity(),
+            Some(Agent::Codex),
+            Some(held_agent::AGENT_PID),
+        );
+        let mut detector_state = previous;
+        if !preserve {
+            pane.presence = AgentDetectionPresence::from_agent(None);
+            pane.job = AgentJobTracker::default();
+            detector_state = AgentState::Unknown;
+        }
+        let (_, changed) = pane.probe(Some(Agent::Codex), held_agent::WRAPPER_JOB);
+        if changed {
+            app.handle_app_event(AppEvent::AgentProcessDetected {
+                pane_id,
+                agent: Agent::Codex,
+                observed_at: std::time::Instant::now(),
+            });
+        }
+        let mut pending_idle = PendingIdleConfirmation::default();
+        let decision = decide_screen_detection_publish(
+            ScreenDetectionPublishInput {
+                current_state: detector_state,
+                last_visible_idle: detector_state == AgentState::Idle,
+                last_visible_blocker: false,
+                last_visible_working: detector_state == AgentState::Working,
+                last_visible_signal_refresh: None,
+                screen_detection: crate::detect::AgentDetection {
+                    state: AgentState::Idle,
+                    skip_state_update: false,
+                    visible_idle: true,
+                    visible_blocker: false,
+                    visible_working: false,
+                },
+                process_exited: false,
+                agent_changed: changed,
+                now: std::time::Instant::now(),
+            },
+            &mut pending_idle,
+        );
+        if let DetectionPublishDecision::Publish { state, .. } = decision {
+            codex_state_event(app, pane_id, state);
+        }
+    }
+
+    #[test]
+    fn codex_reload_keeps_unread_completion_sequence() {
+        let mut pane = held_agent::Pane::with_agent(Agent::Codex);
+        let (mut app, pane_id, terminal_id) = codex_completion_app();
+        codex_state_event(&mut app, pane_id, AgentState::Working);
+        codex_state_event(&mut app, pane_id, AgentState::Idle);
+        let completion = app.terminals[&terminal_id].last_agent_completion_seq;
+        let state_seq = app.terminals[&terminal_id].last_agent_state_change_seq;
+        assert!(completion.is_some());
+        assert!(!app.workspaces[1].panes[&pane_id].seen);
+
+        reload_then_observe_idle(&mut pane, &mut app, pane_id, AgentState::Idle);
+        assert_eq!(
+            app.terminals[&terminal_id].last_agent_completion_seq,
+            completion
+        );
+        assert_eq!(
+            app.terminals[&terminal_id].last_agent_state_change_seq,
+            state_seq
+        );
+        assert!(!app.workspaces[1].panes[&pane_id].seen);
+    }
+
+    #[test]
+    fn codex_reload_during_work_records_one_completion() {
+        let mut pane = held_agent::Pane::with_agent(Agent::Codex);
+        let (mut app, pane_id, terminal_id) = codex_completion_app();
+        codex_state_event(&mut app, pane_id, AgentState::Working);
+        let working_seq = app.terminals[&terminal_id]
+            .last_agent_state_change_seq
+            .expect("working state must have a sequence");
+
+        reload_then_observe_idle(&mut pane, &mut app, pane_id, AgentState::Working);
+        let completion = app.terminals[&terminal_id]
+            .last_agent_completion_seq
+            .expect("working to idle must complete");
+        assert!(completion > working_seq);
+        assert_eq!(
+            Some(completion),
+            app.terminals[&terminal_id].last_agent_state_change_seq
+        );
+        reload_then_observe_idle(&mut pane, &mut app, pane_id, AgentState::Idle);
+        assert_eq!(
+            app.terminals[&terminal_id].last_agent_completion_seq,
+            Some(completion)
+        );
+        assert_eq!(
+            app.terminals[&terminal_id].last_agent_state_change_seq,
+            Some(completion)
+        );
+    }
+
+    #[test]
+    fn codex_reload_replacement_cannot_inherit_unread_completion() {
+        let mut pane = held_agent::Pane::with_agent(Agent::Codex);
+        let (mut app, pane_id, terminal_id) = codex_completion_app();
+        codex_state_event(&mut app, pane_id, AgentState::Working);
+        codex_state_event(&mut app, pane_id, AgentState::Idle);
+        assert!(app.terminals[&terminal_id]
+            .last_agent_completion_seq
+            .is_some());
+        pane.processes
+            .spawn(held_agent::AGENT_PID, 9_000, held_agent::WRAPPER_JOB);
+
+        reload_then_observe_idle(&mut pane, &mut app, pane_id, AgentState::Idle);
+        assert_eq!(app.terminals[&terminal_id].last_agent_completion_seq, None);
+    }
+
+    #[tokio::test]
+    async fn codex_reload_invalidates_question_epoch_and_rereads_the_screen() {
+        let runtime = PaneRuntime::test_with_screen_bytes(20, 4, b"");
+        runtime.set_question_detection_enabled(true, 1);
+        let mut scan = PendingQuestionScan::default();
+        let (events, mut receiver) = mpsc::channel(8);
+        let previous_epoch = runtime.question_detection_epoch();
+        scan.refresh(
+            &runtime.terminal,
+            &runtime.content_seq,
+            &runtime.detection_content_seq,
+            &events,
+            runtime.pane_id,
+            0,
+        )
+        .await;
+        assert!(
+            matches!(receiver.try_recv(), Ok(AppEvent::PendingQuestionChanged {
+            pending: false,
+            scan_epoch,
+            ..
+        }) if scan_epoch == previous_epoch)
+        );
+        let reads = runtime
+            .terminal
+            .ghostty
+            .detection_text_reads
+            .load(Ordering::Relaxed);
+
+        runtime.reset_agent_detection();
+        scan.invalidate();
+        let current_epoch = runtime.question_detection_epoch();
+        assert_ne!(previous_epoch, current_epoch);
+        scan.refresh(
+            &runtime.terminal,
+            &runtime.content_seq,
+            &runtime.detection_content_seq,
+            &events,
+            runtime.pane_id,
+            0,
+        )
+        .await;
+        assert!(
+            runtime
+                .terminal
+                .ghostty
+                .detection_text_reads
+                .load(Ordering::Relaxed)
+                > reads
+        );
+        assert!(
+            matches!(receiver.try_recv(), Ok(AppEvent::PendingQuestionChanged {
+            pending: false,
+            scan_epoch,
+            ..
+        }) if scan_epoch == current_epoch)
+        );
     }
 
     #[test]

@@ -88,6 +88,7 @@ enum Action {
     Paths,
     Transfer(char),
     Commands,
+    Panel,
     Pin,
     SetRoot,
     Collapse,
@@ -150,6 +151,13 @@ impl RemoteBrowser {
                 if self.transfers.download && (!item.dir || self.transfers.manifest) {
                     entries.push(("Download", Action::Transfer('d')));
                 }
+            }
+            if !paths_only
+                && self.read
+                && !item.dir
+                && !crate::client::shell::preview::is_preview_path(&item.path)
+            {
+                entries.push(("Show in Panel", Action::Panel));
             }
             if self.paths {
                 for (i, label) in PATH_ACTIONS.into_iter().enumerate() {
@@ -236,6 +244,7 @@ impl RemoteBrowser {
                 | Action::Path(_)
                 | Action::Paths
                 | Action::Transfer('d' | 'u')
+                | Action::Panel
         );
         if menu.pane != self.command_pane
             || (needs_item
@@ -273,6 +282,7 @@ impl RemoteBrowser {
                 }
             }
             Action::Commands => self.open_actions(),
+            Action::Panel => self.open_selected_in_panel(),
             Action::Pin => self.toggle_pin(),
             Action::SetRoot => self.open_pin_prompt(),
             Action::Collapse => self.reload(),

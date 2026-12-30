@@ -28,6 +28,8 @@ pub(super) struct ClientChromePreferences {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) dock_width: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) ports_width: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) dock_visible: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) sidebar_width: Option<u16>,
@@ -250,6 +252,7 @@ pub(super) fn save_edits(
         .activity_width
         .get_or_insert(super::activity::MIN_WIDTH);
     before.dock_width.get_or_insert(super::DEFAULT_DOCK_WIDTH);
+    before.ports_width.get_or_insert(super::DEFAULT_PORTS_WIDTH);
     before.dock_visible.get_or_insert(false);
     before.local_accents = latest.local_accents;
     before.sections.hidden = latest.sections.hidden;

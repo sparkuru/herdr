@@ -162,6 +162,8 @@ pub(super) struct RemoteBrowser {
     message: Option<String>,
     preview: Option<(DocumentTitle, String, usize)>,
     clear_preview: bool,
+    panel_open: bool,
+    panel_prepared: bool,
     leave: bool,
     dirty: bool,
     hover_dirty: bool,
@@ -435,6 +437,7 @@ impl RemoteBrowser {
         self.match_line = None;
         self.editable_read = false;
         self.read_only_reason = None;
+        self.panel_open = false;
         self.clear_preview = true;
         self.message = self.pending.as_ref().map(|_| "Loading…".into());
         self.dirty = true;
@@ -768,6 +771,20 @@ impl RemoteBrowser {
         self.replace(Some(query));
         self.editable_read = editable;
         self.match_line = target_line;
+    }
+
+    fn open_selected_in_panel(&mut self) {
+        let Some(Row::File(item)) = self.rows.get(self.selected) else {
+            return;
+        };
+        if item.dir || !self.read || super::shell::preview::is_preview_path(&item.path) {
+            return;
+        }
+        self.activate();
+        if matches!(self.pending, Some(Query::Read { .. })) {
+            self.panel_open = true;
+            self.panel_prepared = false;
+        }
     }
 
     pub(super) fn document_root(&self) -> &str {
@@ -1261,6 +1278,18 @@ impl RemoteBrowser {
             }
         }
         self.drive_copy(shell);
+        if self.panel_prepared && !shell.panel_file_pending() {
+            self.panel_open = false;
+            self.panel_prepared = false;
+        }
+        if !self.panel_open && self.panel_prepared {
+            shell.clear_panel_file_pending();
+            self.panel_prepared = false;
+        }
+        if self.panel_open && !self.panel_prepared {
+            shell.expect_panel_file_open();
+            self.panel_prepared = true;
+        }
         let Some(dim) = surface else {
             return;
         };
@@ -1301,6 +1330,7 @@ impl RemoteBrowser {
             self.replace(None);
         }
         if std::mem::take(&mut self.clear_preview)
+            && !(self.panel_open || self.panel_prepared)
             && (!shell.link_preview_visible() || shell.dock_is_focused())
         {
             shell.clear_file_preview();
@@ -1323,7 +1353,13 @@ impl RemoteBrowser {
             outcome.repaint = true;
         }
         if let Some((title, text, line)) = self.preview.take() {
-            shell.show_remote_text(title, text, line);
+            if self.panel_open && self.panel_prepared && shell.panel_file_pending() {
+                shell.show_remote_file_in_panel(title, text, line, outcome);
+                self.panel_open = false;
+                self.panel_prepared = false;
+            } else {
+                shell.show_remote_text(title, text, line);
+            }
             outcome.repaint = true;
         }
         let (source, host_background) = shell.remote_dock_theme();

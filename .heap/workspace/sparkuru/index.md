@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 45
-- **Last Active**: 2026-12-28
+- **Total Sessions**: 47
+- **Last Active**: 2026-12-29
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1247 | Active |
+| `journal-1.md` | ~1301 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,8 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 47 | 2026-12-29 | Preserve agent session identity across panes and restarts | `18849637` | `master` |
+| 46 | 2026-12-28 | 混合 PTY 在线交接与故障恢复 | `503a94e8` | `master` |
 | 45 | 2026-12-28 | 在线交接前置检查与 SSH 失败保护 | `f114b2eb` | `master` |
 | 44 | 2026-12-28 | Publish Herdr 0071 and verify release assets | `e4146ac8` | `master` |
 | 43 | 2026-12-28 | 修复实色终端增量输出与清屏残影 | - | `master` |

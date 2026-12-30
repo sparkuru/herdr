@@ -7,6 +7,7 @@ mod pane_graphics_queries;
 mod pane_move_tests;
 #[path = "pane_graphics.rs"]
 mod retained_graphics_tests;
+mod server_stop;
 #[path = "surface_delta.rs"]
 mod surface_delta_tests;
 #[path = "surface_interest.rs"]
@@ -125,6 +126,8 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         tab_geometry_controllers: HashMap::new(),
         popup_owner_tab_id: None,
         client_shell_boot_id: "test-boot".into(),
+        notes_root: dir.join("notes"),
+        notes_queue: Default::default(),
         sent_window_title: None,
         api_window_title: None,
         server_keybindings,
@@ -8871,5 +8874,147 @@ async fn rejected_live_handoff_after_preflight_keeps_clients_and_shell_io() {
     assert_eq!(sent["result"]["type"], "ok");
     let bytes = rx.try_recv().expect("pane input remains writable");
     assert!(String::from_utf8_lossy(&bytes).contains("still-alive"));
+    shutdown_test_runtimes(&mut server);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_handoff_reports_notes_busy_without_disconnecting_clients() {
+    let (mut server, _pane, terminal_id, _rx) = handoff_preflight_test_server();
+    let (_control, _render) = connect_matching_test_shell(&mut server, 12);
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    server
+        .notes_queue
+        .submit_ordinary(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        })
+        .unwrap();
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("notes job started");
+    assert!(!server.notes_queue.is_idle());
+
+    let preflight = send_headless_handoff_success(
+        &mut server,
+        "notes-busy-preflight",
+        api::schema::Method::ServerLiveHandoffPreflight(api::schema::EmptyParams::default()),
+    );
+    assert_eq!(
+        preflight.result,
+        api::schema::ResponseResult::LiveHandoffReadiness(
+            api::schema::LiveHandoffReadiness::blocked("notes_busy")
+        )
+    );
+    assert!(server.live_handoff_plan().is_err());
+
+    for (id, method) in [
+        (
+            "notes-busy-legacy",
+            api::schema::Method::ServerLiveHandoff(api::schema::ServerLiveHandoffParams::default()),
+        ),
+        (
+            "notes-busy-checked",
+            api::schema::Method::ServerLiveHandoffChecked(
+                api::schema::ServerLiveHandoffParams::default(),
+            ),
+        ),
+    ] {
+        let response = send_headless_handoff_request(&mut server, id, method);
+        assert_eq!(response["error"]["code"], "handoff_failed");
+        let message = response["error"]["message"]
+            .as_str()
+            .expect("handoff error message");
+        assert!(message.contains("notes_busy"), "{message}");
+        assert!(message.contains("retry"), "{message}");
+        assert!(server.clients.contains_key(&12));
+        assert!(!server.shutting_down);
+        assert!(!server.handoff_in_progress);
+        assert!(server.app.terminal_runtimes.get(&terminal_id).is_some());
+    }
+
+    release_tx.send(()).expect("release notes job");
+    server.wait_notes_idle_for_test();
+    let recovered = send_headless_handoff_success(
+        &mut server,
+        "notes-idle-preflight",
+        api::schema::Method::ServerLiveHandoffPreflight(api::schema::EmptyParams::default()),
+    );
+    assert_eq!(
+        recovered.result,
+        api::schema::ResponseResult::LiveHandoffReadiness(
+            api::schema::LiveHandoffReadiness::ready()
+        )
+    );
+    assert!(server.live_handoff_plan().is_ok());
+    shutdown_test_runtimes(&mut server);
+}
+
+#[cfg(all(unix, herdr_pty_supervisor))]
+#[tokio::test]
+async fn deferred_handoff_prepare_reports_notes_busy_but_inspect_and_cancel_remain_available() {
+    let mut server = test_headless_server();
+    let (writer, _control, _render) = test_client_writer();
+    assert!(!server.handle_server_event(ServerEvent::ClientConnected {
+        client_id: 21,
+        cols: 80,
+        rows: 24,
+        cell_width_px: 0,
+        cell_height_px: 0,
+        pixel_mouse: false,
+        writer,
+    }));
+    assert!(server.clients.contains_key(&21));
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    server
+        .notes_queue
+        .submit_ordinary(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        })
+        .unwrap();
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("notes job started");
+
+    let busy = send_headless_handoff_request(
+        &mut server,
+        "deferred-prepare-busy",
+        api::schema::Method::ServerHandoff(api::schema::ServerHandoffParams {
+            batch: "123-456".into(),
+            phase: api::schema::HandoffPhase::Prepare,
+        }),
+    );
+    assert_eq!(busy["error"]["code"], "handoff_failed");
+    let message = busy["error"]["message"]
+        .as_str()
+        .expect("handoff error message");
+    assert!(message.contains("notes_busy"), "{message}");
+    assert!(message.contains("retry"), "{message}");
+    assert!(server.clients.contains_key(&21));
+    assert!(!server.shutting_down);
+    assert!(!server.handoff_in_progress);
+
+    for phase in [
+        api::schema::HandoffPhase::Inspect,
+        api::schema::HandoffPhase::Cancel,
+    ] {
+        let response = send_headless_handoff_request(
+            &mut server,
+            "deferred-unaffected",
+            api::schema::Method::ServerHandoff(api::schema::ServerHandoffParams {
+                batch: "123-456".into(),
+                phase,
+            }),
+        );
+        assert_eq!(response["result"]["type"], "server_handoff");
+    }
+
+    release_tx.send(()).expect("release notes job");
+    server.wait_notes_idle_for_test();
+    assert!(server.notes_queue.is_idle());
+    assert!(server.clients.contains_key(&21));
     shutdown_test_runtimes(&mut server);
 }

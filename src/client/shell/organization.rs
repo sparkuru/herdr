@@ -90,7 +90,7 @@ impl ClientContextMenuOverlay {
     pub(super) fn visible_items(
         &self,
         height: usize,
-    ) -> (u16, usize, usize, Vec<ClientContextMenuItem<'_>>) {
+    ) -> (u16, usize, usize, Vec<ClientContextMenuLayoutRow<'_>>) {
         // The pool can contain many entries. Only materialize the visible slice
         // while composing a frame, keeping the full width stable when scrolling.
         if let Target::Picker(menu) = &self.target {
@@ -99,36 +99,60 @@ impl ClientContextMenuOverlay {
             let rows = menu
                 .rows
                 .iter()
+                .enumerate()
                 .skip(first)
                 .take(height)
-                .map(|(label, action)| ClientContextMenuItem {
-                    label,
-                    action: *action,
-                })
+                .map(
+                    |(index, (label, action))| ClientContextMenuLayoutRow::Item {
+                        item: ClientContextMenuItem {
+                            label,
+                            action: *action,
+                        },
+                        index,
+                    },
+                )
                 .collect();
             return (menu.width, count, first, rows);
         }
-        let items = self.items();
-        let count = items.len();
-        let width = items
+        let layout = self.layout_rows();
+        let count = layout.len();
+        let width = layout
             .iter()
-            .map(|item| render::display_width(item.label))
+            .filter_map(|row| match row {
+                ClientContextMenuLayoutRow::Item { item, .. } => {
+                    Some(render::display_width(item.label))
+                }
+                ClientContextMenuLayoutRow::Separator => None,
+            })
             .max()
             .unwrap_or(0);
-        let first = self.first_row(height, count);
+        let highlighted = layout
+            .iter()
+            .position(|row| {
+                matches!(
+                    row,
+                    ClientContextMenuLayoutRow::Item { index, .. } if *index == self.highlighted
+                )
+            })
+            .unwrap_or(self.highlighted);
+        let first = self.first_row_at(height, count, highlighted);
         (
             width,
             count,
             first,
-            items.into_iter().skip(first).take(height).collect(),
+            layout.into_iter().skip(first).take(height).collect(),
         )
     }
 
-    pub(super) fn first_row(&self, height: usize, count: usize) -> usize {
+    pub(super) fn first_row_at(&self, height: usize, count: usize, highlighted: usize) -> usize {
         let top = self.organization_menu().map_or(0, |m| m.top);
-        top.min(self.highlighted)
-            .max(self.highlighted.saturating_add(1).saturating_sub(height))
+        top.min(highlighted)
+            .max(highlighted.saturating_add(1).saturating_sub(height))
             .min(count.saturating_sub(height))
+    }
+
+    pub(super) fn first_row(&self, height: usize, count: usize) -> usize {
+        self.first_row_at(height, count, self.highlighted_layout_row())
     }
 
     pub(super) fn set_top(&mut self, top: usize) {

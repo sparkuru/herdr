@@ -511,15 +511,19 @@ fn mobile_menu_hides_stale_release_notes_and_preserves_detach() {
             .collect::<String>();
         assert!(!text.contains("what's new"));
         assert!(!text.contains("update ready"));
-        assert!(text.contains("detach"));
+        state.mobile_switcher_scroll = state.hits.mobile_max_scroll;
+        let bottom = state.compose(44, 20).expect("bottom of mobile menu");
+        let bottom_text = bottom
+            .cells
+            .iter()
+            .map(|cell| cell.symbol.as_str())
+            .collect::<String>();
+        assert!(bottom_text.contains("detach"));
 
         let items = super::super::global_menu::global_menu_items(
             state.snapshot.as_deref().expect("active snapshot"),
         );
-        assert!(items.iter().all(|(_, action)| !matches!(
-            action,
-            super::super::global_menu::ClientGlobalMenuAction::WhatsNew
-        )));
+        assert!(items.iter().all(|(label, _)| *label != "what's new"));
         let detach_index = items
             .iter()
             .position(|(_, action)| {

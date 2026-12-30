@@ -1,0 +1,6 @@
+{"file": ".heap/spec/trellis-plus/index.md", "reason": "开发约束、远端验证、端点与交互保护 index"}
+{"file": ".heap/spec/trellis-plus/development-principles.md", "reason": "开发约束、远端验证、端点与交互保护 development-principles"}
+{"file": ".heap/spec/trellis-plus/development.md", "reason": "开发约束、远端验证、端点与交互保护 development"}
+{"file": ".heap/spec/trellis-plus/architecture.md", "reason": "开发约束、远端验证、端点与交互保护 architecture"}
+{"file": ".heap/spec/trellis-plus/native-uiux.md", "reason": "开发约束、远端验证、端点与交互保护 native-uiux"}
+{"file": ".heap/spec/trellis-plus/remote-ssh.md", "reason": "开发约束、远端验证、端点与交互保护 remote-ssh"}

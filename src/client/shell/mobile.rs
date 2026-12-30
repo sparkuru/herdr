@@ -924,17 +924,30 @@ fn mobile_items(
     }
 
     items.push(MobileItem::section("menu", palette));
-    for (index, (label, _)) in super::global_menu::global_menu_items(snapshot)
+    for (index, (label, action)) in super::global_menu::global_menu_items(snapshot)
         .into_iter()
         .enumerate()
     {
         items.push(MobileItem {
             lines: vec![Line::from(Span::styled(
-                format!("  {label}"),
-                Style::default().fg(palette.overlay1).bg(palette.panel_bg),
+                if action == super::global_menu::ClientGlobalMenuAction::Separator {
+                    "  ──────────".to_owned()
+                } else {
+                    format!("  {label}")
+                },
+                Style::default()
+                    .fg(
+                        if action == super::global_menu::ClientGlobalMenuAction::Shutdown {
+                            palette.red
+                        } else {
+                            palette.overlay1
+                        },
+                    )
+                    .bg(palette.panel_bg),
             ))],
             background: palette.panel_bg,
-            target: Some(ClientMobileTarget::Menu(index)),
+            target: (action != super::global_menu::ClientGlobalMenuAction::Separator)
+                .then_some(ClientMobileTarget::Menu(index)),
         });
     }
     items
@@ -1073,8 +1086,7 @@ impl ClientShellState {
                     super::global_menu::global_menu_items(snapshot)
                         .get(index)
                         .is_some_and(|(_, action)| {
-                            *action != super::global_menu::ClientGlobalMenuAction::WhatsNew
-                                || snapshot.release_notes.is_some()
+                            *action != super::global_menu::ClientGlobalMenuAction::Separator
                         })
                 });
                 if actionable {

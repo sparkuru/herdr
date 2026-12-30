@@ -1,0 +1,22 @@
+{
+  "history": [
+    {
+      "time": "2026-12-29T06:24:30.544620+00:00",
+      "task": "12-28-markdown-heading-links",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "herdr1229-fragment 与 herdr1229-heading 负责链接片段与标题定位。hack4fun 168 项通过，修复 main.rs 判断后 29 项复验通过。覆盖 fork-release.md 第 17、23、46 行、中文、重复、围栏与行列。支持井号式标题，非完整 Markdown 解析。见 .local/herdr1229-anchor{,2}.log。"
+    },
+    {
+      "time": "2026-12-29T10:23:24.540436+00:00",
+      "task": "12-28-markdown-heading-links",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "hack4fun Linux x86_64 isolated hako remote cargo nextest scoped runs and cargo clippy --all-targets, see verification.md"
+    }
+  ]
+}

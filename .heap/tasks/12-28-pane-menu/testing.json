@@ -1,0 +1,13 @@
+{
+  "history": [
+    {
+      "time": "2026-12-29T06:47:41.151054+00:00",
+      "task": "12-28-pane-menu",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "复核 pane-menu-groups、pane-menu-input 及最终 76 项合并验证，关闭单独置底，分隔不触发，保留关闭保护和操作能力。实际主题与交互由用户验收。"
+    }
+  ]
+}

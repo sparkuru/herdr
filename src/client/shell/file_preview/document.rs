@@ -74,6 +74,8 @@ pub(super) struct Document {
     redo: Vec<Snapshot>,
     typing: Option<(Instant, usize)>,
     pending: Option<Arc<()>>,
+    pub note: bool,
+    note_base: String,
 }
 
 impl Document {
@@ -94,6 +96,34 @@ impl Document {
         };
         doc.index();
         doc
+    }
+
+    pub fn note(text: String) -> Self {
+        let mut doc = Self {
+            current: Snapshot {
+                text: text.clone(),
+                ..Snapshot::default()
+            },
+            note: true,
+            note_base: text,
+            editing: true,
+            ..Self::default()
+        };
+        doc.index();
+        doc
+    }
+
+    pub fn set_note_text(&mut self, text: String) -> bool {
+        if !self.note || text.len() > LIMIT || !safe(&text) {
+            return false;
+        }
+        if self.current.text != text {
+            self.checkpoint(false);
+            self.current.text.clone_from(&text);
+        }
+        self.note_base = text;
+        self.index();
+        true
     }
 
     pub fn complete(
@@ -144,9 +174,13 @@ impl Document {
             }
             self.lines.push(i + 1);
         }
-        self.dirty = self.original.as_ref().is_some_and(|base| {
-            self.current.encoding != base.encoding || self.current.text != base.text
-        });
+        self.dirty = if self.note {
+            self.current.text != self.note_base
+        } else {
+            self.original.as_ref().is_some_and(|base| {
+                self.current.encoding != base.encoding || self.current.text != base.text
+            })
+        };
     }
 
     pub fn line(&self, byte: usize) -> usize {
@@ -175,7 +209,7 @@ impl Document {
     }
 
     pub fn writable(&self) -> bool {
-        self.original.is_some() && !self.saving()
+        (self.note || self.original.is_some()) && !self.saving()
     }
 
     pub fn editable(&self) -> bool {
@@ -262,6 +296,9 @@ impl Document {
     }
 
     pub fn encoding(&mut self, encoding: Encoding, convert: bool) -> Result<(), &'static str> {
+        if self.note {
+            return Err("Notes are UTF-8");
+        }
         if !self.writable() {
             return Err("Original bytes unavailable or saving");
         }
@@ -312,10 +349,35 @@ impl Document {
             self.redo.clear();
             self.break_group();
             self.index();
+        } else if self.note {
+            self.current = Snapshot {
+                text: self.note_base.clone(),
+                ..Snapshot::default()
+            };
+            self.undo.clear();
+            self.redo.clear();
+            self.break_group();
+            self.index();
         }
     }
 
     pub fn save(&mut self) -> Option<SaveRequest> {
+        if self.note {
+            if !self.writable() {
+                return None;
+            }
+            let bytes = self.current.text.as_bytes().to_vec();
+            let baseline = Baseline {
+                source: "note".into(),
+                version: "note".into(),
+                byte_len: bytes.len() as u64,
+            };
+            return Some(SaveRequest {
+                baseline,
+                bytes,
+                id: Arc::new(()),
+            });
+        }
         if !self.dirty || !self.writable() {
             return None;
         }
@@ -377,6 +439,28 @@ impl Document {
     }
 }
 
+impl super::FilePreview {
+    /// Apply a confirmed note save without replacing the editor's current draft.
+    /// The caller is responsible for validating and ordering save receipts.
+    pub(crate) fn note_saved_baseline(&mut self, saved: &str) {
+        let super::Body::Text(reader) = &mut self.body else {
+            return;
+        };
+        let doc = &mut reader.doc;
+        if !doc.note || doc.note_base == saved {
+            return;
+        }
+
+        doc.note_base.clear();
+        doc.note_base.push_str(saved);
+        let was_dirty = doc.dirty;
+        doc.dirty = doc.current.text != saved;
+        if doc.dirty != was_dirty {
+            self.cached = None;
+        }
+    }
+}
+
 impl Document {
     fn recovery_key(&self) -> Option<crate::client::draft::Scope> {
         let base = self.original.as_ref()?;
@@ -426,6 +510,189 @@ impl Document {
         self.index();
         self.editing = true;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod note_baseline_tests {
+    use super::super::{Body, FilePreview};
+    use super::*;
+    use crate::{app::state::Palette, protocol::FrameData};
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    fn doc(preview: &FilePreview) -> &Document {
+        let Body::Text(reader) = &preview.body else {
+            panic!("expected text editor");
+        };
+        &reader.doc
+    }
+
+    fn doc_mut(preview: &mut FilePreview) -> &mut Document {
+        let Body::Text(reader) = &mut preview.body else {
+            panic!("expected text editor");
+        };
+        &mut reader.doc
+    }
+
+    fn cache_frame(preview: &mut FilePreview) {
+        preview.reader_mut().unwrap().changed_at(0);
+        let area = Rect::new(0, 0, 80, 12);
+        let mut frame = FrameData::from_ratatui_buffer(&Buffer::empty(area), None);
+        preview.compose(&mut frame, area, &Palette::catppuccin(), Ok(()));
+        assert!(preview.cached.is_some());
+    }
+
+    #[test]
+    fn receipt_after_more_edits_preserves_draft_selection_and_history() {
+        let mut preview = FilePreview::note("Global".into(), "原稿\n".into());
+        let saved = {
+            let doc = doc_mut(&mut preview);
+            let end = doc.current.text.len();
+            assert!(doc.replace(end..end, "保存", false));
+            let saved = doc.current.text.clone();
+            let end = saved.len();
+            assert!(doc.replace(end..end, "🌱", true));
+            doc.current.position("原稿".len(), true);
+            saved
+        };
+        let before = doc(&preview);
+        let text = before.current.text.clone();
+        let selection = (before.current.cursor, before.current.anchor);
+        let lines = before.lines.clone();
+        let typing = before.typing;
+        let history = (before.undo.len(), before.redo.len());
+        assert!(preview.dirty());
+        cache_frame(&mut preview);
+
+        preview.note_saved_baseline(&saved);
+
+        let after = doc(&preview);
+        assert_eq!(after.note_base, saved);
+        assert_eq!(after.current.text, text);
+        assert_eq!((after.current.cursor, after.current.anchor), selection);
+        assert_eq!(after.lines, lines);
+        assert_eq!(after.typing, typing);
+        assert_eq!((after.undo.len(), after.redo.len()), history);
+        assert!(preview.dirty());
+        assert!(preview.cached.is_some());
+
+        assert!(doc_mut(&mut preview).history(false));
+        assert_eq!(preview.note_text(), saved);
+        assert!(!preview.dirty());
+        assert!(doc_mut(&mut preview).history(false));
+        assert_eq!(preview.note_text(), "原稿\n");
+        assert!(preview.dirty());
+        assert!(doc_mut(&mut preview).history(true));
+        assert_eq!(preview.note_text(), saved);
+        assert!(!preview.dirty());
+        assert!(doc_mut(&mut preview).history(true));
+        assert_eq!(preview.note_text(), text);
+        assert!(preview.dirty());
+    }
+
+    #[test]
+    fn receipt_after_undo_marks_dirty_and_keeps_redo() {
+        let mut preview = FilePreview::note("Global".into(), "draft".into());
+        let saved = {
+            let doc = doc_mut(&mut preview);
+            let end = doc.current.text.len();
+            assert!(doc.replace(end..end, " saved", false));
+            let saved = doc.current.text.clone();
+            assert!(doc.history(false));
+            saved
+        };
+        assert_eq!(preview.note_text(), "draft");
+        assert!(!preview.dirty());
+        cache_frame(&mut preview);
+
+        preview.note_saved_baseline(&saved);
+        assert_eq!(preview.note_text(), "draft");
+        assert!(preview.dirty());
+        assert!(preview.cached.is_none());
+        assert_eq!(doc(&preview).redo.len(), 1);
+
+        cache_frame(&mut preview);
+        let base_ptr = doc(&preview).note_base.as_ptr();
+        preview.note_saved_baseline(&saved);
+        assert_eq!(doc(&preview).note_base.as_ptr(), base_ptr);
+        assert!(preview.cached.is_some());
+        assert!(doc_mut(&mut preview).history(true));
+        assert_eq!(preview.note_text(), saved);
+        assert!(!preview.dirty());
+
+        let latest = {
+            let doc = doc_mut(&mut preview);
+            let end = doc.current.text.len();
+            assert!(doc.replace(end..end, "!", false));
+            doc.current.text.clone()
+        };
+        assert!(preview.dirty());
+        cache_frame(&mut preview);
+        preview.note_saved_baseline(&latest);
+        assert!(!preview.dirty());
+        assert!(preview.cached.is_none());
+        assert!(doc_mut(&mut preview).history(false));
+        assert_eq!(preview.note_text(), saved);
+        assert!(preview.dirty());
+    }
+
+    #[test]
+    fn empty_saved_note_keeps_subsequent_draft() {
+        let mut preview = FilePreview::note("Global".into(), "old".into());
+        {
+            let doc = doc_mut(&mut preview);
+            assert!(doc.replace(0..3, "", false));
+            assert!(doc.replace(0..0, "新", false));
+        }
+        preview.note_saved_baseline("");
+        assert_eq!(preview.note_text(), "新");
+        assert!(preview.dirty());
+        assert!(doc_mut(&mut preview).history(false));
+        assert_eq!(preview.note_text(), "");
+        assert!(!preview.dirty());
+        assert!(doc_mut(&mut preview).history(true));
+        assert_eq!(preview.note_text(), "新");
+        assert!(preview.dirty());
+    }
+
+    #[test]
+    fn note_receipt_does_not_change_a_file_save() {
+        let baseline = Baseline {
+            source: "endpoint/root/file".into(),
+            version: "1".into(),
+            byte_len: 4,
+        };
+        let mut preview =
+            FilePreview::complete("file.txt".into(), b"file".to_vec(), baseline.clone(), None)
+                .unwrap();
+        let request = {
+            let doc = doc_mut(&mut preview);
+            doc.editing = true;
+            assert!(doc.replace(4..4, " edit", false));
+            doc.current.position(2, true);
+            doc.save().unwrap()
+        };
+        let selection = (doc(&preview).current.cursor, doc(&preview).current.anchor);
+        cache_frame(&mut preview);
+
+        preview.note_saved_baseline("unrelated note");
+
+        assert_eq!(preview.note_text(), "file edit");
+        assert_eq!(
+            (doc(&preview).current.cursor, doc(&preview).current.anchor),
+            selection
+        );
+        assert!(preview.dirty());
+        assert!(doc(&preview).saving());
+        assert_eq!(doc(&preview).original.as_ref().unwrap().baseline, baseline);
+        assert!(preview.cached.is_some());
+        let next = Baseline {
+            version: "2".into(),
+            byte_len: request.bytes.len() as u64,
+            ..baseline
+        };
+        assert!(doc_mut(&mut preview).finish(&request, Ok(next)));
+        assert!(!preview.dirty());
     }
 }
 

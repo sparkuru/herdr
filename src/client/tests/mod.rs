@@ -262,6 +262,10 @@ fn host_cursor_policy_auto_uses_platform_default() {
         should_draw_host_cursor(crate::config::HostCursorModeConfig::Auto),
         crate::platform::should_draw_host_cursor_by_default()
     );
+    assert_eq!(
+        should_animate_host_cursor(crate::config::HostCursorModeConfig::Auto),
+        !crate::platform::should_draw_host_cursor_by_default()
+    );
 }
 
 #[test]
@@ -273,6 +277,12 @@ fn host_cursor_policy_native_and_drawn_override_auto_detection() {
         crate::config::HostCursorModeConfig::Native
     ));
     assert!(should_draw_host_cursor(
+        crate::config::HostCursorModeConfig::Drawn
+    ));
+    assert!(!should_animate_host_cursor(
+        crate::config::HostCursorModeConfig::Native
+    ));
+    assert!(!should_animate_host_cursor(
         crate::config::HostCursorModeConfig::Drawn
     ));
 }
@@ -780,6 +790,7 @@ fn reload_local_client_config_refreshes_local_client_presentation_state() {
     let mut sound_config = crate::config::SoundConfig::default();
     let mut redraw_on_focus_gained = true;
     let mut draw_host_cursor = false;
+    let mut animate_host_cursor = true;
     let mut remote_image_paste_key = None;
     let mut mouse_capture = true;
 
@@ -787,12 +798,14 @@ fn reload_local_client_config_refreshes_local_client_presentation_state() {
         &mut sound_config,
         &mut redraw_on_focus_gained,
         &mut draw_host_cursor,
+        &mut animate_host_cursor,
         &mut remote_image_paste_key,
         &mut mouse_capture,
     );
 
     assert!(!redraw_on_focus_gained);
     assert!(draw_host_cursor);
+    assert!(!animate_host_cursor);
     assert!(!mouse_capture);
     let _ = std::fs::remove_file(path);
 }
@@ -814,6 +827,7 @@ fn reload_local_client_config_keeps_ui_preferences_when_ui_is_invalid() {
     let mut sound_config = crate::config::SoundConfig::default();
     let mut redraw_on_focus_gained = false;
     let mut draw_host_cursor = true;
+    let mut animate_host_cursor = false;
     let mut remote_image_paste_key = None;
     let mut mouse_capture = false;
 
@@ -821,6 +835,7 @@ fn reload_local_client_config_keeps_ui_preferences_when_ui_is_invalid() {
         &mut sound_config,
         &mut redraw_on_focus_gained,
         &mut draw_host_cursor,
+        &mut animate_host_cursor,
         &mut remote_image_paste_key,
         &mut mouse_capture,
     );
@@ -828,6 +843,7 @@ fn reload_local_client_config_keeps_ui_preferences_when_ui_is_invalid() {
     assert!(!mouse_capture);
     assert!(!redraw_on_focus_gained);
     assert!(draw_host_cursor);
+    assert!(!animate_host_cursor);
     let _ = std::fs::remove_file(path);
 }
 

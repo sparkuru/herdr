@@ -413,6 +413,72 @@ fn grok_hook_config_is_valid(hook_path: &Path) -> bool {
         .is_some_and(|config| config == super::targets::grok_hook_config(hook_path))
 }
 
+fn codex_integration_is_valid(hook_path: &Path) -> bool {
+    let Some(dir) = hook_path.parent() else {
+        return false;
+    };
+    let config_enabled = fs::read_to_string(dir.join("config.toml"))
+        .ok()
+        .is_some_and(|content| super::codex_config::default_profile_hooks_enabled(&content));
+    if !config_enabled {
+        return false;
+    }
+    let Some(config) = fs::read_to_string(dir.join("hooks.json"))
+        .ok()
+        .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
+    else {
+        return false;
+    };
+    let Some(hooks) = config.get("hooks").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    let checks = [
+        ("SessionStart", "session"),
+        ("SessionStart", "idle"),
+        ("UserPromptSubmit", "working"),
+        ("PreToolUse", "working"),
+        ("PermissionRequest", "blocked"),
+        ("Stop", "idle"),
+        ("Interrupt", "idle"),
+    ];
+    let expected = super::command::hook_command(hook_path, Some("session"));
+    let mut session_count = 0;
+    for (event, action) in checks {
+        let Some(entries) = hooks.get(event) else {
+            continue;
+        };
+        let Some(entries) = entries.as_array() else {
+            return false;
+        };
+        let commands = super::config_edit::hook_command_variants(hook_path, Some(action));
+        for entry in entries {
+            let Some(handlers) = entry.get("hooks").and_then(serde_json::Value::as_array) else {
+                return false;
+            };
+            for hook in handlers {
+                if !hook.is_object() {
+                    return false;
+                }
+                if !commands
+                    .iter()
+                    .any(|command| super::config_edit::is_matching_command_hook(hook, command))
+                {
+                    continue;
+                }
+                if event != "SessionStart"
+                    || action != "session"
+                    || entry.get("matcher").is_some()
+                    || !super::config_edit::is_matching_command_hook(hook, &expected)
+                {
+                    return false;
+                }
+                session_count += 1;
+            }
+        }
+    }
+    session_count == 1
+}
+
 fn opencode_tui_integration_is_valid(plugin_path: &Path, expected_version: u32) -> bool {
     let Some(config_dir) = plugin_path.parent().and_then(Path::parent) else {
         return false;
@@ -475,6 +541,12 @@ pub(crate) fn integration_status_at(
     if target == crate::api::schema::IntegrationTarget::Grok
         && state == super::IntegrationStatusKind::Current
         && !grok_hook_config_is_valid(&path)
+    {
+        state = super::IntegrationStatusKind::Outdated;
+    }
+    if target == crate::api::schema::IntegrationTarget::Codex
+        && state == super::IntegrationStatusKind::Current
+        && !codex_integration_is_valid(&path)
     {
         state = super::IntegrationStatusKind::Outdated;
     }

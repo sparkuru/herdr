@@ -1,0 +1,67 @@
+{
+  "history": [
+    {
+      "time": "2026-12-30T03:54:42.716111+00:00",
+      "task": "12-30-ports-manager",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "ports38-compile: first integration snapshot, cargo test --bin herdr --no-run, 12 obsolete client/shell/tests/ports.rs fields pending UI migration"
+    },
+    {
+      "time": "2026-12-30T04:02:57.795490+00:00",
+      "task": "12-30-ports-manager",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "ports38-tests2 lab-aio nextest test(ports) | test(hover_tests) 174/174 after test field migration and E0503 fix, lint + smoke still pending"
+    },
+    {
+      "time": "2026-12-30T04:02:57.841759+00:00",
+      "task": "12-30-ports-manager",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "ports38-lint1 three Clippy findings, ports38-ssh1 0711 ancestor EACCES, ports38-ssh3 manager termination left active ssh child"
+    },
+    {
+      "time": "2026-12-30T04:27:46.274983+00:00",
+      "task": "12-30-ports-manager",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "ports38-suite2 lab-aio Linux nextest --locked --no-fail-fast 5186 passed 23 skipped. Initial incomplete UI Details snapshot failed compile. Final UI/agent changes to be checked separately."
+    },
+    {
+      "time": "2026-12-30T04:32:46.010185+00:00",
+      "task": "12-30-ports-manager",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "ports38-final1 79/79, fmt, Clippy all-targets -D warnings, architecture 6/6, docs 7/7, build, ssh-final and live-final passed with 0711 ancestor, active-child cleanup, TIME_WAIT and same-port restart. See verification.md."
+    },
+    {
+      "time": "2026-12-30T06:06:06.786793+00:00",
+      "task": "12-30-ports-manager",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "ports39 suite1 5215 passed, 1 compact_ports_owns_mouse_and_restores_it_after_modal_dismissal failed at 191, 23 skipped. PTY fixture could not identify manager during cleanup after successful reopen."
+    },
+    {
+      "time": "2026-12-30T06:10:34.035079+00:00",
+      "task": "12-30-ports-manager",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "ports39 final1 targeted 852/852 incl suite1 failed case, fmt, architecture, Clippy, build, docs lint1, ssh-final and pty-final including teardown passed. See verification.md."
+    }
+  ]
+}

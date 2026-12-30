@@ -25,6 +25,63 @@ pub(crate) use manifest::load_plugin_manifest;
 #[cfg(test)]
 use runtime::{read_capped_plugin_output, MAX_PLUGIN_COMMANDS_IN_FLIGHT};
 
+// Relative terminal links belong to the source pane, so resolve them only
+// after its visible target matched and only from its current absolute cwd.
+fn relative_link_cwd(
+    runtime: &crate::terminal::TerminalRuntime,
+    current: Option<&str>,
+    url: &str,
+) -> Option<std::path::PathBuf> {
+    if current != Some(url) {
+        return None;
+    }
+    let file = crate::app::actions::file_link::parse(url)?;
+    crate::app::actions::file_link::is_relative(&file.path)
+        .then(|| runtime.cwd())
+        .flatten()
+}
+
+fn normalize_absolute_link_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut normalized = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            Component::RootDir => normalized.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(part) => normalized.push(part),
+        }
+    }
+    normalized.is_absolute().then_some(normalized)
+}
+
+fn resolve_checked_link_path(path: &str, cwd: Option<std::path::PathBuf>) -> Option<String> {
+    use std::path::Component;
+    if !crate::app::actions::file_link::is_relative(path) {
+        return std::path::Path::new(path)
+            .is_absolute()
+            .then(|| path.to_owned());
+    }
+    let relative = std::path::Path::new(path);
+    for component in relative.components() {
+        match component {
+            Component::RootDir | Component::Prefix(_) => return None,
+            Component::CurDir | Component::ParentDir | Component::Normal(_) => {}
+        }
+    }
+    let resolved = normalize_absolute_link_path(&cwd?.join(relative))?;
+    let resolved = resolved.to_str()?;
+    (resolved.len() <= 8192 && !resolved.chars().any(char::is_control)).then(|| resolved.to_owned())
+}
+
 impl App {
     fn replace_installed_plugins(&mut self, entries: Vec<InstalledPluginInfo>) {
         let entries =
@@ -334,17 +391,20 @@ impl App {
         url: &str,
     ) -> Option<String> {
         params.content_revision?;
-        let (_, current) = self
+        let (_, (current, cwd)) = self
             .read_checked_pane_link("preview", params, "preview", |runtime, col, row| {
-                runtime
+                let current = runtime
                     .link_target_at(col, row)
-                    .and_then(crate::app::actions::url_from_link_target)
+                    .and_then(crate::app::actions::url_from_link_target);
+                let cwd = relative_link_cwd(runtime, current.as_deref(), url);
+                (current, cwd)
             })
             .ok()?;
         if current.as_deref() != Some(url) {
             return None;
         }
-        Some(crate::app::actions::file_link::parse(url)?.path)
+        let file = crate::app::actions::file_link::parse(url)?;
+        resolve_checked_link_path(&file.path, cwd)
     }
 
     pub(crate) fn checked_image_link(
@@ -353,23 +413,27 @@ impl App {
         url: &str,
     ) -> Option<(String, crate::pane::RuntimeIdentity)> {
         params.content_revision?;
-        let (_, (current, offset, identity)) = self
+        let (_, (current, offset, identity, cwd)) = self
             .read_checked_pane_link("image", params, "image preview", |runtime, col, row| {
+                let current = runtime
+                    .link_target_at(col, row)
+                    .and_then(crate::app::actions::url_from_link_target);
+                let cwd = relative_link_cwd(runtime, current.as_deref(), url);
                 (
-                    runtime
-                        .link_target_at(col, row)
-                        .and_then(crate::app::actions::url_from_link_target),
+                    current,
                     runtime
                         .scroll_metrics()
                         .map(|m| m.offset_from_bottom as u64),
                     runtime.runtime_identity(),
+                    cwd,
                 )
             })
             .ok()?;
         if current.as_deref() != Some(url) || params.offset_from_bottom != offset {
             return None;
         }
-        Some((crate::app::actions::file_link::parse(url)?.path, identity))
+        let file = crate::app::actions::file_link::parse(url)?;
+        Some((resolve_checked_link_path(&file.path, cwd)?, identity))
     }
 
     pub(super) fn handle_pane_link_activate(
@@ -901,6 +965,117 @@ mod tests {
         assert!(app.checked_file_link_path(&params, url).is_none());
         params.content_revision = Some(u64::MAX);
         assert!(app.checked_file_link_path(&params, url).is_none());
+    }
+
+    #[test]
+    fn relative_file_link_paths_resolve_from_absolute_cwd_without_dots() {
+        let base = std::env::temp_dir().join("herdr-relative-link-cwd");
+        let cwd = base.join("nested");
+        let path = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+        assert_eq!(
+            resolve_checked_link_path("./docs/fork-release.md", Some(cwd.clone())),
+            Some(path(&cwd.join("docs").join("fork-release.md")))
+        );
+        assert_eq!(
+            resolve_checked_link_path("../Cargo.toml", Some(cwd.clone())),
+            Some(path(&base.join("Cargo.toml")))
+        );
+        assert_eq!(
+            resolve_checked_link_path("LICENSE", Some(cwd.clone())),
+            Some(path(&cwd.join("LICENSE")))
+        );
+        let absolute = base.join("Cargo.toml");
+        let absolute = absolute.to_str().unwrap();
+        assert_eq!(
+            resolve_checked_link_path(absolute, None).as_deref(),
+            Some(absolute)
+        );
+        assert_eq!(resolve_checked_link_path("./LICENSE", None), None);
+        assert_eq!(
+            resolve_checked_link_path("../nested/../LICENSE", Some(cwd.clone())),
+            None
+        );
+        let over_root = format!("{}LICENSE", "../".repeat(cwd.components().count() + 1));
+        assert_eq!(resolve_checked_link_path(&over_root, Some(cwd)), None);
+    }
+
+    #[tokio::test]
+    async fn relative_terminal_links_reject_unknown_source_pane_directory() {
+        let mut app = test_app();
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("relative-unknown")];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 4);
+        let url = "./a.png";
+        runtime.test_process_pty_bytes(url.as_bytes());
+        let params = PaneLinkActivateParams {
+            pane_id: app.public_pane_id(0, pane_id).unwrap(),
+            viewport_row: 0,
+            col: 1,
+            content_revision: Some(runtime.content_seq()),
+            offset_from_bottom: Some(0),
+        };
+        app.terminal_runtimes.insert(terminal_id, runtime);
+        assert!(app.checked_file_link_path(&params, url).is_none());
+        assert!(app.checked_image_link(&params, url).is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn checked_link_paths_resolve_relative_to_source_pane_cwd() {
+        let mut app = test_app();
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("relative-cwd")];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        let cwd = crate::platform::pane_process_cwd(std::process::id()).expect("process cwd");
+        let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 4);
+        runtime.test_set_child_pid(std::process::id());
+        let text_url = "./docs/fork-release.md";
+        let image_url = "./a.png";
+        let screen = format!("{text_url} {image_url}");
+        runtime.test_process_pty_bytes(screen.as_bytes());
+        let revision = runtime.content_seq();
+        let identity = runtime.runtime_identity();
+        let public_id = app.public_pane_id(0, pane_id).unwrap();
+        let text_params = PaneLinkActivateParams {
+            pane_id: public_id.clone(),
+            viewport_row: 0,
+            col: 2,
+            content_revision: Some(revision),
+            offset_from_bottom: Some(0),
+        };
+        let image_params = PaneLinkActivateParams {
+            pane_id: public_id,
+            viewport_row: 0,
+            col: (text_url.len() + 2) as u16,
+            content_revision: Some(revision),
+            offset_from_bottom: Some(0),
+        };
+        app.terminal_runtimes.insert(terminal_id, runtime);
+        assert_eq!(
+            app.checked_file_link_path(&text_params, text_url)
+                .as_deref(),
+            cwd.join("docs").join("fork-release.md").to_str()
+        );
+        let (path, resolved_identity) = app
+            .checked_image_link(&image_params, image_url)
+            .expect("relative image link");
+        assert_eq!(path, cwd.join("a.png").to_str().unwrap());
+        assert!(resolved_identity == identity);
+        assert!(app
+            .checked_file_link_path(&text_params, "./Cargo.toml")
+            .is_none());
+        assert!(app
+            .checked_image_link(&image_params, "./other.png")
+            .is_none());
     }
 
     #[tokio::test]

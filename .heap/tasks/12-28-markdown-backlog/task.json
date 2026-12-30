@@ -1,0 +1,29 @@
+{
+  "id": "markdown-backlog",
+  "name": "markdown-backlog",
+  "title": "Panel 与 G/W/T 随手记",
+  "description": "在当前终端旁记录、取出内容并编辑文件，优先满足 Workspace 和 Global 的日常使用。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P2",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-28",
+  "completedAt": null,
+  "branch": "master",
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-28-backlog-scope",
+    "12-28-backlog-notes"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

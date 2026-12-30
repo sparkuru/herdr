@@ -1,0 +1,29 @@
+{
+  "id": "pane-menu",
+  "name": "pane-menu",
+  "title": "降低 Pane 右键菜单误触风险",
+  "description": "让常用操作容易找到，关闭窗格与常用操作分离。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P1",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-28",
+  "completedAt": null,
+  "branch": "master",
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-28-pane-menu-groups",
+    "12-28-pane-menu-input"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

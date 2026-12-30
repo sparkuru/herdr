@@ -1356,13 +1356,60 @@ fn trim_token_edges(cells: &[TextCell], span: CellSpan) -> Option<CellSpan> {
 }
 
 fn is_leading_token_wrapper(ch: char) -> bool {
-    matches!(ch, '(' | '[' | '{' | '<' | '"' | '\'' | '`')
+    matches!(
+        ch,
+        '(' | '['
+            | '{'
+            | '<'
+            | '"'
+            | '\''
+            | '`'
+            | '“'
+            | '‘'
+            | '（'
+            | '［'
+            | '【'
+            | '「'
+            | '『'
+            | '《'
+            | '〈'
+            | '｛'
+    )
 }
 
 fn is_trailing_token_wrapper(ch: char) -> bool {
     matches!(
         ch,
-        ')' | ']' | '}' | '>' | '"' | '\'' | '`' | '.' | ',' | ';' | ':' | '!' | '?'
+        ')' | ']'
+            | '}'
+            | '>'
+            | '"'
+            | '\''
+            | '`'
+            | '.'
+            | ','
+            | ';'
+            | ':'
+            | '!'
+            | '?'
+            | '”'
+            | '’'
+            | '）'
+            | '］'
+            | '】'
+            | '」'
+            | '』'
+            | '》'
+            | '〉'
+            | '｝'
+            | '，'
+            | '。'
+            | '、'
+            | '；'
+            | '：'
+            | '！'
+            | '？'
+            | '…'
     )
 }
 
@@ -2650,6 +2697,38 @@ mod tests {
             let target = terminal.viewport_link_target(col, 1).unwrap().unwrap();
             assert_eq!(url_from_link_target(target).as_deref(), Some(url));
         }
+    }
+
+    #[test]
+    fn relative_link_regions_wrap_and_keep_punctuation_boundaries() {
+        let path = "./docs/fork-release.md";
+        let text = format!("({path}), next");
+        let mut terminal = crate::ghostty::Terminal::new(12, 3, 1024).unwrap();
+        terminal.write(text.as_bytes());
+        for (col, row) in [(2, 0), (3, 1)] {
+            let regions = terminal
+                .viewport_link_regions(col, row, link_byte_range)
+                .unwrap();
+            assert_eq!(
+                regions
+                    .iter()
+                    .map(|region| (region.row, region.start_col, region.end_col))
+                    .collect::<Vec<_>>(),
+                vec![(0, 1, 11), (1, 0, 10)]
+            );
+            let target = terminal.viewport_link_target(col, row).unwrap().unwrap();
+            assert_eq!(url_from_link_target(target).as_deref(), Some(path));
+        }
+        let mut plain = crate::ghostty::Terminal::new(40, 2, 1024).unwrap();
+        plain.write(b"relative/path example.com");
+        assert!(plain
+            .viewport_link_regions(3, 0, link_byte_range)
+            .unwrap()
+            .is_empty());
+        assert!(plain
+            .viewport_link_regions(16, 0, link_byte_range)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

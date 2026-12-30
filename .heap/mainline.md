@@ -98,4 +98,6 @@
 - [Terminal patch color verification](tasks/archive/2026-12/12-28-opaque-patch/verification.md) documents the solid-background regression, SSH captures and retained versus full-frame color parity.
 
 - [0071 release verification](tasks/archive/2026-12/12-28-prepare-0071/verification.md) covers commit `e4146ac8`, compatibility with 0070, performance and all 14 published assets.
-- [Live handoff preflight](tasks/archive/2026-12/12-28-handoff-preflight/verification.md) covers safe rejection before disconnect, old servers and SSH restart protection in `f114b2eb`. Mixed PTY transfer remains blocked.
+- [Live handoff preflight](tasks/archive/2026-12/12-28-handoff-preflight/verification.md) covers safe rejection before disconnect, old servers and SSH restart protection in `f114b2eb`. Legacy handoff methods reject mixed ownership.
+- [Mixed PTY live handoff](tasks/archive/2026-12/12-28-mixed-pty-handoff/verification.md) covers negotiated Linux x86_64 transfers, rollback and delayed ownership confirmation in `503a94e8`.
+- [Agent pane identity](tasks/archive/2026-12/12-29-agent-pane-identity/verification.md) covers Linux Codex foreground resume reports, shared daemon hook routing, Claude fork and OpenCode selection tests. Verified on the remote Linux builder and committed as `18849637`.

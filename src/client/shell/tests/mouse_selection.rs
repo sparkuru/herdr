@@ -1292,3 +1292,40 @@ fn terminal_link_preview_requires_capability_and_unclaimed_target() {
     assert!(close.repaint && close.requests.is_empty() && !state.link_preview_visible());
     assert!(!state.handle_input_bytes(b"x").requests.is_empty());
 }
+
+#[test]
+fn relative_terminal_links_open_preview_feedback_even_without_preview_capability() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).unwrap();
+    let pane = state.hits.panes[0].clone();
+    let down = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: pane.inner_rect.x,
+        row: pane.inner_rect.y,
+        modifiers: KeyModifiers::CONTROL,
+    };
+    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(down)]);
+    let [ClientShellAction::Endpoint { request, .. }] = &click.actions[..] else {
+        panic!("missing activation")
+    };
+    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        ..down
+    })]);
+    let (_, actions) = state.handle_negotiated_result(
+        "boot-1",
+        &request.id,
+        Ok(crate::api::schema::ResponseResult::PaneLinkActivated {
+            url: Some("./docs/fork-release.md:3".into()),
+            handled: false,
+        }),
+        false,
+    );
+    assert!(matches!(
+        &actions[..],
+        [ClientShellAction::PreviewFileLink { url, .. }]
+            if url.as_str() == "./docs/fork-release.md:3"
+    ));
+}

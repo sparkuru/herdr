@@ -424,6 +424,10 @@ pub(super) fn should_draw_host_cursor(mode: crate::config::HostCursorModeConfig)
     }
 }
 
+pub(super) fn should_animate_host_cursor(mode: crate::config::HostCursorModeConfig) -> bool {
+    mode == crate::config::HostCursorModeConfig::Auto && !should_draw_host_cursor(mode)
+}
+
 #[cfg(windows)]
 #[derive(Default)]
 pub(super) struct WindowsVirtualTerminalInputSetup {

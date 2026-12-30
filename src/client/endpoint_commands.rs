@@ -69,6 +69,26 @@ pub(super) struct EndpointCommands {
 }
 
 impl EndpointCommands {
+    /// Destructive confirmations must not wait behind another command and execute later.
+    pub(super) fn send_now(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        generation: u64,
+        boot_id: String,
+        request: Box<Request>,
+        endpoints: &mut EndpointRegistry,
+    ) -> bool {
+        if self
+            .lanes
+            .get(&endpoint_id)
+            .is_some_and(|lane| lane.in_flight.is_some() || !lane.queued.is_empty())
+        {
+            return false;
+        }
+        self.enqueue(endpoint_id.clone(), generation, boot_id, request);
+        self.send_next(&endpoint_id, endpoints).is_empty()
+    }
+
     pub(super) fn enqueue(
         &mut self,
         endpoint_id: ClientEndpointId,

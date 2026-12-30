@@ -300,6 +300,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
         }),
         ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Tab {
+                endpoint: ClientEndpointId::Local,
                 organize: None,
                 tab_id: "tab_1".into(),
                 workspace_id: "ws_1".into(),
@@ -308,7 +309,10 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             y: 8,
             highlighted: 0,
         }),
-        ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay { highlighted: 0 }),
+        ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay {
+            highlighted: 0,
+            first_visible: 0,
+        }),
         ClientShellOverlay::Settings(ClientSettingsOverlay {
             section: ClientSettingsSection::Theme,
             selected: 0,
@@ -617,6 +621,72 @@ fn dock_resize_hides_stale_kitty_placements_and_restores_main_images() {
     state.set_pane_surface(original);
     let restored = state.compose(106, 30).expect("restored graphics");
     assert!(is_placed(&restored.graphics.into_inline_bytes(), old_point));
+}
+
+#[test]
+fn ports_resize_hides_stale_kitty_placements_and_restores_main_images() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let original_layout = state.layout(140, 30);
+    let old_point = (
+        original_layout.pane_surface.x,
+        original_layout.pane_surface.y,
+    );
+    let mut original = surface();
+    add_main_image(&mut original, original_layout, old_point, 95);
+    state.set_pane_surface(original.clone());
+    let before = state.compose(140, 30).expect("initial graphics");
+    assert!(is_placed(&before.graphics.into_inline_bytes(), old_point));
+
+    state.toggle_ports_sidebar(&mut ClientShellInput::default());
+    let waiting = state.compose(140, 30).expect("waiting for resized pane");
+    assert!(String::from_utf8_lossy(&waiting.graphics.into_inline_bytes()).contains("a=d,d=i"));
+    let layout = state.layout(140, 30);
+    let new_point = (layout.pane_surface.x, layout.pane_surface.y);
+    assert!(layout.ports.contains(old_point.into()));
+    let mut current = surface();
+    add_main_image(&mut current, layout, new_point, 96);
+    state.set_pane_surface(current);
+    let graphics = state
+        .compose(140, 30)
+        .expect("resized graphics")
+        .graphics
+        .into_inline_bytes();
+    assert!(is_placed(&graphics, new_point));
+    assert!(!is_placed(&graphics, old_point));
+
+    state.toggle_ports_sidebar(&mut ClientShellInput::default());
+    let waiting = state.compose(140, 30).expect("waiting after close");
+    assert!(String::from_utf8_lossy(&waiting.graphics.into_inline_bytes()).contains("a=d,d=i"));
+    state.set_pane_surface(original);
+    let restored = state.compose(140, 30).expect("restored graphics");
+    assert!(is_placed(&restored.graphics.into_inline_bytes(), old_point));
+}
+
+#[test]
+fn compact_ports_occludes_and_restores_terminal_images() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    let layout = state.layout(40, 20);
+    let origin = (layout.pane_surface.x, layout.pane_surface.y);
+    let mut original = surface();
+    add_main_image(&mut original, layout, origin, 97);
+    state.set_pane_surface(original);
+    let before = state.compose(40, 20).expect("terminal graphics");
+    assert!(is_placed(&before.graphics.into_inline_bytes(), origin));
+
+    let mut outcome = ClientShellInput::default();
+    state.toggle_ports_sidebar(&mut outcome);
+    assert!(!outcome.resize);
+    assert!(state.layout(40, 20).ports_overlay);
+    let covered = state.compose(40, 20).expect("compact ports");
+    let graphics = covered.graphics.into_inline_bytes();
+    assert!(!is_placed(&graphics, origin));
+    assert!(String::from_utf8_lossy(&graphics).contains("a=d,d=i"));
+
+    state.toggle_ports_sidebar(&mut outcome);
+    let restored = state.compose(40, 20).expect("restored graphics");
+    assert!(is_placed(&restored.graphics.into_inline_bytes(), origin));
 }
 
 #[test]

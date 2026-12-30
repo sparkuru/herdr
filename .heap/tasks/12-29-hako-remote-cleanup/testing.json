@@ -1,0 +1,13 @@
+{
+  "history": [
+    {
+      "time": "2026-12-29T08:02:08.859623+00:00",
+      "task": "12-29-hako-remote-cleanup",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "hack4fun just hako-test、引号及空参、失败码37、缓存复用与逐目录清理核对，见 verification.md"
+    }
+  ]
+}

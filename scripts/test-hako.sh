@@ -94,13 +94,60 @@ SSH
         fi
     }
 
-    unset HAKO_REMOTE_HOST HAKO_REMOTE_SEED
+    unset HAKO_REMOTE_HOST HAKO_REMOTE_SEED HAKO_REMOTE_ROOT HAKO_REMOTE_MEMORY HAKO_REMOTE_HOSTNAME
     assert_remote_rejected 'missing host' remote just test
     HAKO_REMOTE_HOST=-bad assert_remote_rejected 'invalid host' remote just test
     export HAKO_REMOTE_HOST=builder
     assert_remote_rejected 'remote without a subcommand' remote
     assert_remote_rejected 'remote release' remote release
     assert_remote_rejected 'remote remote' remote remote
+
+    for memory in 0g 0m -1g 4 4gb g 1.5g; do
+        (export HAKO_REMOTE_MEMORY=$memory; assert_remote_rejected "invalid memory $memory" remote just test)
+    done
+    rm -f -- "$TEST_DOCKER_ARGS" "$TEST_SSH_ARGS"
+    HAKO_REMOTE_MEMORY=4G "$fixture_root/hako" remote just test >"$work_dir/stdout" 2>"$work_dir/stderr" || true
+    [[ -e $TEST_SSH_ARGS ]] || {
+        printf '%s\n' 'HAKO_REMOTE_MEMORY=4G was rejected' >&2
+        return 1
+    }
+
+    for remote_root in \
+        /opt/herdr-workspace /opt/herdr-workspace/ /opt/herdr-workspace/.. \
+        /opt/herdr-workspace/cache/../other /opt/herdr-workspace/cache/ \
+        /opt/agent/herdr/../other /opt/agent/other /tmp/agent.abc123 relative/cache; do
+        (export HAKO_REMOTE_ROOT=$remote_root; assert_remote_rejected "unsafe cache root $remote_root" remote just test)
+    done
+
+    cache_root=$(cd -- "$work_dir" && pwd -P)/cache
+    mkdir -p -- "$cache_root"
+    rm -f -- "$TEST_DOCKER_ARGS"
+    HAKO_CACHE_ROOT=$cache_root "$fixture_root/hako" printf ok >"$work_dir/stdout" 2>"$work_dir/stderr"
+    for mount in \
+        "$cache_root/registry:/app/.devhome/cargo/registry" \
+        "$cache_root/rustup:/app/.devhome/rustup" \
+        "$cache_root/tools:/app/.devhome/tools" \
+        "$cache_root/target:/app/target"; do
+        grep -Fx -- "$mount" "$TEST_DOCKER_ARGS" >/dev/null || {
+            printf 'hako omitted cache mount: %s\n' "$mount" >&2
+            return 1
+        }
+    done
+
+    mkdir -p -- "$work_dir/real-cache" "$work_dir/nested-cache" "$work_dir/outside"
+    ln -s -- "$work_dir/real-cache" "$work_dir/link-cache"
+    ln -s -- "$work_dir/outside" "$work_dir/nested-cache/tools"
+    for bad_cache in "$work_dir/link-cache" "$work_dir/nested-cache"; do
+        rm -f -- "$TEST_DOCKER_ARGS"
+        if HAKO_CACHE_ROOT=$bad_cache "$fixture_root/hako" printf ok >"$work_dir/stdout" 2>"$work_dir/stderr"; then
+            printf '%s\n' 'hako accepted a symlinked cache path' >&2
+            return 1
+        fi
+        [[ ! -e $TEST_DOCKER_ARGS ]] || {
+            printf '%s\n' 'hako reached Docker with a symlinked cache path' >&2
+            return 1
+        }
+    done
     printf '%s\n' 'hako wrapper checks passed.'
 }
 

@@ -4,11 +4,11 @@ pub(super) const MIN_WIDTH: u16 = 4;
 pub(super) const MAX_WIDTH: u16 = 7;
 
 /// Reserve one row per enabled control before expanding names in priority order.
-fn buttons(area: Rect) -> [(Rect, &'static str); 3] {
-    let count = 3;
+fn buttons(area: Rect) -> [(Rect, &'static str); 4] {
+    let count = 4;
     let mut extra = area.height.saturating_sub(count);
-    let mut labels = ["▦", "▤", "..."];
-    for (label, name) in labels.iter_mut().zip(["HERDR", "WORKSPACE"]) {
+    let mut labels = ["▦", "▤", "↔", "..."];
+    for (label, name) in labels.iter_mut().zip(["HERDR", "WORKSPACE", "PORTS"]) {
         let cost = name.len() as u16 - 1;
         if extra < cost {
             break;
@@ -16,21 +16,28 @@ fn buttons(area: Rect) -> [(Rect, &'static str); 3] {
         *label = name;
         extra -= cost;
     }
-    let gap = u16::from(extra >= count - 1);
-    let padding = u16::from(extra >= 3 * count - 1);
+    let gap = u16::from(area.height >= count && extra >= count - 1);
+    let padding = u16::from(area.height >= count && extra >= 3 * count - 1);
     let mut y = area.y;
     std::array::from_fn(|index| {
         let label = labels[index];
-        let rows = if index == 2 {
+        let rows = if index == 3 {
             1
         } else {
             label.chars().count() as u16
         };
         let height = rows + padding * 2;
-        if index == 2 {
-            y = area.bottom() - height;
+        if index == 3 {
+            y = area.bottom().saturating_sub(height);
+        } else if y.saturating_add(height) > area.bottom().saturating_sub(1) {
+            return (Rect::default(), label);
         }
-        let rect = Rect::new(area.x, y, area.width - 1, height);
+        let rect = Rect::new(
+            area.x,
+            y,
+            area.width.saturating_sub(1),
+            height.min(area.height),
+        );
         y = y.saturating_add(height + gap);
         (rect, label)
     })
@@ -60,6 +67,11 @@ fn render_frame(buffer: &mut Buffer, layout: ClientShellLayout, style: Style) {
             buffer[(x, bottom)].set_char('┴').set_style(style);
         }
     }
+    if !layout.ports_divider.is_empty() {
+        let x = layout.ports_divider.x + layout.ports_divider.width / 2;
+        buffer[(x, 0)].set_char('┬').set_style(style);
+        buffer[(x, bottom)].set_char('┴').set_style(style);
+    }
 }
 
 pub(super) fn render_activity(
@@ -69,6 +81,7 @@ pub(super) fn render_activity(
     hits: &mut ShellHitMap,
     snapshot: Option<&ClientShellSnapshot>,
     hover: Option<usize>,
+    ports_open: bool,
 ) {
     let palette = &config.palette;
     let chrome_bg =
@@ -89,13 +102,14 @@ pub(super) fn render_activity(
     let active = [
         native,
         dock,
+        ports_open,
         snapshot.is_some_and(global_menu::global_menu_attention),
     ];
     for (index, (rect, label)) in buttons(area).into_iter().enumerate() {
         if rect.is_empty() {
             continue;
         }
-        let rect = if index == 2 {
+        let rect = if index == 3 {
             hits.global_launcher = rect;
             Rect::new(
                 rect.x + rect.width.saturating_sub(3) / 2,
@@ -126,7 +140,7 @@ pub(super) fn render_activity(
             style
         };
         let x = rect.x + rect.width / 2;
-        if index == 2 {
+        if index == 3 {
             // U+2630 occupies one or two cells depending on the terminal.
             render::put_text(buffer, rect.x, rect.y, rect.width, label, style);
         } else if label.is_ascii() {
@@ -169,7 +183,7 @@ impl ClientShellState {
         let Some(button) = self.activity_at(point) else {
             return true;
         };
-        if button < 2 && self.mode != ClientShellMode::Terminal {
+        if button < 3 && self.mode != ClientShellMode::Terminal {
             self.exit_copy_mode(false, outcome);
             self.navigate_workspace_id = None;
             self.mode = ClientShellMode::Terminal;
@@ -188,7 +202,8 @@ impl ClientShellState {
                 }
             }
             1 => self.set_dock_visible(!self.dock_visible, outcome),
-            2 => {
+            2 => self.open_ports(outcome),
+            3 => {
                 self.toggle_global_menu();
                 outcome.repaint = true;
             }

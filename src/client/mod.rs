@@ -17,6 +17,7 @@ mod catalog_reload;
 mod clipboard_forwarding;
 mod clipboard_images;
 mod config_reload;
+mod cursor_motion;
 #[cfg(unix)]
 mod direct_graphics;
 mod draft;
@@ -97,7 +98,8 @@ use terminal_geometry::{
 use terminal_geometry::{reported_cell_size_from_events, store_reported_cell_size};
 use terminal_setup::{
     effective_mouse_capture, effective_sgr_pixel_mouse, set_mouse_capture,
-    setup_direct_attach_terminal, setup_terminal, should_draw_host_cursor, TerminalGuard,
+    setup_direct_attach_terminal, setup_terminal, should_animate_host_cursor,
+    should_draw_host_cursor, TerminalGuard,
 };
 
 fn refresh_host_mouse_capture(enabled: bool, sgr_pixels: bool) {
@@ -399,10 +401,18 @@ fn run_client_with_mode(
         .await
     });
 
-    let draft = session
-        .as_ref()
-        .and_then(|state| state.shell.as_ref())
-        .and_then(shell::ClientShellState::preserve_document);
+    let (draft, note_drafts, panel_file_drafts) = {
+        let shell_state = session.as_ref().and_then(|state| state.shell.as_ref());
+        (
+            shell_state.and_then(shell::ClientShellState::preserve_document),
+            shell_state
+                .map(shell::ClientShellState::preserve_note_drafts)
+                .unwrap_or_default(),
+            shell_state
+                .map(shell::ClientShellState::preserve_panel_files)
+                .unwrap_or_default(),
+        )
+    };
     drop(session);
     // Restore the terminal before printing any final status message.
     let terminal_restore_failed = terminal_guard.restore().is_err();
@@ -417,6 +427,38 @@ fn run_client_with_mode(
                 let _ = writeln!(
                     io::stderr(),
                     "herdr: could not preserve unsaved edits in private storage"
+                );
+            }
+        }
+    }
+    for (label, draft) in note_drafts {
+        match draft {
+            Ok(path) => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "herdr: unsaved note draft ({label}) at {path:?}. Compare and copy manually; it is not written back automatically."
+                );
+            }
+            Err(_) => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "herdr: could not preserve unsaved note draft ({label}) in private storage"
+                );
+            }
+        }
+    }
+    for draft in panel_file_drafts {
+        match draft {
+            Ok(path) => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "herdr: unsaved panel file draft at {path:?}. Compare and copy manually; it is not written back automatically."
+                );
+            }
+            Err(_) => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "herdr: could not preserve unsaved panel file edits in private storage"
                 );
             }
         }
@@ -495,6 +537,8 @@ async fn run_client_loop(
     #[cfg(windows)]
     let _ = config.mouse_scroll_lines;
     let draw_host_cursor = attach_escape.is_none() && should_draw_host_cursor(config.host_cursor);
+    let animate_host_cursor =
+        attach_escape.is_none() && should_animate_host_cursor(config.host_cursor);
     let is_remote_client = is_remote_client_process();
     let local_unavailable = initial.is_none();
 
@@ -536,6 +580,8 @@ async fn run_client_loop(
         deferred_local_activation: None,
         terminal_host: terminal_host::TerminalHostClient::for_launch(!is_remote_client),
         draw_host_cursor,
+        animate_host_cursor,
+        cursor_motion: Default::default(),
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
     });
@@ -761,6 +807,7 @@ async fn run_client_loop(
     #[cfg(windows)]
     let mut stdin_open = true;
     while !should_quit.load(Ordering::Acquire) {
+        state.reconcile_cursor_motion();
         if pending_activation.is_none() {
             if let Some(reload) = pending_catalog.take() {
                 match reload {
@@ -909,7 +956,18 @@ async fn run_client_loop(
             .map_or(timer_delay, |deadline| {
                 timer_delay.min(deadline.saturating_duration_since(now))
             });
+        let timer_delay = state
+            .shell
+            .as_ref()
+            .and_then(|shell| shell.notes_deadline(now))
+            .map_or(timer_delay, |deadline| {
+                timer_delay.min(deadline.saturating_duration_since(now))
+            });
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
+        let timer_deadline = state
+            .cursor_motion
+            .deadline()
+            .map_or(timer_deadline, |deadline| timer_deadline.min(deadline));
         #[cfg(unix)]
         let timer_deadline = preview_probe
             .as_ref()
@@ -1479,6 +1537,8 @@ async fn run_client_loop(
                 cell_height_px,
                 pixel_geometry_exact,
             ) => {
+                // Hide an in-flight cursor before waiting for a resized surface.
+                state.request_resize_repaint(new_cols, new_rows);
                 // Revoke a dock gesture against its original owner before the
                 // new layout can hide it or the server sees the resize.
                 let mut dock_resize = shell::ClientShellInput::default();
@@ -1519,7 +1579,6 @@ async fn run_client_loop(
                 state.reported_cell_size = (cell_width_px, cell_height_px);
                 state.pixel_geometry_exact = pixel_geometry_exact;
                 // Resizing invalidates both the host-side blit baseline and pane hit geometry.
-                state.request_repaint();
                 if let Some(shell) = state.shell.as_mut() {
                     let measured = pixel_geometry_exact
                         || terminal_geometry::unpack_cell_size(
@@ -2349,6 +2408,25 @@ async fn run_client_loop(
                                     }
                                     continue;
                                 }
+                                if let Some(shell) = state
+                                    .shell
+                                    .as_mut()
+                                    .filter(|s| s.notes_expects(&endpoint_id, generation, reply.id))
+                                {
+                                    shell.notes_receive(
+                                        &endpoint_id,
+                                        generation,
+                                        reply.id,
+                                        reply.result,
+                                    );
+                                    shell.notes_pump(&mut write_stream, std::time::Instant::now());
+                                    if let Some(frame) =
+                                        shell.compose(state.reported_size.0, state.reported_size.1)
+                                    {
+                                        state.present_frame(frame);
+                                    }
+                                    continue;
+                                }
                                 if let Some(files) = state
                                     .terminal_host
                                     .remote
@@ -2599,16 +2677,16 @@ async fn run_client_loop(
                         error = %failure.message,
                         "endpoint transport failed"
                     );
+                    let has_unsaved_changes = state.shell.as_ref().is_some_and(|shell| {
+                        shell.document_dirty() || shell.notes_dirty() || shell.panel_files_dirty()
+                    });
                     if !federated
                         && failure.endpoint_id.is_local()
                         && !recovery.arm(
                             &mut supervisors,
                             failure.generation,
                             now,
-                            state
-                                .shell
-                                .as_ref()
-                                .is_some_and(shell::ClientShellState::document_dirty),
+                            has_unsaved_changes,
                         )
                     {
                         return Err(ClientError::ConnectionLost(io::Error::new(
@@ -2618,6 +2696,7 @@ async fn run_client_loop(
                     }
                     if let Some(shell) = state.shell.as_mut() {
                         shell.document_connection_lost(&failure.endpoint_id);
+                        shell.notes_disconnected(&failure.endpoint_id);
                     }
                     let notice = if recovery.armed() && !federated {
                         "reconnecting with unsaved edits. Ctrl+Q exits with a private draft"
@@ -2704,7 +2783,8 @@ async fn run_client_loop(
                             | shell.tick_preview(now)
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)
-                            | shell.tick_endpoint_error(now);
+                            | shell.tick_endpoint_error(now)
+                            | shell.notes_pump(&mut write_stream, now);
                         let frame = outcome
                             .repaint
                             .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
@@ -2750,6 +2830,7 @@ async fn run_client_loop(
                         return Ok(());
                     }
                 }
+                state.tick_cursor_motion(now);
             }
         }
     }

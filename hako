@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run Herdr development commands in rust:1.96.1-trixie without a host Rust
 # toolchain. The checkout is mounted at /app and caches stay in .devhome/.
+# Remote runs use a private /tmp snapshot and a per-checkout cache root.
 #
 # Usage:
 #   ./hako setup                    # install the pinned build tools once
@@ -32,7 +33,9 @@ usage() {
     printf 'Usage: %s setup | <command> [args...]\n' "${0##*/}"
     printf '%s\n' 'HAKO_REMOTE_HOST=<ssh-alias> ./hako remote <command> [args...] runs on a Linux x86_64 host.'
     printf '%s\n' 'HAKO_REMOTE_HOSTNAME optionally verifies hostname before uploading build inputs.'
-    printf '%s\n' 'HAKO_REMOTE_SEED optionally names a first-run cache source under the remote home.'
+    printf '%s\n' 'HAKO_REMOTE_ROOT optionally selects the private remote cache root (default /opt/agent/herdr).'
+    printf '%s\n' 'HAKO_REMOTE_MEMORY optionally sets remote container memory with a unit, for example 9g (default 4g).'
+    printf '%s\n' 'HAKO_REMOTE_SEED optionally names a read-only first-run cache source under the remote home.'
     printf '%s\n' 'Run setup once to install Zig, just, nextest, Bun and Node into .devhome.'
     printf '%s\n' 'For a local release-mode build, run ./hako cargo build --release --locked.'
     printf 'Limits: %s CPUs, %s memory, %s memory+swap, %s PIDs.\n' \
@@ -92,8 +95,8 @@ prepare_identity() {
 }
 
 main() {
-    local repo_root image_name user_id group_id identity_dir
-    local -a tty_flags=() docker_command=()
+    local repo_root image_name user_id group_id identity_dir cache_root cache_dir
+    local -a tty_flags=() docker_command=() cache_mounts=()
 
     if [[ $# -eq 0 ]]; then
         usage >&2
@@ -137,6 +140,41 @@ main() {
     mkdir -p -- "$identity_dir"
     log_step internal prepare_identity "$identity_dir" "$user_id" "$group_id"
     prepare_identity "$identity_dir" "$user_id" "$group_id"
+    cache_root=${HAKO_CACHE_ROOT:-}
+    if [[ -n $cache_root ]]; then
+        [[ $cache_root == /* && $cache_root != *..* && $cache_root =~ ^/[a-zA-Z0-9._/-]+$ ]] || {
+            printf '[hako] invalid HAKO_CACHE_ROOT: %s\n' "$cache_root" >&2
+            return 2
+        }
+        [[ -d $cache_root && ! -L $cache_root && -O $cache_root ]] || {
+            printf '[hako] HAKO_CACHE_ROOT must be a directory owned by the invoking user: %s\n' "$cache_root" >&2
+            return 2
+        }
+        [[ $(realpath -e -- "$cache_root") == "$cache_root" ]] || {
+            printf '[hako] HAKO_CACHE_ROOT must not contain symlinks: %s\n' "$cache_root" >&2
+            return 2
+        }
+        for cache_dir in registry rustup tools target; do
+            if [[ -L $cache_root/$cache_dir ]]; then
+                printf '[hako] unexpected symlink in cache path: %s\n' "$cache_root/$cache_dir" >&2
+                return 2
+            fi
+            mkdir -p -- "$cache_root/$cache_dir"
+            if [[ ! -d $cache_root/$cache_dir || ! -O $cache_root/$cache_dir ||
+                $(realpath -e -- "$cache_root/$cache_dir") != "$cache_root/$cache_dir" ]]; then
+                printf '[hako] invalid cache directory: %s\n' "$cache_root/$cache_dir" >&2
+                return 2
+            fi
+        done
+        mkdir -p -- "$repo_root/.devhome/cargo/registry" "$repo_root/.devhome/rustup" \
+            "$repo_root/.devhome/tools" "$repo_root/target"
+        cache_mounts=(
+            --volume "$cache_root/registry:/app/.devhome/cargo/registry"
+            --volume "$cache_root/rustup:/app/.devhome/rustup"
+            --volume "$cache_root/tools:/app/.devhome/tools"
+            --volume "$cache_root/target:/app/target"
+        )
+    fi
     [[ ! -t 0 ]] || tty_flags+=(-i)
     [[ ! -t 0 || ! -t 1 ]] || tty_flags+=(-t)
 
@@ -158,6 +196,7 @@ main() {
         --env "RUST_TEST_THREADS=$HAKO_TEST_THREADS"
         --env "RAYON_NUM_THREADS=$HAKO_RAYON_THREADS"
         --volume "$repo_root:/app"
+        "${cache_mounts[@]}"
         --volume "$identity_dir/passwd-$user_id-$group_id:/etc/passwd:ro"
         --volume "$identity_dir/group-$user_id-$group_id:/etc/group:ro"
         --workdir /app

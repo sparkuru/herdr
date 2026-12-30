@@ -10,7 +10,10 @@ mod tabs;
 pub(super) use super::agent_sidebar::{ordered_agent_pane_ids, render_agent_panel};
 pub(super) use super::aggregate_navigation::navigator_rows as client_navigator_rows;
 pub(crate) use overlays::panel as draw_menu_panel;
-pub(super) use overlays::{render_client_overlay, render_context_menu, render_global_menu};
+pub(super) use overlays::{
+    render_client_overlay, render_context_menu, render_global_menu, render_native_context_menu,
+    NativeContextMenuRow,
+};
 pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
 pub(super) use tabs::{render_tab_bar, tab_bar_status_width};
 
@@ -20,19 +23,80 @@ pub(in crate::client::shell) fn render_sidebar_background(
     palette: &Palette,
 ) {
     buffer.set_style(area, Style::default().bg(palette.sidebar_bg));
-    let separator_fg = super::space_colors::protect_foreground(
-        palette.surface_dim,
-        match palette.sidebar_bg {
-            ratatui::style::Color::Reset => None,
-            bg => Some(bg),
-        },
-        3.0,
+    paint_vertical_divider(
+        buffer,
+        vertical_edge(area),
+        palette,
+        super::space_colors::ColorHost::default(),
+        false,
     );
-    let separator_x = area.right().saturating_sub(1);
+}
+
+pub(super) fn divider_foreground(
+    palette: &Palette,
+    background: ratatui::style::Color,
+    host: super::space_colors::ColorHost,
+    highlighted: bool,
+) -> ratatui::style::Color {
+    let background = if background == ratatui::style::Color::Reset {
+        host.background
+            .map(|color| ratatui::style::Color::Rgb(color.r, color.g, color.b))
+    } else {
+        Some(background)
+    };
+    let foreground = if highlighted {
+        palette.accent
+    } else {
+        palette.surface_dim
+    };
+    super::space_colors::protect_foreground(foreground, background, 3.0)
+}
+
+pub(super) fn vertical_edge(area: Rect) -> Rect {
+    if area.is_empty() {
+        Rect::default()
+    } else {
+        Rect::new(area.right() - 1, area.y, 1, area.height)
+    }
+}
+
+pub(super) fn paint_vertical_divider(
+    buffer: &mut Buffer,
+    area: Rect,
+    palette: &Palette,
+    host: super::space_colors::ColorHost,
+    highlighted: bool,
+) {
+    if area.is_empty() {
+        return;
+    }
+    let x = area.x + area.width / 2;
+    let foreground = divider_foreground(palette, palette.sidebar_bg, host, highlighted);
     for y in area.y..area.bottom() {
-        if let Some(cell) = buffer.cell_mut((separator_x, y)) {
-            cell.set_symbol("│");
-            cell.set_style(Style::default().fg(separator_fg));
+        if let Some(cell) = buffer.cell_mut((x, y)) {
+            cell.set_symbol("│").set_fg(foreground);
+        }
+    }
+}
+
+pub(super) fn highlight_divider(
+    buffer: &mut Buffer,
+    area: Rect,
+    palette: &Palette,
+    host: super::space_colors::ColorHost,
+) {
+    let foreground = divider_foreground(palette, palette.sidebar_bg, host, true);
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            let Some(cell) = buffer.cell((x, y)) else {
+                continue;
+            };
+            if cell.symbol() == " " {
+                continue;
+            }
+            if let Some(cell) = buffer.cell_mut((x, y)) {
+                cell.set_fg(foreground);
+            }
         }
     }
 }
@@ -71,6 +135,9 @@ pub(super) fn control_at(hits: &ShellHitMap, point: (u16, u16)) -> Option<HoverC
     }
     if super::contains(hits.new_tab, point) {
         return Some(HoverControl::NewTab);
+    }
+    if super::contains(hits.notes_launcher, point) {
+        return Some(HoverControl::NotesLauncher);
     }
     if super::contains(hits.agent_sort_toggle, point) {
         return Some(HoverControl::AgentControl(hits.agent_sort_toggle));
@@ -244,6 +311,17 @@ pub(super) fn render_mode_bar(
                 if dock_shortcut_available {
                     segments.extend([("u".to_owned(), key), (" plugin panel  ".to_owned(), base)]);
                 }
+                if crate::input::resolve_prefix_binding(
+                    &keybinds.keybinds,
+                    &crate::input::TerminalKey::new(
+                        KeyCode::Char('f'),
+                        crossterm::event::KeyModifiers::empty(),
+                    ),
+                )
+                .is_none()
+                {
+                    segments.extend([("f".to_owned(), key), (" ports  ".to_owned(), base)]);
+                }
                 segments.extend([
                     (prefix, key),
                     (" send prefix  ".to_owned(), base),
@@ -405,6 +483,7 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) reveal_navigation_workspace: &'a mut bool,
     pub(super) dragged_workspace_id: Option<&'a str>,
     pub(super) workspace_drop_indicator_row: Option<u16>,
+    pub(super) notes_visible: bool,
 }
 
 pub(super) fn render_shell(
@@ -484,6 +563,7 @@ pub(super) fn render_shell(
             state.tab_scroll,
             state.reveal_focused_tab,
             state.tab_drag_insert_index,
+            state.notes_visible,
             &mut hits,
         );
     }
@@ -509,6 +589,7 @@ pub(super) fn render_shell(
         hits.tab_scroll_left = Rect::default();
         hits.tab_scroll_right = Rect::default();
         hits.new_tab = Rect::default();
+        hits.notes_launcher = Rect::default();
         hits.pane_splits.clear();
     }
     hits

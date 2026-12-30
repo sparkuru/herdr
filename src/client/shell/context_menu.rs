@@ -9,6 +9,23 @@ impl ClientContextMenuOverlay {
         }
         let mut items = match &self.target {
             ClientContextMenuTarget::Picker(menu) => return menu.items(),
+            ClientContextMenuTarget::Notes { visible, .. } => {
+                let mut items = vec![
+                    item("G  Global notes", Action::NoteOpen(NoteScopeTarget::Global)),
+                    item(
+                        "W  Workspace notes",
+                        Action::NoteOpen(NoteScopeTarget::Workspace),
+                    ),
+                    item("T  Terminal notes", Action::NoteOpen(NoteScopeTarget::Tab)),
+                ];
+                if *visible {
+                    items.push(item("Hide panel", Action::NoteHide));
+                }
+                return items;
+            }
+            ClientContextMenuTarget::Pane { .. } => {
+                return self.pane_groups().into_iter().flatten().collect();
+            }
             ClientContextMenuTarget::Sidebar(item_target) => {
                 if item_target.hidden {
                     vec![
@@ -97,48 +114,6 @@ impl ClientContextMenuOverlay {
                 item("Rename", Action::Rename),
                 item("Close", Action::Close),
             ],
-            ClientContextMenuTarget::Pane {
-                source_pane_id,
-                has_manual_label,
-                staged_image,
-                right_click_passthrough,
-                ..
-            } => {
-                let mut items = vec![item("Rename pane", Action::RenamePane)];
-                if *has_manual_label {
-                    items.push(item("Clear pane name", Action::ClearPaneName));
-                }
-                if source_pane_id.is_some() {
-                    items.push(item("Swap with focused pane", Action::SwapWithFocusedPane));
-                }
-                if let Some(image) = *staged_image {
-                    items.extend([
-                        item(
-                            "Copy image path",
-                            Action::RecoverImage(image, ImageRecovery::Copy),
-                        ),
-                        item(
-                            "Insert image path",
-                            Action::RecoverImage(image, ImageRecovery::Reinsert),
-                        ),
-                    ]);
-                }
-                items.extend([
-                    item("Split right", Action::SplitRight),
-                    item("Split down", Action::SplitDown),
-                    item("Zoom", Action::Zoom),
-                    item(
-                        if *right_click_passthrough {
-                            "Use Herdr right-click menu"
-                        } else {
-                            "Send right-clicks to pane"
-                        },
-                        Action::ToggleRightClickPassthrough,
-                    ),
-                    item("Close pane", Action::ClosePane),
-                ]);
-                items
-            }
         };
         if let Some(menu) = self.organization_menu() {
             items.extend(menu.items());
@@ -152,8 +127,367 @@ impl ClientContextMenuOverlay {
         ) {
             items.push(item("Hide", Action::Hide));
         }
+        match &self.target {
+            ClientContextMenuTarget::Workspace { .. } => {
+                items.push(item(
+                    "W  Workspace notes",
+                    Action::NoteOpen(NoteScopeTarget::Workspace),
+                ));
+                items.push(item(
+                    "G  Global notes",
+                    Action::NoteOpen(NoteScopeTarget::Global),
+                ));
+            }
+            ClientContextMenuTarget::Tab { .. } => {
+                items.push(item(
+                    "T  Terminal notes",
+                    Action::NoteOpen(NoteScopeTarget::Tab),
+                ));
+                items.push(item(
+                    "G  Global notes",
+                    Action::NoteOpen(NoteScopeTarget::Global),
+                ));
+            }
+            _ => {}
+        }
         items
     }
+
+    pub(super) fn pane_groups(&self) -> Vec<Vec<ClientContextMenuItem<'_>>> {
+        use ClientContextMenuAction as Action;
+
+        fn item(label: &str, action: ClientContextMenuAction) -> ClientContextMenuItem<'_> {
+            ClientContextMenuItem { label, action }
+        }
+        let ClientContextMenuTarget::Pane {
+            source_pane_id,
+            has_manual_label,
+            staged_image,
+            right_click_label,
+            has_selection,
+            ..
+        } = &self.target
+        else {
+            return Vec::new();
+        };
+        let mut groups = Vec::new();
+        let mut layout = Vec::new();
+        if source_pane_id.is_some() {
+            layout.push(item("Swap with focused pane", Action::SwapWithFocusedPane));
+        }
+        layout.extend([
+            item("Split right", Action::SplitRight),
+            item("Split down", Action::SplitDown),
+            item("Zoom", Action::Zoom),
+        ]);
+        groups.push(layout);
+        if let Some(menu) = self.organization_menu() {
+            let rows = menu.items();
+            if !rows.is_empty() {
+                groups.push(rows);
+            }
+        }
+        let mut naming = vec![item("Rename pane", Action::RenamePane)];
+        if *has_manual_label {
+            naming.push(item("Clear pane name", Action::ClearPaneName));
+        }
+        naming.push(item(
+            right_click_label.as_str(),
+            Action::ToggleRightClickPassthrough,
+        ));
+        groups.push(naming);
+        if let Some(image) = *staged_image {
+            groups.push(vec![
+                item(
+                    "Copy image path",
+                    Action::RecoverImage(image, ImageRecovery::Copy),
+                ),
+                item(
+                    "Insert image path",
+                    Action::RecoverImage(image, ImageRecovery::Reinsert),
+                ),
+            ]);
+        }
+        groups.push(vec![
+            item("T  Terminal notes", Action::NoteOpen(NoteScopeTarget::Tab)),
+            item("G  Global notes", Action::NoteOpen(NoteScopeTarget::Global)),
+        ]);
+        if *has_selection {
+            groups.push(vec![
+                item(
+                    "Append selection to G",
+                    Action::NoteAppendSelection(NoteScopeTarget::Global, false),
+                ),
+                item(
+                    "Append selection to W",
+                    Action::NoteAppendSelection(NoteScopeTarget::Workspace, false),
+                ),
+                item(
+                    "Append selection to T",
+                    Action::NoteAppendSelection(NoteScopeTarget::Tab, false),
+                ),
+            ]);
+            groups.push(vec![
+                item(
+                    "Append todo to G",
+                    Action::NoteAppendSelection(NoteScopeTarget::Global, true),
+                ),
+                item(
+                    "Append todo to W",
+                    Action::NoteAppendSelection(NoteScopeTarget::Workspace, true),
+                ),
+                item(
+                    "Append todo to T",
+                    Action::NoteAppendSelection(NoteScopeTarget::Tab, true),
+                ),
+            ]);
+        }
+        groups.push(vec![item("Close pane", Action::ClosePane)]);
+        groups.retain(|group| !group.is_empty());
+        groups
+    }
+
+    pub(super) fn layout_rows(&self) -> Vec<ClientContextMenuLayoutRow<'_>> {
+        if matches!(self.target, ClientContextMenuTarget::Pane { .. }) {
+            let mut rows = Vec::new();
+            let mut index = 0;
+            for (group_index, group) in self
+                .pane_groups()
+                .into_iter()
+                .filter(|group| !group.is_empty())
+                .enumerate()
+            {
+                if group_index > 0 {
+                    rows.push(ClientContextMenuLayoutRow::Separator);
+                }
+                for item in group {
+                    rows.push(ClientContextMenuLayoutRow::Item { item, index });
+                    index += 1;
+                }
+            }
+            return rows;
+        }
+        self.items()
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| ClientContextMenuLayoutRow::Item { item, index })
+            .collect()
+    }
+
+    pub(super) fn highlighted_layout_row(&self) -> usize {
+        if matches!(self.target, ClientContextMenuTarget::Picker(_)) {
+            return self.highlighted;
+        }
+        let layout = self.layout_rows();
+        layout_highlighted_row(&layout, self.highlighted)
+    }
+
+    pub(super) fn move_selection(&mut self, delta: isize, height: usize) {
+        if matches!(self.target, ClientContextMenuTarget::Picker(_)) {
+            let count = self.item_count();
+            if count == 0 {
+                return;
+            }
+            self.highlighted = (self.highlighted as isize + delta)
+                .clamp(0, count.saturating_sub(1) as isize) as usize;
+            let top = self.first_row(height, count);
+            self.set_top(top);
+            return;
+        }
+        let (next, top) = {
+            let layout = self.layout_rows();
+            let count = layout_item_count(&layout);
+            if count == 0 {
+                return;
+            }
+            let next = (self.highlighted as isize + delta)
+                .clamp(0, count.saturating_sub(1) as isize) as usize;
+            let row = layout_highlighted_row(&layout, next);
+            let top = self.first_row_at(height, layout.len(), row);
+            (next, top)
+        };
+        self.highlighted = next;
+        self.set_top(top);
+    }
+
+    pub(super) fn select_edge(&mut self, end: bool, height: usize) {
+        if matches!(self.target, ClientContextMenuTarget::Picker(_)) {
+            let count = self.item_count();
+            if count == 0 {
+                return;
+            }
+            self.highlighted = if end { count - 1 } else { 0 };
+            let top = self.first_row(height, count);
+            self.set_top(top);
+            return;
+        }
+        let (next, top) = {
+            let layout = self.layout_rows();
+            let Some(index) = (if end {
+                layout.iter().rev().find_map(|row| match row {
+                    ClientContextMenuLayoutRow::Item { index, .. } => Some(*index),
+                    ClientContextMenuLayoutRow::Separator => None,
+                })
+            } else {
+                layout.iter().find_map(|row| match row {
+                    ClientContextMenuLayoutRow::Item { index, .. } => Some(*index),
+                    ClientContextMenuLayoutRow::Separator => None,
+                })
+            }) else {
+                return;
+            };
+            let row = layout_highlighted_row(&layout, index);
+            let top = self.first_row_at(height, layout.len(), row);
+            (index, top)
+        };
+        self.highlighted = next;
+        self.set_top(top);
+    }
+
+    pub(super) fn page_selection(&mut self, down: bool, height: usize) {
+        let page = height.saturating_sub(1).max(1);
+        let delta = isize::try_from(page).unwrap_or(isize::MAX);
+        self.move_selection(if down { delta } else { -delta }, height);
+    }
+
+    pub(super) fn scroll_selection(&mut self, down: bool, height: usize) {
+        if matches!(self.target, ClientContextMenuTarget::Picker(_)) {
+            let count = self.item_count();
+            if count <= height {
+                return;
+            }
+            let first = self.first_row(height, count);
+            let next = if down {
+                (first + 3).min(count - height)
+            } else {
+                first.saturating_sub(3)
+            };
+            let offset = self
+                .highlighted
+                .saturating_sub(first)
+                .min(height.saturating_sub(1));
+            self.highlighted = (next + offset).min(count - 1);
+            self.set_top(next);
+            return;
+        }
+        let (next, index) = {
+            let layout = self.layout_rows();
+            let count = layout.len();
+            if count <= height {
+                return;
+            }
+            let current = layout_highlighted_row(&layout, self.highlighted);
+            let first = self.first_row_at(height, count, current);
+            let next = if down {
+                (first + 3).min(count - height)
+            } else {
+                first.saturating_sub(3)
+            };
+            let offset = current.saturating_sub(first).min(height.saturating_sub(1));
+            let target = next + offset;
+            let index = layout
+                .iter()
+                .enumerate()
+                .filter_map(|(row, entry)| match entry {
+                    ClientContextMenuLayoutRow::Item { index, .. }
+                        if row >= next && row < next + height =>
+                    {
+                        Some((row.abs_diff(target), row, *index))
+                    }
+                    _ => None,
+                })
+                .min()
+                .map(|(_, _, index)| index)
+                .or_else(|| layout_action_index_near_row(&layout, target));
+            (next, index)
+        };
+        if let Some(index) = index {
+            self.highlighted = index;
+        }
+        self.set_top(next);
+    }
+}
+
+fn pane_right_click_label(
+    right_click_passthrough: bool,
+    modifiers: Option<crossterm::event::KeyModifiers>,
+) -> String {
+    let state = if right_click_passthrough {
+        "pane→Herdr"
+    } else {
+        "Herdr→pane"
+    };
+    match modifiers.map(format_passthrough_modifiers) {
+        Some(modifiers) if !modifiers.is_empty() => format!("{state} {modifiers}+right-click"),
+        _ => format!("{state} right-click"),
+    }
+}
+
+fn format_passthrough_modifiers(modifiers: crossterm::event::KeyModifiers) -> String {
+    use crossterm::event::KeyModifiers;
+    let mut parts = Vec::new();
+    if modifiers.contains(KeyModifiers::CONTROL) {
+        parts.push("ctrl");
+    }
+    if modifiers.contains(KeyModifiers::ALT) {
+        parts.push("alt");
+    }
+    if modifiers.contains(KeyModifiers::SHIFT) {
+        parts.push("shift");
+    }
+    if modifiers.contains(KeyModifiers::SUPER) {
+        parts.push(if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "super"
+        });
+    }
+    if modifiers.contains(KeyModifiers::HYPER) {
+        parts.push("hyper");
+    }
+    if modifiers.contains(KeyModifiers::META) {
+        parts.push("meta");
+    }
+    parts.join("+")
+}
+
+fn layout_highlighted_row(layout: &[ClientContextMenuLayoutRow<'_>], highlighted: usize) -> usize {
+    layout
+        .iter()
+        .position(|row| {
+            matches!(
+                row,
+                ClientContextMenuLayoutRow::Item { index, .. } if *index == highlighted
+            )
+        })
+        .unwrap_or(highlighted)
+}
+
+fn layout_item_count(layout: &[ClientContextMenuLayoutRow<'_>]) -> usize {
+    layout
+        .iter()
+        .filter(|row| matches!(row, ClientContextMenuLayoutRow::Item { .. }))
+        .count()
+}
+
+fn layout_action_index_near_row(
+    layout: &[ClientContextMenuLayoutRow<'_>],
+    target_row: usize,
+) -> Option<usize> {
+    let mut best: Option<(usize, bool, usize, usize)> = None;
+    for (row, entry) in layout.iter().enumerate() {
+        let ClientContextMenuLayoutRow::Item { index, .. } = entry else {
+            continue;
+        };
+        let distance = row.abs_diff(target_row);
+        let above = row < target_row;
+        if best.is_none_or(|(best_distance, best_above, best_row, _)| {
+            (distance, above, row) < (best_distance, best_above, best_row)
+        }) {
+            best = Some((distance, above, row, *index));
+        }
+    }
+    best.map(|(_, _, _, index)| index)
 }
 
 impl ClientShellState {
@@ -191,6 +525,7 @@ impl ClientShellState {
         });
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
+                endpoint: self.active_endpoint_id.clone(),
                 organize: self.workspace_menu(&workspace_id, x, y),
                 sidebar: self.sidebar_item(
                     &self.active_endpoint_id,
@@ -220,6 +555,7 @@ impl ClientShellState {
         };
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Tab {
+                endpoint: self.active_endpoint_id.clone(),
                 organize: self.tab_menu(&tab_id, x, y),
                 tab_id,
                 workspace_id: tab.workspace_id.clone(),
@@ -252,15 +588,27 @@ impl ClientShellState {
                     )
             })
             .map(|staged| staged.image);
+        let right_click_label = pane_right_click_label(
+            pane.right_click_passthrough,
+            self.config.right_click_passthrough_modifiers,
+        );
+        let has_selection = self
+            .selection
+            .as_ref()
+            .is_some_and(|selection| selection.pane_id == pane_id && selection.is_visible());
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
+                endpoint: self.active_endpoint_id.clone(),
                 staged_image,
                 organize: self.pane_menu(&pane_id, x, y),
                 pane_id,
                 workspace_id: pane.workspace_id.clone(),
+                tab_id: pane.tab_id.clone(),
                 source_pane_id,
                 has_manual_label: pane.label.is_some(),
                 right_click_passthrough: pane.right_click_passthrough,
+                right_click_label,
+                has_selection,
             },
             x,
             y,
@@ -268,37 +616,50 @@ impl ClientShellState {
         }));
     }
 
+    fn context_menu_viewport_height(&self) -> usize {
+        self.hits
+            .context_menu_rows
+            .len()
+            .saturating_add(self.hits.context_menu_separators.len())
+            .max(1)
+    }
+
     pub(super) fn move_context_menu_selection(&mut self, delta: isize) {
+        let height = self.context_menu_viewport_height();
         let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
             return;
         };
-        let item_count = menu.item_count();
-        if item_count == 0 {
+        menu.move_selection(delta, height);
+    }
+
+    pub(super) fn select_context_menu_edge(&mut self, end: bool) {
+        let height = self.context_menu_viewport_height();
+        let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
             return;
-        }
-        menu.highlighted = (menu.highlighted as isize + delta)
-            .clamp(0, item_count.saturating_sub(1) as isize) as usize;
-        let height = self.hits.context_menu_rows.len().max(1);
-        menu.set_top(menu.first_row(height, item_count));
+        };
+        menu.select_edge(end, height);
+    }
+
+    pub(super) fn page_context_menu_selection(&mut self, down: bool) {
+        let height = self.context_menu_viewport_height();
+        let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
+            return;
+        };
+        menu.page_selection(down, height);
     }
 
     pub(super) fn scroll_context_menu(&mut self, down: bool) {
+        let height = self.context_menu_viewport_height();
         let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
             return;
         };
-        let height = self.hits.context_menu_rows.len().max(1);
-        let count = menu.item_count();
-        if count <= height {
-            return;
-        }
-        let first = menu.first_row(height, count);
-        let next = if down {
-            (first + 3).min(count - height)
-        } else {
-            first.saturating_sub(3)
-        };
-        menu.highlighted = next + menu.highlighted.saturating_sub(first).min(height - 1);
-        menu.set_top(next);
+        menu.scroll_selection(down, height);
+    }
+
+    pub(super) fn dismiss_context_menu(&mut self) {
+        self.overlay = None;
+        self.hits.context_menu_rows.clear();
+        self.hits.context_menu_separators.clear();
     }
 
     pub(super) fn activate_context_menu_item(
@@ -315,6 +676,7 @@ impl ClientShellState {
         };
         outcome.repaint = true;
         self.hits.context_menu_rows.clear();
+        self.hits.context_menu_separators.clear();
         if let Some(bound) = menu.organization_menu() {
             if !bound.current(self) {
                 return;
@@ -371,30 +733,130 @@ impl ClientShellState {
             }
             // The side panel's Pool target is bound on right-down.
             ClientContextMenuTarget::Pool { .. } => {}
+            ClientContextMenuTarget::Notes {
+                endpoint,
+                boot,
+                generation,
+                workspace_id,
+                tab_id,
+                ..
+            } => {
+                if action == ClientContextMenuAction::NoteHide {
+                    let previous = self.current_notes_layout();
+                    self.notes.visible = false;
+                    self.notes.focused = false;
+                    outcome.repaint = true;
+                    self.sync_notes_layout(previous, outcome);
+                } else if let ClientContextMenuAction::NoteOpen(target) = action {
+                    let current = endpoint == self.active_endpoint_id
+                        && self.endpoint_is_online(&endpoint)
+                        && generation == self.active_snapshot_generation
+                        && self
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|snapshot| snapshot.boot_id == boot);
+                    if current {
+                        self.open_note_target(
+                            target,
+                            Some(workspace_id.as_str()),
+                            Some(tab_id.as_str()),
+                            outcome,
+                        );
+                    }
+                }
+            }
             ClientContextMenuTarget::Workspace {
+                endpoint,
                 workspace_id,
                 close_group,
                 ..
-            } => self.activate_workspace_context_action(workspace_id, close_group, action, outcome),
+            } => {
+                if let ClientContextMenuAction::NoteOpen(target) = action {
+                    if endpoint == self.active_endpoint_id && self.endpoint_is_online(&endpoint) {
+                        self.open_note_target(target, Some(workspace_id.as_str()), None, outcome);
+                    }
+                } else {
+                    self.activate_workspace_context_action(
+                        workspace_id,
+                        close_group,
+                        action,
+                        outcome,
+                    );
+                }
+            }
             ClientContextMenuTarget::Tab {
+                endpoint,
                 tab_id,
                 workspace_id,
                 ..
-            } => self.activate_tab_context_action(tab_id, workspace_id, action, outcome),
+            } => {
+                if let ClientContextMenuAction::NoteOpen(target) = action {
+                    if endpoint == self.active_endpoint_id && self.endpoint_is_online(&endpoint) {
+                        self.open_note_target(
+                            target,
+                            Some(workspace_id.as_str()),
+                            Some(tab_id.as_str()),
+                            outcome,
+                        );
+                    }
+                } else {
+                    self.activate_tab_context_action(tab_id, workspace_id, action, outcome);
+                }
+            }
             ClientContextMenuTarget::Pane {
+                endpoint,
                 pane_id,
                 workspace_id,
+                tab_id,
                 source_pane_id,
                 right_click_passthrough,
                 ..
-            } => self.activate_pane_context_action(
-                pane_id,
-                workspace_id,
-                source_pane_id,
-                right_click_passthrough,
-                action,
-                outcome,
-            ),
+            } => {
+                if endpoint == self.active_endpoint_id && self.endpoint_is_online(&endpoint) {
+                    match action {
+                        ClientContextMenuAction::NoteOpen(target) => {
+                            self.open_note_target(
+                                target,
+                                Some(workspace_id.as_str()),
+                                Some(tab_id.as_str()),
+                                outcome,
+                            );
+                        }
+                        ClientContextMenuAction::NoteAppendSelection(target, todo) => {
+                            self.append_selection_to_note(
+                                pane_id,
+                                workspace_id,
+                                tab_id,
+                                target,
+                                todo,
+                                outcome,
+                            );
+                        }
+                        _ => self.activate_pane_context_action(
+                            pane_id,
+                            workspace_id,
+                            source_pane_id,
+                            right_click_passthrough,
+                            action,
+                            outcome,
+                        ),
+                    }
+                } else if !matches!(
+                    action,
+                    ClientContextMenuAction::NoteOpen(_)
+                        | ClientContextMenuAction::NoteAppendSelection(_, _)
+                        | ClientContextMenuAction::NoteHide
+                ) {
+                    self.activate_pane_context_action(
+                        pane_id,
+                        workspace_id,
+                        source_pane_id,
+                        right_click_passthrough,
+                        action,
+                        outcome,
+                    );
+                }
+            }
         }
         outcome.repaint = true;
     }

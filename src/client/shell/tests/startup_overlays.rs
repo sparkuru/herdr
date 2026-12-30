@@ -670,9 +670,9 @@ fn legacy_release_notes_overlay_renders_and_dismisses_when_manually_injected() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("what's new"));
+    assert!(!text.contains("what's new"));
     assert!(!text.contains("update ready"));
-    state.activate_global_menu_item(3, &mut ClientShellInput::default());
+    state.open_release_notes();
     let notes = state.compose(106, 30).expect("release notes");
     let bottom_row_start = usize::from(notes.width) * usize::from(notes.height - 1);
     let bottom_row = notes.cells[bottom_row_start..]
@@ -830,12 +830,12 @@ fn legacy_release_notes_overlay_renders_and_dismisses_when_manually_injected() {
         .iter()
         .map(|cell| cell.symbol.as_str())
         .collect::<String>();
-    assert!(installed_text.contains("what's new"));
+    assert!(!installed_text.contains("what's new"));
     assert!(!installed_text.contains("● what's new"));
 }
 
 #[test]
-fn legacy_coalesced_release_notes_open_and_scroll_uses_current_geometry() {
+fn legacy_release_notes_scroll_uses_current_geometry() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let mut endpoint_snapshot = snapshot();
     endpoint_snapshot.latest_release_notes_available = true;
@@ -850,20 +850,12 @@ fn legacy_coalesced_release_notes_open_and_scroll_uses_current_geometry() {
     inject_legacy_release_notes_for_render_test(&mut state, endpoint_snapshot);
     state.set_pane_surface(surface());
     state.compose(106, 30).expect("initial shell");
-    state.overlay = Some(ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay {
-        highlighted: 3,
-    }));
+    state.open_release_notes();
 
-    state.handle_raw_events(vec![
-        RawInputEvent::Key(crate::input::TerminalKey::new(
-            KeyCode::Enter,
-            KeyModifiers::empty(),
-        )),
-        RawInputEvent::Key(crate::input::TerminalKey::new(
-            KeyCode::PageDown,
-            KeyModifiers::empty(),
-        )),
-    ]);
+    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::PageDown,
+        KeyModifiers::empty(),
+    ))]);
 
     assert!(matches!(
         state.overlay,
@@ -874,7 +866,7 @@ fn legacy_coalesced_release_notes_open_and_scroll_uses_current_geometry() {
 }
 
 #[test]
-fn legacy_coalesced_release_notes_open_and_mouse_uses_current_geometry() {
+fn legacy_release_notes_mouse_uses_current_geometry() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let body = (0..40)
         .map(|index| format!("- release line {index}"))
@@ -920,21 +912,13 @@ fn legacy_coalesced_release_notes_open_and_mouse_uses_current_geometry() {
         1,
     ));
 
-    state.overlay = Some(ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay {
-        highlighted: 3,
-    }));
-    state.handle_raw_events(vec![
-        RawInputEvent::Key(crate::input::TerminalKey::new(
-            KeyCode::Enter,
-            KeyModifiers::empty(),
-        )),
-        RawInputEvent::Mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: track.x,
-            row: track.bottom().saturating_sub(1),
-            modifiers: KeyModifiers::NONE,
-        }),
-    ]);
+    state.open_release_notes();
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: track.x,
+        row: track.bottom().saturating_sub(1),
+        modifiers: KeyModifiers::NONE,
+    })]);
     assert!(matches!(
         state.overlay,
         Some(ClientShellOverlay::ReleaseNotes(
@@ -942,21 +926,14 @@ fn legacy_coalesced_release_notes_open_and_mouse_uses_current_geometry() {
         )) if scroll > 0
     ));
 
-    state.overlay = Some(ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay {
-        highlighted: 3,
-    }));
-    let closed = state.handle_raw_events(vec![
-        RawInputEvent::Key(crate::input::TerminalKey::new(
-            KeyCode::Enter,
-            KeyModifiers::empty(),
-        )),
-        RawInputEvent::Mouse(crossterm::event::MouseEvent {
+    state.open_release_notes();
+    let closed =
+        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: close.x,
             row: close.y,
             modifiers: KeyModifiers::NONE,
-        }),
-    ]);
+        })]);
     assert!(state.overlay.is_none());
     assert!(matches!(
         &closed.actions[..],
@@ -1097,6 +1074,7 @@ fn client_settings_preview_restore_and_endpoint_integrations_are_owned_by_overla
     state.set_pane_surface(surface());
     state.overlay = Some(ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay {
         highlighted: 0,
+        first_visible: 0,
     }));
     let open = state.handle_input_bytes(b"\r");
     assert!(open.actions.is_empty());

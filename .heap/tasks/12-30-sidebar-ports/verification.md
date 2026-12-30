@@ -1,0 +1,6 @@
+# desktop37 联合验证
+用户确认两单均规划、实施和远端验证。catrice 使用默认 Codex gpt-6.1-terra max，MA 独立检查。cursor/check 处理完整帧、patch 与定时取消，修复隐藏时 IME 回退和 resize 等待。ports/forward/bridge 处理表单、后台转发与直连 -i 同目标交接，docs 更新三语草稿，lab 提供隔离验收。geometry 的常驻栏尺寸方案经联合回归撤销，保留原来仅 WORKSPACE 可用时展示的活动栏与外框，无栏仍可用 prefix+f（未被绑定时）。
+- lab-aio (hack4fun) Linux x86_64，记录见 .local/desktop37-*.log。target 317 通过。full 首次在 initial_surface_size_uses_persisted_endpoint_chrome 停下。suite 5077 通过、51 失败、22 跳过，均为 client::shell 断言失败。定位到强制无插件外框后恢复原始布局及原始启动尺寸代码。维护、集成资产、文档检查通过。
+- final 覆盖 client::shell 全部、client::state、光标、转发与远端偏好等共 978/978，含全部前次失败用例。格式、全目标 Clippy -D warnings、UI 热路径 6/6 和调试构建通过。最终未重复其余全套。full 中 debug render_scale_profile 7/8，native_file_render_scale_profile 要求 CoW，环境无法提供。Ctrl-hover active 1/15 panes 1251/1228 µs，非光标动画端到端延迟。未做跨平台或 release 基准。
+- ssh1 Alpine 缺 Perl，ssh2 sshd 需要绝对路径。修正后 ssh3、ssh-final 使用 herdr-lab:linux 断网容器内回环 sshd 实际 SSH 别名数据往返通过。未用个人服务试转发。
+- 最终 src 摘要 83933e18e8f519d1d73d9ca87f94e629f000609d40b61a812fbda55ac21ec069，预览 SHA256 88fe9b364c19195dce2af438d1d80c1bf41166599cc44d92fc819b7ccfe28c21。仅切换 .local/preview/herdr。两批8个快照已清理。apne3-ops-bastion-04 预览服务 0.9.5 与 hack4fun 0071 默认服务运行，files/text/highlight/Git/search/彩色缩略图可用，Kitty 未确认。未安装、重启或交接，视觉和真实交互待用户验收。

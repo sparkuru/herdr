@@ -209,6 +209,7 @@ impl ClientShellState {
             local_accents: Default::default(),
             activity_width: Some(self.activity_width),
             dock_width: Some(self.dock_width),
+            ports_width: Some(self.ports_width),
             dock_visible: Some(self.dock_visible),
             sidebar_width: self.sidebar_width_manual.then_some(self.sidebar_width),
             sidebar_section_split: self
@@ -347,6 +348,7 @@ impl ClientShellConfig {
                 .experimental
                 .switch_ascii_input_source_in_prefix,
             local_config_path: crate::config::config_path(),
+            connected_socket_path: None,
             preferences_path: None,
             preferences: preferences::ClientChromePreferences::default(),
             startup_config_diagnostic: None,
@@ -387,12 +389,14 @@ impl ClientShellConfig {
     }
 
     pub(crate) fn with_process_endpoint_preferences(self, socket_path: &std::path::Path) -> Self {
-        self.with_endpoint_preferences(
+        let mut config = self.with_endpoint_preferences(
             socket_path,
             std::env::var(crate::remote::REMOTE_PREFERENCES_ENV_VAR)
                 .ok()
                 .as_deref(),
-        )
+        );
+        config.connected_socket_path = Some(socket_path.to_path_buf());
+        config
     }
 
     pub(crate) fn with_endpoint_preferences(
@@ -598,6 +602,11 @@ impl ClientShellConfig {
                 pane_surface: Rect::new(0, header_height, cols, rows.saturating_sub(header_height)),
                 dock_divider: Rect::default(),
                 dock_surface: Rect::default(),
+                ports: Rect::default(),
+                ports_divider: Rect::default(),
+                ports_overlay: false,
+                notes: Rect::default(),
+                notes_divider: Rect::default(),
             };
         }
 
@@ -679,6 +688,11 @@ impl ClientShellConfig {
             pane_surface,
             dock_divider,
             dock_surface,
+            ports: Rect::default(),
+            ports_divider: Rect::default(),
+            ports_overlay: false,
+            notes: Rect::default(),
+            notes_divider: Rect::default(),
         }
     }
 

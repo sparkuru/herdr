@@ -153,7 +153,10 @@ impl FileConnection {
         // Local host retirement can drop the entire FileConnection. The
         // shell ignores this callback unless its request was dispatched by
         // a previous adapter. Never adopt or replay that lost writer.
-        if !std::mem::replace(&mut self.editor.attached, true) && shell.document_dirty() {
+        if !std::mem::replace(&mut self.editor.attached, true)
+            && shell.document_dirty()
+            && !shell.linked_save_pending()
+        {
             shell.finish_document_save(Err(UNKNOWN.into()));
             outcome.repaint = true;
         }
@@ -199,29 +202,9 @@ impl FileConnection {
 
 impl Opened {
     fn decode(source: Source, revision: u64, response: Response) -> Result<Self, String> {
-        let Response::Document {
-            path,
-            version,
-            base64,
-            size,
-            digest: hash,
-        } = response
-        else {
-            return Err("Unexpected edit reply".into());
-        };
-        if path != source.path
-            || !crate::remote_files::valid(&path)
-            || version.trim().is_empty()
-            || size > LIMIT
-            || base64.len() != size.div_ceil(3) * 4
-        {
+        let (path, bytes, version) = decode_document(response)?;
+        if path != source.path {
             return Err("Invalid document identity or size".into());
-        }
-        let bytes = STANDARD
-            .decode(base64)
-            .map_err(|_| "Invalid document bytes")?;
-        if bytes.len() != size || digest(&bytes) != hash {
-            return Err("Incomplete document".into());
         }
         Ok(Self {
             source,
@@ -247,6 +230,36 @@ impl Opened {
             column,
         )
     }
+}
+
+/// Validate complete bytes and their identity for both Files and link opens.
+pub(in crate::client) fn decode_document(
+    response: Response,
+) -> Result<(String, Vec<u8>, String), String> {
+    let Response::Document {
+        path,
+        version,
+        base64,
+        size,
+        digest: hash,
+    } = response
+    else {
+        return Err("Unexpected edit reply".into());
+    };
+    if !crate::remote_files::valid(&path)
+        || version.trim().is_empty()
+        || size > LIMIT
+        || base64.len() != size.div_ceil(3) * 4
+    {
+        return Err("Invalid document identity or size".into());
+    }
+    let bytes = STANDARD
+        .decode(base64)
+        .map_err(|_| "Invalid document bytes")?;
+    if bytes.len() != size || digest(&bytes) != hash {
+        return Err("Incomplete document".into());
+    }
+    Ok((path, bytes, version))
 }
 
 impl Save {

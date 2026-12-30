@@ -20,6 +20,8 @@ pub(crate) fn ssh_forward_stdio(
     command
         .stdin(OwnedFd::from(stream.try_clone()?))
         .stdout(OwnedFd::from(stream));
+    #[cfg(target_os = "linux")]
+    super::linux::protect_ssh_forward_parent(command);
     Ok(())
 }
 

@@ -5,6 +5,27 @@ const SELECTION_AUTOSCROLL_INTERVAL: std::time::Duration = std::time::Duration::
 const SELECTION_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
 impl ClientShellState {
+    pub(super) fn blur_ports_on_outside_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        outcome: &mut ClientShellInput,
+    ) {
+        let point = (mouse.column, mouse.row);
+        if self.overlay.is_none()
+            && matches!(mouse.kind, MouseEventKind::Down(_))
+            && self.ports.focused
+            && !super::contains(self.hits.ports_sidebar.area, point)
+            && !super::contains(self.hits.ports_divider, point)
+        {
+            if self.compact_ports_visible() && self.activity_at(point) != Some(2) {
+                self.open_ports(outcome);
+            } else {
+                self.ports.focused = false;
+            }
+            outcome.repaint = true;
+        }
+    }
+
     fn set_dock_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
         let Some((cols, rows)) = self.dock_layout_size.or(self.last_composed_size) else {
             return;
@@ -696,6 +717,23 @@ impl ClientShellState {
     /// Hit-test order determines which overlapping control receives the event;
     /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
+        if matches!(self.overlay, Some(ClientShellOverlay::ConfirmShutdown(_))) {
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                self.shutdown_mouse_press = true;
+                let point = (mouse.column, mouse.row);
+                if super::contains(self.hits.overlay_primary, point) {
+                    self.accept_shutdown_confirmation(outcome);
+                } else {
+                    self.overlay = None;
+                    outcome.repaint = true;
+                }
+            }
+            return;
+        }
+        if self.ports_mouse_release(mouse) {
+            return;
+        }
+        self.blur_ports_on_outside_mouse(mouse, outcome);
         // Keep the press owner through release even outside the reader. A
         // canceled drag or a close still consumes the unmatched tail.
         if let Some(button) = self.preview_release {
@@ -735,15 +773,56 @@ impl ClientShellState {
         if self.sections.pane_press.is_some() && self.pane_move_gesture(mouse, outcome) {
             return;
         }
-        self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
+        if self.config.mouse_capture
+            && self.compact_ports_visible()
+            && super::contains(self.hits.ports_sidebar.area, point)
+            && self.chrome_drag.is_none()
+            && self.pane_mouse_gesture.is_none()
+            && self.dock_mouse_gesture.is_none()
+        {
+            if self.native_dock_outside(mouse, outcome) {
+                return;
+            }
+            outcome.repaint |= self.clear_link_hover();
+            outcome.repaint |= self.control_pointer.take().is_some();
+            outcome.repaint |= self.activity_hover.take().is_some();
+            outcome.repaint |= self.sidebar_pointer.take().is_some();
+            if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                self.focus_ports_sidebar(outcome);
+            }
+            self.ports_sidebar_mouse(mouse, outcome);
+            return;
+        }
+        self.update_link_hover(mouse, outcome);
+        if matches!(self.overlay, Some(ClientShellOverlay::Ports)) {
+            self.ports_mouse(mouse, outcome);
+            return;
+        }
+        if self.config.mouse_capture
+            && self.overlay.is_none()
+            && !self.popup_pending
+            && self.popup_terminal_id.is_none()
+            && self.ports_sidebar_present()
+            && mouse.kind == MouseEventKind::Moved
+        {
+            self.ports_sidebar_mouse(mouse, outcome);
+        }
         let pointer = (self.config.mouse_capture
             && self.overlay.is_none()
             && self.chrome_drag.is_none()
             && self.outer_focused != Some(false))
         .then_some(point);
         let hover = pointer.and_then(|p| self.activity_at(p));
-        let control = |p| render::control_at(&self.hits, p);
+        let control = |p| {
+            if super::contains(self.hits.notes_divider, p) {
+                Some(HoverControl::Divider(self.hits.notes_divider))
+            } else if super::contains(self.hits.ports_divider, p) {
+                Some(HoverControl::Divider(self.hits.ports_divider))
+            } else {
+                render::control_at(&self.hits, p)
+            }
+        };
         let target = pointer.and_then(control);
         outcome.repaint |= self.control_pointer.map(|(button, _)| button) != target;
         self.control_pointer = target.map(|button| (button, point));
@@ -1143,6 +1222,14 @@ impl ClientShellState {
                     self.set_dock_width_from_column(mouse.column, outcome);
                     return;
                 }
+                Some(ClientChromeDrag::PortsWidth { grab_offset, .. }) => {
+                    self.set_ports_width_from_column(mouse.column, *grab_offset, outcome);
+                    return;
+                }
+                Some(ClientChromeDrag::NotesWidth { grab_offset }) => {
+                    self.set_notes_width_from_column(mouse.column, *grab_offset, outcome);
+                    return;
+                }
                 Some(ClientChromeDrag::SidebarSection(index)) => {
                     self.drag_section(*index, mouse.row, outcome);
                     return;
@@ -1375,7 +1462,10 @@ impl ClientShellState {
         if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
             if let Some(drag) = self.chrome_drag.take() {
                 self.workspace_press = None;
-                outcome.repaint |= matches!(drag, ClientChromeDrag::SidebarSection(_));
+                outcome.repaint |= matches!(
+                    drag,
+                    ClientChromeDrag::SidebarSection(_) | ClientChromeDrag::NotesWidth { .. }
+                );
                 let tab_press = self.tab_press.take();
                 match drag {
                     ClientChromeDrag::Tab {
@@ -1492,6 +1582,18 @@ impl ClientShellState {
                     | ClientChromeDrag::DockWidth => {
                         self.persist_chrome_preferences(outcome);
                     }
+                    ClientChromeDrag::PortsWidth {
+                        grab_offset,
+                        start_column,
+                    } => {
+                        if mouse.column != start_column {
+                            self.set_ports_width_from_column(mouse.column, grab_offset, outcome);
+                        }
+                        self.persist_chrome_preferences(outcome);
+                    }
+                    ClientChromeDrag::NotesWidth { grab_offset } => {
+                        self.set_notes_width_from_column(mouse.column, grab_offset, outcome);
+                    }
                     ClientChromeDrag::WorkspaceScrollbar { .. }
                     | ClientChromeDrag::AgentScrollbar { .. }
                     | ClientChromeDrag::HelpScrollbar { .. }
@@ -1562,6 +1664,11 @@ impl ClientShellState {
                 .iter()
                 .find(|(rect, _)| super::contains(*rect, point))
                 .copied();
+            let separator_hit = self
+                .hits
+                .context_menu_separators
+                .iter()
+                .any(|rect| super::contains(*rect, point));
             match mouse.kind {
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                     self.scroll_context_menu(mouse.kind == MouseEventKind::ScrollDown);
@@ -1579,10 +1686,15 @@ impl ClientShellState {
                     self.preview_release = Some(MouseButton::Left);
                     if let Some((_, index)) = row_hit {
                         self.activate_context_menu_item(index, outcome);
-                    } else {
-                        self.overlay = None;
+                    } else if !separator_hit {
+                        self.dismiss_context_menu();
                         outcome.repaint = true;
                     }
+                }
+                MouseEventKind::Down(MouseButton::Right) => {
+                    self.preview_release = Some(MouseButton::Right);
+                    self.dismiss_context_menu();
+                    outcome.repaint = true;
                 }
                 _ => {}
             }
@@ -1970,6 +2082,78 @@ impl ClientShellState {
                 outcome.repaint = true;
             }
             return;
+        }
+
+        if self.config.mouse_capture && self.ports_sidebar_present() {
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                && super::contains(self.hits.ports_divider, point)
+            {
+                self.chrome_drag = Some(ClientChromeDrag::PortsWidth {
+                    grab_offset: mouse.column.saturating_sub(self.hits.ports_divider.x),
+                    start_column: mouse.column,
+                });
+                outcome.repaint = true;
+                return;
+            }
+            if super::contains(self.hits.ports_sidebar.area, point) {
+                if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                    self.focus_ports_sidebar(outcome);
+                }
+                if mouse.kind != MouseEventKind::Moved {
+                    self.ports_sidebar_mouse(mouse, outcome);
+                }
+                return;
+            }
+        }
+
+        self.notes.bind(&self.active_endpoint_id);
+        if self.config.mouse_capture
+            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && super::contains(self.hits.notes_divider, point)
+            && !self.note_modal_active()
+        {
+            self.chrome_drag = Some(ClientChromeDrag::NotesWidth {
+                grab_offset: mouse.column.saturating_sub(self.hits.notes_divider.x),
+            });
+            outcome.repaint = true;
+            return;
+        }
+        if super::contains(self.hits.notes_launcher, point)
+            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+        {
+            self.open_notes_menu(mouse.column, mouse.row);
+            outcome.repaint = true;
+            return;
+        }
+        let inside_notes = self.last_composed_size.is_some_and(|(cols, rows)| {
+            let layout = self.layout(cols, rows);
+            super::contains(layout.notes, point) || super::contains(layout.notes_divider, point)
+        });
+        if self.notes.focused && !self.notes_panel_present() {
+            self.notes.focused = false;
+            outcome.repaint = true;
+        }
+        let leaving_note_tabs =
+            self.notes.ui.has_hover_scope() && mouse.kind == MouseEventKind::Moved;
+        // A menu press can hide the panel before the matching release.
+        let captured_release =
+            self.notes.ui.captures_mouse() && matches!(mouse.kind, MouseEventKind::Up(_));
+        if inside_notes
+            || (self.notes.focused && self.notes_panel_present())
+            || leaving_note_tabs
+            || captured_release
+        {
+            let raw = crate::raw_input::RawInputEvent::Mouse(mouse);
+            if self.note_input(&raw, outcome) {
+                return;
+            }
+        }
+        if self.notes.focused
+            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && !inside_notes
+        {
+            self.notes.focused = false;
+            outcome.repaint = true;
         }
 
         if self.mode == ClientShellMode::Terminal

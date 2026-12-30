@@ -1,0 +1,29 @@
+{
+  "id": "terminal-links",
+  "name": "terminal-links",
+  "title": "从终端输出打开相对路径和 Markdown 标题",
+  "description": "让 Shell 与 CLI 输出中的项目路径可以直接 Ctrl+点击打开。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": "ghostty-vt",
+  "priority": "P1",
+  "creator": "sparkuru",
+  "assignee": "sparkuru",
+  "createdAt": "2026-12-28",
+  "completedAt": null,
+  "branch": "master",
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-28-relative-file-links",
+    "12-28-markdown-heading-links"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

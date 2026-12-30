@@ -492,6 +492,298 @@ fn another_machine_disconnect_does_not_cancel_active_popup() {
 }
 
 #[test]
+fn terminal_link_edit_reads_original_and_saves_with_grant_and_version() {
+    use crate::client::endpoint::{EndpointNegotiation, EndpointRegistry, EndpointTransport};
+    use crate::protocol::files::{self, edit, Action, Data, Payload};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    struct Capture(std::sync::mpsc::Sender<files::Request>);
+    impl EndpointTransport for Capture {
+        fn send(&mut self, message: &ClientMessage) -> std::io::Result<()> {
+            if matches!(message, ClientMessage::Detach) {
+                return Ok(());
+            }
+            let ClientMessage::EndpointControl { kind, data } = message else {
+                panic!("unexpected message")
+            };
+            assert_eq!(kind, files::REQUEST);
+            self.0.send(serde_json::from_str(data).unwrap()).unwrap();
+            Ok(())
+        }
+    }
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut registry = EndpointRegistry::new(
+        Capture(tx),
+        7,
+        EndpointNegotiation::new(
+            vec![],
+            vec![
+                files::LINK_PREVIEW.into(),
+                files::LINK_EDIT.into(),
+                edit::CAPABILITY.into(),
+            ],
+        ),
+    );
+    let endpoint = ClientEndpointId::Local;
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    shell.set_endpoint_snapshot_for_generation(&endpoint, 7, Box::new(snapshot()));
+    shell.set_pane_surface(surface());
+    shell.compose(106, 20).unwrap();
+    let params = crate::api::schema::PaneLinkActivateParams {
+        pane_id: "pane_1".into(),
+        col: 1,
+        viewport_row: 0,
+        content_revision: Some(0),
+        offset_from_bottom: None,
+    };
+    let url = "./doc.md:2:2";
+    shell.open_terminal_link(&mut registry, params.clone(), url.into(), true);
+    let preview = rx.try_recv().unwrap();
+    assert!(matches!(preview.action, Action::LinkPreviewBound { .. }));
+    shell.finish_terminal_link(
+        &mut registry,
+        Ok(Payload::BoundLinkPreview {
+            ticket: 17,
+            data: Data::Text {
+                lines: vec!["preview only".into(), "界xy".into()],
+                truncated: true,
+            },
+        }),
+    );
+    let (open_params, open_url) = shell.queue_link_open().unwrap();
+    shell.open_terminal_link(&mut registry, open_params, open_url, true);
+    let open = rx.try_recv().unwrap();
+    assert!(matches!(
+        open.action,
+        Action::LinkEditOpen { ticket: 17, .. }
+    ));
+    assert!(!shell.expects_terminal_link(&endpoint, 8, open.id));
+    assert!(shell.expects_terminal_link(&endpoint, 7, open.id));
+    let original = "\u{feff}real original\r\n界xy\r\n".as_bytes();
+    shell.finish_terminal_link(
+        &mut registry,
+        Ok(Payload::LinkEditOpened {
+            grant: 99,
+            document: edit::Response::Document {
+                path: "workspace/doc.md".into(),
+                version: "v1".into(),
+                base64: STANDARD.encode(original),
+                size: original.len(),
+                digest: edit::digest(original),
+            },
+        }),
+    );
+    let preview = shell.file_preview.as_mut().unwrap();
+    assert_eq!(preview.file_text(), Some("real original\r\n界xy\r\n"));
+    preview.paste("!");
+    let mut outcome = ClientShellInput::default();
+    let key = crate::input::TerminalKey::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    assert!(shell.preview_key(&key, &mut outcome));
+    let [ClientShellAction::PreviewFileLink { params, url }] = outcome.actions.as_slice() else {
+        panic!("expected linked save")
+    };
+    shell.open_terminal_link(&mut registry, params.clone(), url.clone(), true);
+    let begin = rx.try_recv().unwrap();
+    let Action::LinkEdit {
+        grant,
+        step:
+            edit::Step::Begin {
+                path,
+                version,
+                size,
+                digest,
+            },
+    } = begin.action
+    else {
+        panic!("expected begin")
+    };
+    assert_eq!(
+        (grant, path.as_str(), version.as_str()),
+        (99, "workspace/doc.md", "v1")
+    );
+    shell.finish_terminal_link(
+        &mut registry,
+        Ok(Payload::Edit(edit::Response::Accepted {
+            operation: 123,
+            offset: 0,
+        })),
+    );
+    let append = rx.try_recv().unwrap();
+    let Action::LinkEdit {
+        grant: 99,
+        step:
+            edit::Step::Append {
+                operation: 123,
+                offset: 0,
+                base64,
+            },
+    } = append.action
+    else {
+        panic!("expected append")
+    };
+    let bytes = STANDARD.decode(base64).unwrap();
+    assert_eq!(bytes.len(), size);
+    assert_eq!(edit::digest(&bytes), digest);
+    assert!(bytes.starts_with(b"\xef\xbb\xbfreal original\r\n"));
+    shell.finish_terminal_link(
+        &mut registry,
+        Ok(Payload::Edit(edit::Response::Accepted {
+            operation: 123,
+            offset: size,
+        })),
+    );
+    assert!(matches!(
+        rx.try_recv().unwrap().action,
+        Action::LinkEdit {
+            grant: 99,
+            step: edit::Step::Commit { operation: 123 }
+        }
+    ));
+    shell.finish_terminal_link(
+        &mut registry,
+        Ok(Payload::Edit(edit::Response::Saved {
+            operation: 123,
+            version: "v2".into(),
+            digest,
+        })),
+    );
+    assert!(!shell.document_dirty());
+
+    shell.file_preview.as_mut().unwrap().paste("draft");
+    let mut outcome = ClientShellInput::default();
+    assert!(shell.preview_key(&key, &mut outcome));
+    let [ClientShellAction::PreviewFileLink { params, url }] = outcome.actions.as_slice() else {
+        panic!("expected second save")
+    };
+    shell.open_terminal_link(&mut registry, params.clone(), url.clone(), true);
+    assert!(matches!(rx.try_recv().unwrap().action, Action::LinkEdit {
+        step: edit::Step::Begin { ref version, .. }, ..
+    } if version == "v2"));
+    shell.finish_terminal_link(&mut registry, Err("Edit conflict: file changed".into()));
+    assert!(shell.document_dirty());
+    assert!(shell
+        .file_preview
+        .as_ref()
+        .unwrap()
+        .file_text()
+        .unwrap()
+        .contains("draft"));
+    assert!(rx.try_recv().is_err());
+
+    // A lost commit is never replayed, even after a second explicit Save.
+    let mut outcome = ClientShellInput::default();
+    assert!(shell.preview_key(&key, &mut outcome));
+    let [ClientShellAction::PreviewFileLink { params, url }] = outcome.actions.as_slice() else {
+        panic!("expected save")
+    };
+    shell.open_terminal_link(&mut registry, params.clone(), url.clone(), true);
+    let begin = rx.try_recv().unwrap();
+    let Action::LinkEdit {
+        step: edit::Step::Begin { size, .. },
+        ..
+    } = begin.action
+    else {
+        panic!("expected begin")
+    };
+    shell.finish_terminal_link(
+        &mut registry,
+        Ok(Payload::Edit(edit::Response::Accepted {
+            operation: 124,
+            offset: 0,
+        })),
+    );
+    assert!(matches!(
+        rx.try_recv().unwrap().action,
+        Action::LinkEdit {
+            step: edit::Step::Append { operation: 124, .. },
+            ..
+        }
+    ));
+    shell.finish_terminal_link(
+        &mut registry,
+        Ok(Payload::Edit(edit::Response::Accepted {
+            operation: 124,
+            offset: size,
+        })),
+    );
+    assert!(matches!(
+        rx.try_recv().unwrap().action,
+        Action::LinkEdit {
+            step: edit::Step::Commit { operation: 124 },
+            ..
+        }
+    ));
+    assert!(
+        shell.expire_terminal_link(std::time::Instant::now() + std::time::Duration::from_secs(9))
+    );
+    let mut outcome = ClientShellInput::default();
+    assert!(shell.preview_key(&key, &mut outcome));
+    let [ClientShellAction::PreviewFileLink { params, url }] = outcome.actions.as_slice() else {
+        panic!("expected explicit retry")
+    };
+    shell.open_terminal_link(&mut registry, params.clone(), url.clone(), true);
+    assert!(rx.try_recv().is_err());
+    assert!(shell.document_dirty());
+}
+
+#[test]
+fn terminal_link_edit_old_server_stays_read_only_and_explains_once() {
+    use crate::client::endpoint::{EndpointNegotiation, EndpointRegistry, EndpointTransport};
+    use crate::protocol::files::{self, Action, Data, Payload};
+    struct Capture(std::sync::mpsc::Sender<files::Request>);
+    impl EndpointTransport for Capture {
+        fn send(&mut self, message: &ClientMessage) -> std::io::Result<()> {
+            if let ClientMessage::EndpointControl { data, .. } = message {
+                self.0.send(serde_json::from_str(data).unwrap()).unwrap();
+            }
+            Ok(())
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut registry = EndpointRegistry::new(
+        Capture(tx),
+        7,
+        EndpointNegotiation::new(vec![], vec![files::LINK_PREVIEW.into()]),
+    );
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    shell.set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 7, Box::new(snapshot()));
+    shell.set_pane_surface(surface());
+    shell.compose(106, 20).unwrap();
+    let params = crate::api::schema::PaneLinkActivateParams {
+        pane_id: "pane_1".into(),
+        col: 1,
+        viewport_row: 0,
+        content_revision: Some(0),
+        offset_from_bottom: None,
+    };
+    shell.open_terminal_link(&mut registry, params, "./old.md".into(), true);
+    assert!(matches!(
+        rx.try_recv().unwrap().action,
+        Action::LinkPreview { .. }
+    ));
+    shell.finish_terminal_link(
+        &mut registry,
+        Ok(Payload::Data(Data::Text {
+            lines: vec!["preview".into()],
+            truncated: false,
+        })),
+    );
+    for _ in 0..2 {
+        let (params, url) = shell.queue_link_open().unwrap();
+        shell.open_terminal_link(&mut registry, params, url, true);
+        assert!(rx.try_recv().is_err());
+        let frame = frame_rows(&shell.compose(106, 20).unwrap().frame).join(" ");
+        assert_eq!(frame.matches(files::LINK_EDIT).count(), 1);
+    }
+    assert_eq!(
+        shell.file_preview.as_ref().unwrap().file_text(),
+        Some("preview")
+    );
+    assert!(!shell.document_dirty());
+}
+
+#[test]
 fn terminal_link_image_independent_negotiation_and_stale_chunks() {
     use crate::client::endpoint::{EndpointNegotiation, EndpointRegistry, EndpointTransport};
     use crate::protocol::files::{self, Action, Data, Payload};
@@ -605,4 +897,254 @@ fn terminal_link_image_independent_negotiation_and_stale_chunks() {
     assert!(shell.expire_terminal_link(std::time::Instant::now()));
     assert!(!shell.expects_terminal_link(&endpoint, 7, pending.id));
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn terminal_link_relative_paths_use_source_service_and_report_context() {
+    use crate::client::endpoint::{EndpointNegotiation, EndpointRegistry, EndpointTransport};
+    use crate::protocol::files::{self, Action, Data, Payload};
+
+    struct Capture(std::sync::mpsc::Sender<files::Request>);
+    impl EndpointTransport for Capture {
+        fn send(&mut self, message: &ClientMessage) -> std::io::Result<()> {
+            if matches!(message, ClientMessage::Detach) {
+                return Ok(());
+            }
+            let ClientMessage::EndpointControl { kind, data } = message else {
+                panic!("unexpected message")
+            };
+            assert_eq!(kind, files::REQUEST);
+            let request: files::Request = serde_json::from_str(data).unwrap();
+            self.0.send(request).unwrap();
+            Ok(())
+        }
+    }
+
+    let endpoint = ClientEndpointId::Local;
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    shell.set_endpoint_snapshot_for_generation(&endpoint, 7, Box::new(snapshot()));
+    shell.set_pane_surface(surface());
+    shell.compose(106, 20).unwrap();
+    let params = crate::api::schema::PaneLinkActivateParams {
+        pane_id: "pane_1".into(),
+        col: 1,
+        viewport_row: 0,
+        content_revision: Some(0),
+        offset_from_bottom: None,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut registry = EndpointRegistry::new(
+        Capture(tx),
+        7,
+        EndpointNegotiation::new(vec![], vec![files::LINK_PREVIEW.into()]),
+    );
+    shell.open_terminal_link(
+        &mut registry,
+        params.clone(),
+        "./docs/fork-release.md:12:3".into(),
+        false,
+    );
+    let request = rx.try_recv().unwrap();
+    assert_eq!(request.boot, "boot-1");
+    assert!(matches!(
+        request.action,
+        Action::LinkPreview { ref url, .. } if url.as_str() == "./docs/fork-release.md:12:3"
+    ));
+    let loading = frame_rows(&shell.compose(106, 20).unwrap().frame).join(" ");
+    assert!(loading.contains("current pane cwd"));
+    assert!(loading.contains("earlier output"));
+    assert!(loading.contains("current directory"));
+    let mut lines = vec!["prefix line".to_owned(); 11];
+    lines.push("# Fork release".into());
+    shell.finish_terminal_link(
+        &mut registry,
+        Ok(Payload::Data(Data::Text {
+            lines,
+            truncated: false,
+        })),
+    );
+    let text = frame_rows(&shell.compose(106, 20).unwrap().frame).join(" ");
+    assert!(text.contains("# Fork release"));
+    assert!(text.contains("current pane cwd"));
+    assert!(text.contains("./docs/fork-release.md"));
+
+    for (url, error) in [
+        ("../LICENSE", "No such file or directory (os error 2)"),
+        ("./missing.rs", "File link is invalid or has changed"),
+    ] {
+        let expected = url;
+        shell.open_terminal_link(&mut registry, params.clone(), expected.into(), false);
+        let request = rx.try_recv().unwrap();
+        assert!(matches!(
+            request.action,
+            Action::LinkPreview { ref url, .. } if url.as_str() == expected
+        ));
+        shell.finish_terminal_link(&mut registry, Err(error.into()));
+        let failed = frame_rows(&shell.compose(106, 20).unwrap().frame).join(" ");
+        assert!(failed.contains(error));
+        assert!(failed.contains("earlier output"));
+        assert!(failed.contains("current directory"));
+        assert!(failed.contains("current pane cwd"));
+    }
+}
+
+#[test]
+fn terminal_link_relative_images_use_source_without_local_shortcut() {
+    use crate::client::endpoint::{EndpointNegotiation, EndpointRegistry, EndpointTransport};
+    use crate::protocol::files::{self, Action};
+
+    struct Capture(std::sync::mpsc::Sender<files::Request>);
+    impl EndpointTransport for Capture {
+        fn send(&mut self, message: &ClientMessage) -> std::io::Result<()> {
+            if matches!(message, ClientMessage::Detach) {
+                return Ok(());
+            }
+            let ClientMessage::EndpointControl { kind, data } = message else {
+                panic!("unexpected message")
+            };
+            assert_eq!(kind, files::REQUEST);
+            let request: files::Request = serde_json::from_str(data).unwrap();
+            self.0.send(request).unwrap();
+            Ok(())
+        }
+    }
+
+    let endpoint = ClientEndpointId::Local;
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    shell.set_endpoint_snapshot_for_generation(&endpoint, 7, Box::new(snapshot()));
+    shell.set_pane_surface(surface());
+    shell.compose(106, 20).unwrap();
+    let params = crate::api::schema::PaneLinkActivateParams {
+        pane_id: "pane_1".into(),
+        col: 1,
+        viewport_row: 0,
+        content_revision: Some(0),
+        offset_from_bottom: None,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut registry = EndpointRegistry::new(
+        Capture(tx),
+        7,
+        EndpointNegotiation::new(vec![], vec![files::LINK_IMAGE.into()]),
+    );
+    // A local launch is allowed to open absolute images from the client, but a
+    // relative image must still be resolved by the source pane's server.
+    shell.open_terminal_link(
+        &mut registry,
+        params.clone(),
+        "./images/photo.png".into(),
+        false,
+    );
+    let request = rx
+        .try_recv()
+        .expect("relative image must use the source service");
+    let Action::LinkImageChunk {
+        url,
+        params: sent,
+        offset,
+        gif,
+    } = request.action
+    else {
+        panic!("expected image request")
+    };
+    assert_eq!(url, "./images/photo.png");
+    assert_eq!(sent, params);
+    assert_eq!((offset, gif), (0, false));
+    let loading = frame_rows(&shell.compose(106, 20).unwrap().frame).join(" ");
+    assert!(loading.contains("current pane cwd"));
+    assert!(loading.contains("earlier output"));
+
+    for (capabilities, url, capability) in [
+        (
+            vec![files::LINK_PREVIEW],
+            "./images/photo.png",
+            files::LINK_IMAGE,
+        ),
+        (vec![files::LINK_IMAGE], "../images/clip.gif", files::GIF),
+    ] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut registry = EndpointRegistry::new(
+            Capture(tx),
+            7,
+            EndpointNegotiation::new(
+                vec![],
+                capabilities.into_iter().map(str::to_owned).collect(),
+            ),
+        );
+        shell.open_terminal_link(&mut registry, params.clone(), url.into(), false);
+        assert!(
+            rx.try_recv().is_err(),
+            "an old endpoint must not fall back to a local relative image"
+        );
+        let rows = frame_rows(&shell.compose(106, 20).unwrap().frame).join(" ");
+        assert!(rows.contains("unavailable"));
+        assert!(rows.contains(capability));
+        assert!(rows.contains("earlier output"));
+    }
+}
+
+#[test]
+fn terminal_link_relative_old_endpoint_and_offline_source_report_feedback() {
+    use crate::client::endpoint::{EndpointNegotiation, EndpointRegistry, EndpointTransport};
+    use crate::protocol::files::{self, Action};
+
+    struct Capture(std::sync::mpsc::Sender<files::Request>);
+    impl EndpointTransport for Capture {
+        fn send(&mut self, message: &ClientMessage) -> std::io::Result<()> {
+            if matches!(message, ClientMessage::Detach) {
+                return Ok(());
+            }
+            let ClientMessage::EndpointControl { kind, data } = message else {
+                panic!("unexpected message")
+            };
+            assert_eq!(kind, files::REQUEST);
+            let request: files::Request = serde_json::from_str(data).unwrap();
+            self.0.send(request).unwrap();
+            Ok(())
+        }
+    }
+
+    let endpoint = ClientEndpointId::Local;
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    shell.set_endpoint_snapshot_for_generation(&endpoint, 7, Box::new(snapshot()));
+    shell.set_pane_surface(surface());
+    shell.compose(106, 20).unwrap();
+    let params = crate::api::schema::PaneLinkActivateParams {
+        pane_id: "pane_1".into(),
+        col: 1,
+        viewport_row: 0,
+        content_revision: Some(0),
+        offset_from_bottom: None,
+    };
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut registry =
+        EndpointRegistry::new(Capture(tx), 7, EndpointNegotiation::new(vec![], vec![]));
+    shell.open_terminal_link(&mut registry, params.clone(), "./LICENSE".into(), false);
+    assert!(rx.try_recv().is_err());
+    let missing = frame_rows(&shell.compose(106, 20).unwrap().frame).join(" ");
+    assert!(missing.contains("unavailable"));
+    assert!(missing.contains(files::LINK_PREVIEW));
+    assert!(missing.contains("current pane cwd"));
+    assert!(missing.contains("earlier output"));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut registry = EndpointRegistry::new(
+        Capture(tx),
+        7,
+        EndpointNegotiation::new(vec![], vec![files::LINK_PREVIEW.into()]),
+    );
+    shell.open_terminal_link(&mut registry, params, "./LICENSE".into(), false);
+    let request = rx.try_recv().unwrap();
+    assert!(matches!(
+        &request.action,
+        Action::LinkPreview { url, .. } if url.as_str() == "./LICENSE"
+    ));
+    shell.set_endpoint_status(&endpoint, ClientEndpointStatus::Reconnecting);
+    assert!(shell.expire_terminal_link(std::time::Instant::now()));
+    assert!(!shell.expects_terminal_link(&endpoint, 7, request.id));
+    let offline = frame_rows(&shell.compose(106, 20).unwrap().frame).join(" ");
+    assert!(offline.contains("Source endpoint unavailable"));
+    assert!(offline.contains("current pane cwd"));
+    assert!(offline.contains("earlier output"));
 }

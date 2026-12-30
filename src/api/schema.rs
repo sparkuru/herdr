@@ -167,6 +167,7 @@ operations::define_operations! {
     ServerLiveHandoffPreflight(EmptyParams) => "server.live_handoff_preflight", false, false;
     ServerLiveHandoffChecked(ServerLiveHandoffParams) => "server.live_handoff_checked", false, false;
     ServerLiveHandoffMixed(ServerLiveHandoffParams) => "server.live_handoff_mixed", false, false;
+    ServerStopV1(EmptyParams) => "server.stop.v1", false, true;
 }
 
 #[cfg(test)]

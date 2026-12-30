@@ -1,0 +1,13 @@
+{
+  "history": [
+    {
+      "time": "2026-12-29T08:22:57.405894+00:00",
+      "task": "12-28-markdown-backlog",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "联合核对两个子任务验证记录及新增迁移回归，实机交互待用户。"
+    }
+  ]
+}

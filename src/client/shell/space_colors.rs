@@ -223,6 +223,10 @@ fn mix_rgb(base: RgbColor, tint: RgbColor, weight: u16) -> RgbColor {
     }
 }
 
+pub(super) fn accent_color(index: usize) -> Color {
+    color(accent_rgb(index))
+}
+
 pub(super) fn tint(base: Color, ink: Color, percent: u16) -> Option<Color> {
     Some(color(mix_rgb(rgb(base)?, rgb(ink)?, percent)))
 }

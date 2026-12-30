@@ -7,17 +7,19 @@ use serde_json::{json, Map, Value};
 use super::claude_settings::{
     install as install_claude_settings, uninstall as uninstall_claude_settings,
 };
+use super::codex_config;
 use super::command::hook_command;
 #[cfg(windows)]
 use super::command::powershell_encoded_hook_command;
 #[cfg(not(windows))]
 use super::command::shell_single_quote;
 use super::config_edit::{
-    build_codex_config_with_hooks, build_kimi_config_with_hooks, ensure_command_hook,
-    ensure_direct_command_hook, ensure_flat_command_hook, ensure_hermes_plugin_enabled,
-    ensure_hooks_object, ensure_simple_command_hook, hooks_object_if_present,
-    remove_direct_hook_commands, remove_flat_command_hook, remove_hermes_plugin_enabled,
-    remove_hook_commands, remove_kimi_config_block, remove_simple_command_hook,
+    build_kimi_config_with_hooks, ensure_command_hook, ensure_direct_command_hook,
+    ensure_flat_command_hook, ensure_hermes_plugin_enabled, ensure_hooks_object,
+    ensure_simple_command_hook, hook_command_variants, hooks_object_if_present,
+    is_matching_command_hook, remove_direct_hook_commands, remove_flat_command_hook,
+    remove_hermes_plugin_enabled, remove_hook_commands, remove_kimi_config_block,
+    remove_simple_command_hook,
 };
 use super::config_file::{check_config_targets, write_config};
 use super::env::{
@@ -159,7 +161,94 @@ pub(crate) fn install_claude() -> io::Result<ClaudeInstallPaths> {
 
 pub(crate) fn install_codex() -> io::Result<CodexInstallPaths> {
     let dir = codex_dir()?;
-    check_config_targets(&dir, &["hooks.json", "config.toml"])?;
+    install_codex_at(&dir, codex_config::backup)
+}
+
+fn read_codex_config(path: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(content) => Ok(Some(content)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+// Unlike the general hook remover, leave an unrelated empty group intact.
+fn remove_codex_hook_commands(
+    hooks: &mut Map<String, Value>,
+    event: &str,
+    hook_path: &Path,
+    action: &str,
+) -> io::Result<()> {
+    let Some(entries) = hooks.get_mut(event) else {
+        return Ok(());
+    };
+    let entries = entries
+        .as_array_mut()
+        .ok_or_else(|| io::Error::other(format!("hook entries for {event} must be an array")))?;
+    for entry in entries.iter() {
+        let handlers = entry
+            .get("hooks")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                io::Error::other(format!("hook group for {event} must contain an array"))
+            })?;
+        if handlers.iter().any(|handler| !handler.is_object()) {
+            return Err(io::Error::other(format!(
+                "hook handlers for {event} must be objects"
+            )));
+        }
+    }
+    let commands = hook_command_variants(hook_path, Some(action));
+    let mut removed = false;
+    entries.retain_mut(|entry| {
+        let has_other_fields = entry
+            .as_object()
+            .is_some_and(|object| object.keys().any(|key| key != "hooks"));
+        let Some(handlers) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let before = handlers.len();
+        handlers.retain(|hook| {
+            !commands
+                .iter()
+                .any(|command| is_matching_command_hook(hook, command))
+        });
+        let changed = handlers.len() != before;
+        removed |= changed;
+        !changed || !handlers.is_empty() || has_other_fields
+    });
+    if removed && entries.is_empty() {
+        hooks.remove(event);
+    }
+    Ok(())
+}
+
+fn reject_codex_asset_config_alias(asset: &Path, configs: &[&Path]) -> io::Result<()> {
+    let asset_target = match fs::canonicalize(asset) {
+        Ok(target) => target,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for config in configs {
+        match fs::canonicalize(config) {
+            Ok(target) if target == asset_target => {
+                return Err(io::Error::other(
+                    "codex hook asset aliases a configuration file",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn install_codex_at(
+    dir: &Path,
+    mut backup_config: impl FnMut(&Path, &[u8]) -> io::Result<()>,
+) -> io::Result<CodexInstallPaths> {
+    check_config_targets(dir, &["hooks.json", "config.toml"])?;
     if !dir.is_dir() {
         return Err(io::Error::other(format!(
             "codex config directory not found at {}. install codex first",
@@ -168,17 +257,16 @@ pub(crate) fn install_codex() -> io::Result<CodexInstallPaths> {
     }
 
     let hook_path = dir.join(CODEX_HOOK_INSTALL_NAME);
-    fs::write(&hook_path, CODEX_HOOK_ASSET)?;
-    make_executable(&hook_path)?;
-
     let hooks_path = dir.join("hooks.json");
-    let mut hooks_file = if hooks_path.is_file() {
-        serde_json::from_str::<Value>(&fs::read_to_string(&hooks_path)?).map_err(|err| {
-            io::Error::other(format!("failed to parse {}: {err}", hooks_path.display()))
-        })?
-    } else {
-        json!({})
+    let config_path = dir.join("config.toml");
+    reject_codex_asset_config_alias(&hook_path, &[&hooks_path, &config_path])?;
+    let existing_hooks = read_codex_config(&hooks_path)?;
+    let mut hooks_file = match &existing_hooks {
+        Some(content) => serde_json::from_str::<Value>(content)
+            .map_err(|_| io::Error::other(format!("failed to parse {}", hooks_path.display())))?,
+        None => json!({}),
     };
+    let original_hooks = hooks_file.clone();
 
     let hooks = ensure_hooks_object(
         &mut hooks_file,
@@ -186,13 +274,13 @@ pub(crate) fn install_codex() -> io::Result<CodexInstallPaths> {
         "codex hooks file",
         "codex hooks file hooks",
     )?;
-    remove_hook_commands(hooks, "PermissionRequest", &hook_path, Some("blocked"))?;
-    remove_hook_commands(hooks, "SessionStart", &hook_path, Some("idle"))?;
-    remove_hook_commands(hooks, "UserPromptSubmit", &hook_path, Some("working"))?;
-    remove_hook_commands(hooks, "PreToolUse", &hook_path, Some("working"))?;
-    remove_hook_commands(hooks, "Stop", &hook_path, Some("idle"))?;
-    remove_hook_commands(hooks, "Interrupt", &hook_path, Some("idle"))?;
-    remove_hook_commands(hooks, "SessionStart", &hook_path, Some("session"))?;
+    remove_codex_hook_commands(hooks, "PermissionRequest", &hook_path, "blocked")?;
+    remove_codex_hook_commands(hooks, "SessionStart", &hook_path, "idle")?;
+    remove_codex_hook_commands(hooks, "UserPromptSubmit", &hook_path, "working")?;
+    remove_codex_hook_commands(hooks, "PreToolUse", &hook_path, "working")?;
+    remove_codex_hook_commands(hooks, "Stop", &hook_path, "idle")?;
+    remove_codex_hook_commands(hooks, "Interrupt", &hook_path, "idle")?;
+    remove_codex_hook_commands(hooks, "SessionStart", &hook_path, "session")?;
     ensure_command_hook(
         hooks,
         "SessionStart",
@@ -200,18 +288,55 @@ pub(crate) fn install_codex() -> io::Result<CodexInstallPaths> {
         10,
         None,
     )?;
+    let existing_config = read_codex_config(&config_path)?;
+    let new_config = codex_config::with_hooks(existing_config.as_deref().unwrap_or(""))?;
+    let config_changed = existing_config.as_deref() != Some(new_config.as_str());
+    let hooks_changed = existing_hooks.is_none() || hooks_file != original_hooks;
+    let new_hooks = serde_json::to_string_pretty(&hooks_file)?;
+    for (path, original) in [
+        (
+            &config_path,
+            existing_config.as_ref().filter(|_| config_changed),
+        ),
+        (
+            &hooks_path,
+            existing_hooks.as_ref().filter(|_| hooks_changed),
+        ),
+    ] {
+        if let Some(original) = original {
+            backup_config(path, original.as_bytes()).map_err(|error| {
+                io::Error::other(format!(
+                    "cannot back up {}; original not changed: {error}",
+                    path.display()
+                ))
+            })?;
+        }
+    }
+    if read_codex_config(&config_path)? != existing_config
+        || read_codex_config(&hooks_path)? != existing_hooks
+    {
+        return Err(io::Error::other(
+            "codex configuration changed during preflight; retry the install",
+        ));
+    }
+
+    fs::write(&hook_path, CODEX_HOOK_ASSET)?;
+    make_executable(&hook_path)?;
     remove_legacy_bash_hook_file(&hook_path)?;
-
-    write_config(&hooks_path, serde_json::to_string_pretty(&hooks_file)?)?;
-
-    let config_path = dir.join("config.toml");
-    let existing_config = if config_path.is_file() {
-        fs::read_to_string(&config_path)?
-    } else {
-        String::new()
-    };
-    let new_config = build_codex_config_with_hooks(&existing_config);
-    if new_config != existing_config {
+    if hooks_changed {
+        if read_codex_config(&hooks_path)? != existing_hooks {
+            return Err(io::Error::other(
+                "codex hooks.json changed during install; original was not replaced",
+            ));
+        }
+        write_config(&hooks_path, new_hooks)?;
+    }
+    if config_changed {
+        if read_codex_config(&config_path)? != existing_config {
+            return Err(io::Error::other(
+                "codex config.toml changed during install; original was not replaced",
+            ));
+        }
         write_config(&config_path, new_config)?;
     }
 

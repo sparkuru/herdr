@@ -200,7 +200,7 @@ pub(crate) struct GhosttyPaneTerminal {
     pub core: Mutex<GhosttyPaneCore>,
     #[cfg(test)]
     pub(super) scroll_metrics_reads: std::sync::atomic::AtomicUsize,
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(super) detection_text_reads: std::sync::atomic::AtomicUsize,
     key_encoder: Mutex<crate::ghostty::KeyEncoder>,
     pending_pty_responses: Arc<Mutex<Vec<Bytes>>>,
@@ -1306,7 +1306,7 @@ impl GhosttyPaneTerminal {
         Ok(Self {
             #[cfg(test)]
             scroll_metrics_reads: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(all(test, unix))]
+            #[cfg(test)]
             detection_text_reads: std::sync::atomic::AtomicUsize::new(0),
             core: Mutex::new(GhosttyPaneCore {
                 #[cfg(test)]
@@ -2355,7 +2355,7 @@ impl GhosttyPaneTerminal {
     }
 
     pub(crate) fn detection_text_for_cache(&self) -> (String, bool) {
-        #[cfg(all(test, unix))]
+        #[cfg(test)]
         self.detection_text_reads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.core

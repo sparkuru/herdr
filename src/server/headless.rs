@@ -231,6 +231,10 @@ pub struct HeadlessServer {
     popup_owner_tab_id: Option<String>,
     /// Process-local identity used to reject shell replacements from an earlier server boot.
     client_shell_boot_id: String,
+    /// Independent note store root for this session.
+    notes_root: PathBuf,
+    /// Lazily started single-threaded FIFO for note requests and Tab moves.
+    notes_queue: files::NotesQueue,
     /// Outer window title last pushed, paired with the client that received it.
     /// Keying on the client means a newly attached terminal is written to even
     /// when the title itself has not changed, without every code path that
@@ -398,6 +402,8 @@ impl HeadlessServer {
                     .unwrap_or_default()
                     .as_nanos()
             ),
+            notes_root: crate::session::data_dir().join("notes"),
+            notes_queue: files::NotesQueue::default(),
             sent_window_title: None,
             api_window_title: None,
             server_keybindings,
@@ -741,6 +747,7 @@ impl HeadlessServer {
             }
         }
 
+        self.notes_queue.finish();
         // Save session on exit.
         if self.app.policy.persist_session {
             self.app.save_session_on_shutdown();
@@ -3289,6 +3296,12 @@ impl HeadlessServer {
             self.app.state.view.terminal_area =
                 Rect::new(0, 0, self.effective_size.0, self.effective_size.1);
         }
+        let notes_tab_move_source = match &msg.request.method {
+            api::schema::Method::TabMoveV1(params) => {
+                self.note_tab_key_for_public_tab_id(&params.tab_id)
+            }
+            _ => None,
+        };
         let background = matches!(&msg.request.method, api::schema::Method::AgentBackground(_));
         let mut response = if matches!(
             &msg.request.method,
@@ -3316,6 +3329,9 @@ impl HeadlessServer {
             self.app
                 .handle_api_request_after_internal_events_drained(msg.request)
         };
+        if notes_tab_move_source.is_some() {
+            self.schedule_notes_tab_move(&response, notes_tab_move_source);
+        }
         if background {
             if let Ok(api::schema::SuccessResponse {
                 result: api::schema::ResponseResult::AgentBackground { terminal_id },
@@ -3650,6 +3666,7 @@ fn client_pane_input_has_interaction(events: &[protocol::ClientPaneInputEvent]) 
 
 impl Drop for HeadlessServer {
     fn drop(&mut self) {
+        self.notes_queue.finish();
         // Returning an I/O error is a disconnect, not an instruction to
         // terminate the supervised process tree. A normal stop sets shutting_down.
         #[cfg(herdr_pty_supervisor)]

@@ -477,3 +477,450 @@ async fn relocation_projects_public_focus_after_source_index_disappears() {
     assert_eq!(server.shell_focus_target(9).unwrap().pane_id, pane);
     server.app.state.assert_invariants_for_test();
 }
+
+#[tokio::test]
+async fn tab_move_migrates_independent_tab_note_after_success() {
+    use api::schema::{Method, TabMoveV1Params};
+
+    for client in [None, Some(9_u64)] {
+        let mut server = single_tab_move_server();
+        if client.is_some() {
+            let (_control, _render) = connect_test_shell(&mut server, 9, 80, 23);
+        }
+        let source_tab_id = server.app.public_tab_id(0, 0).unwrap();
+        let source_key = seed_tab_note(&server, &source_tab_id, "follow tab");
+        let ResponseResult::Relocated {
+            changed: true,
+            workspace_id,
+            tab_id,
+            ..
+        } = relocation(
+            &mut server,
+            client,
+            Method::TabMoveV1(TabMoveV1Params {
+                tab_id: source_tab_id,
+                workspace_id: "new".into(),
+            }),
+        )
+        .unwrap()
+        else {
+            panic!("expected tab relocation");
+        };
+        wait_notes_migrations(&mut server);
+        let (workspace_index, _) = server.app.parse_tab_id(&tab_id).unwrap();
+        assert_eq!(
+            server.app.state.workspaces[workspace_index].id,
+            workspace_id
+        );
+        let target_key = note_tab_key(&server, &tab_id);
+        assert!(!stored_notes(&server).contains_key(&source_key));
+        assert_note(&server, &target_key, &tab_id, "follow tab");
+        shutdown_test_runtimes(&mut server);
+    }
+}
+
+fn single_tab_move_server() -> HeadlessServer {
+    let mut server = test_headless_server();
+    server.app.state.workspaces = vec![crate::workspace::Workspace::test_new("first")];
+    server.app.state.ensure_test_terminals();
+    server.app.state.active = Some(0);
+    server.app.state.selected = 0;
+    server.app.state.mode = crate::app::Mode::Terminal;
+    server
+}
+
+fn note_tab_key(server: &HeadlessServer, tab_id: &str) -> String {
+    let (workspace_index, tab_index) = server.app.parse_tab_id(tab_id).unwrap();
+    let workspace = &server.app.state.workspaces[workspace_index];
+    format!(
+        "{}:{}",
+        workspace.state_identity.key,
+        workspace.public_tab_number(tab_index).unwrap()
+    )
+}
+
+fn seed_tab_note(server: &HeadlessServer, tab_id: &str, text: &str) -> String {
+    let key = note_tab_key(server, tab_id);
+    let root = &server.notes_root;
+    std::fs::create_dir_all(root).unwrap();
+    let mut notes = serde_json::Map::new();
+    notes.insert(
+        key.clone(),
+        serde_json::json!({
+            "scope": { "Tab": tab_id },
+            "key": key.clone(),
+            "version": 3,
+            "text": text,
+        }),
+    );
+    let db = serde_json::json!({
+        "notes": notes,
+        "trash": [],
+        "next_id": 0,
+    });
+    std::fs::write(root.join("notes.json"), serde_json::to_vec(&db).unwrap()).unwrap();
+    key
+}
+
+fn wait_notes_migrations(server: &mut HeadlessServer) {
+    server.wait_notes_idle_for_test();
+}
+
+fn stored_notes(server: &HeadlessServer) -> serde_json::Map<String, serde_json::Value> {
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(server.notes_root.join("notes.json")).unwrap())
+            .unwrap();
+    stored["notes"].as_object().unwrap().clone()
+}
+
+fn assert_note(server: &HeadlessServer, key: &str, tab_id: &str, text: &str) {
+    assert_stored_note(server, key, tab_id, text, 3);
+}
+
+fn assert_stored_note(server: &HeadlessServer, key: &str, tab_id: &str, text: &str, version: u64) {
+    let notes = stored_notes(server);
+    let note = notes
+        .get(key)
+        .unwrap_or_else(|| panic!("missing note {key}"));
+    assert_eq!(note["key"].as_str(), Some(key));
+    assert_eq!(note["version"].as_u64(), Some(version));
+    assert_eq!(note["text"].as_str(), Some(text));
+    assert_eq!(note["scope"]["Tab"].as_str(), Some(tab_id));
+}
+
+#[tokio::test]
+async fn tab_move_migrates_note_between_same_name_workspaces() {
+    use api::schema::{Method, TabMoveV1Params};
+
+    let mut server = pane_move_server();
+    for workspace in &mut server.app.state.workspaces {
+        workspace.custom_name = Some("shared".into());
+    }
+    let source_tab_id = server.app.public_tab_id(0, 0).unwrap();
+    let source_key = seed_tab_note(&server, &source_tab_id, "same name 正文");
+    let destination = server.app.public_workspace_id(1);
+    let ResponseResult::Relocated {
+        changed: true,
+        workspace_id,
+        tab_id,
+        ..
+    } = relocation(
+        &mut server,
+        None,
+        Method::TabMoveV1(TabMoveV1Params {
+            tab_id: source_tab_id,
+            workspace_id: destination.clone(),
+        }),
+    )
+    .unwrap()
+    else {
+        panic!("expected tab relocation");
+    };
+    wait_notes_migrations(&mut server);
+    assert_eq!(workspace_id, destination);
+    let target_key = note_tab_key(&server, &tab_id);
+    assert_ne!(source_key, target_key);
+    assert!(!stored_notes(&server).contains_key(&source_key));
+    assert_note(&server, &target_key, &tab_id, "same name 正文");
+    server.app.state.assert_invariants_for_test();
+    shutdown_test_runtimes(&mut server);
+}
+
+#[tokio::test]
+async fn tab_move_failure_and_same_workspace_leave_note_unmoved() {
+    use api::schema::{Method, TabMoveV1Params};
+
+    let mut server = single_tab_move_server();
+    let tab_id = server.app.public_tab_id(0, 0).unwrap();
+    let source_key = seed_tab_note(&server, &tab_id, "stay put");
+    let workspace_id = server.app.public_workspace_id(0);
+    let same = relocation(
+        &mut server,
+        None,
+        Method::TabMoveV1(TabMoveV1Params {
+            tab_id: tab_id.clone(),
+            workspace_id,
+        }),
+    )
+    .unwrap();
+    assert!(matches!(
+        same,
+        ResponseResult::Relocated { changed: false, .. }
+    ));
+    wait_notes_migrations(&mut server);
+    let failed = relocation(
+        &mut server,
+        None,
+        Method::TabMoveV1(TabMoveV1Params {
+            tab_id: tab_id.clone(),
+            workspace_id: "missing".into(),
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(failed.error.code, "workspace_not_found");
+    wait_notes_migrations(&mut server);
+    let notes = stored_notes(&server);
+    assert_eq!(notes.len(), 1);
+    assert_note(&server, &source_key, &tab_id, "stay put");
+    server.app.state.assert_invariants_for_test();
+    shutdown_test_runtimes(&mut server);
+}
+
+#[tokio::test]
+async fn rapid_cross_workspace_tab_moves_preserve_note_text() {
+    use api::schema::{Method, TabMoveV1Params};
+
+    let mut server = single_tab_move_server();
+    let tab_id = server.app.public_tab_id(0, 0).unwrap();
+    let source_key = seed_tab_note(&server, &tab_id, "rapid 中文 body");
+    let move_to_new = |server: &mut HeadlessServer, tab_id: String| {
+        relocation(
+            server,
+            None,
+            Method::TabMoveV1(TabMoveV1Params {
+                tab_id,
+                workspace_id: "new".into(),
+            }),
+        )
+    };
+    let ResponseResult::Relocated {
+        changed: true,
+        workspace_id: first_workspace,
+        tab_id: first_tab_id,
+        ..
+    } = move_to_new(&mut server, tab_id).unwrap()
+    else {
+        panic!("expected first tab relocation");
+    };
+    let intermediate_key = note_tab_key(&server, &first_tab_id);
+    let ResponseResult::Relocated {
+        changed: true,
+        workspace_id: second_workspace,
+        tab_id,
+        ..
+    } = move_to_new(&mut server, first_tab_id).unwrap()
+    else {
+        panic!("expected second tab relocation");
+    };
+    assert_ne!(first_workspace, second_workspace);
+    wait_notes_migrations(&mut server);
+    let final_key = note_tab_key(&server, &tab_id);
+    assert_ne!(source_key, intermediate_key);
+    assert_ne!(intermediate_key, final_key);
+    let notes = stored_notes(&server);
+    assert!(!notes.contains_key(&source_key));
+    assert!(!notes.contains_key(&intermediate_key));
+    assert_note(&server, &final_key, &tab_id, "rapid 中文 body");
+    server.app.state.assert_invariants_for_test();
+    shutdown_test_runtimes(&mut server);
+}
+
+fn send_notes_command(
+    server: &mut HeadlessServer,
+    client_id: u64,
+    id: u64,
+    command: crate::protocol::files::notes::Command,
+) {
+    let request = crate::protocol::files::Request {
+        boot: server.client_shell_boot_id.clone(),
+        id,
+        action: crate::protocol::files::Action::Notes(command),
+    };
+    server.file_request(client_id, serde_json::to_string(&request).unwrap());
+}
+
+fn notes_reply(
+    control: &std::sync::mpsc::Receiver<Vec<u8>>,
+    id: u64,
+) -> Result<crate::protocol::files::notes::Reply, String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "notes reply {id} timed out before delivery"
+        );
+        let bytes = control
+            .recv_timeout(remaining)
+            .unwrap_or_else(|_| panic!("notes reply {id} not received"));
+        let ServerMessage::EndpointControl { kind, data } = read_server_message(bytes) else {
+            continue;
+        };
+        if kind != crate::protocol::files::RESPONSE {
+            continue;
+        }
+        let reply: crate::protocol::files::Reply =
+            serde_json::from_str(&data).expect("decode file reply");
+        if reply.id != id {
+            continue;
+        }
+        return reply.result.map(|payload| match payload {
+            crate::protocol::files::Payload::Notes(reply) => reply,
+            other => panic!("expected notes payload, got {other:?}"),
+        });
+    }
+}
+
+#[tokio::test]
+async fn queued_write_tab_move_and_read_follow_fifo_without_intermediate_wait() {
+    use crate::protocol::files::notes::{Command, Note, Reply, Scope};
+    use api::schema::{Method, TabMoveV1Params};
+
+    let mut server = single_tab_move_server();
+    let (control, _render) = connect_test_shell(&mut server, 9, 80, 23);
+    let source_tab_id = server.app.public_tab_id(0, 0).unwrap();
+    let source_key = note_tab_key(&server, &source_tab_id);
+    let body = "queued 中文 body";
+    send_notes_command(
+        &mut server,
+        9,
+        1,
+        Command::Write(Note {
+            scope: Scope::Tab(source_tab_id.clone()),
+            key: source_key.clone(),
+            version: 0,
+            text: body.into(),
+        }),
+    );
+    let ResponseResult::Relocated {
+        changed: true,
+        tab_id,
+        ..
+    } = relocation(
+        &mut server,
+        Some(9),
+        Method::TabMoveV1(TabMoveV1Params {
+            tab_id: source_tab_id,
+            workspace_id: "new".into(),
+        }),
+    )
+    .unwrap()
+    else {
+        panic!("expected tab relocation");
+    };
+    send_notes_command(&mut server, 9, 2, Command::Read(Scope::Tab(tab_id.clone())));
+    server.wait_notes_idle_for_test();
+
+    let Reply::Current(written) = notes_reply(&control, 1).unwrap() else {
+        panic!("expected write success");
+    };
+    assert_eq!(written.key, source_key);
+    assert_eq!(written.version, 1);
+    assert_eq!(written.text, body);
+
+    let target_key = note_tab_key(&server, &tab_id);
+    assert_ne!(source_key, target_key);
+    let Reply::Current(read) = notes_reply(&control, 2).unwrap() else {
+        panic!("expected read success");
+    };
+    assert_eq!(read.scope, Scope::Tab(tab_id.clone()));
+    assert_eq!(read.key, target_key);
+    assert_eq!(read.version, 1);
+    assert_eq!(read.text, body);
+    let notes = stored_notes(&server);
+    assert!(!notes.contains_key(&source_key));
+    assert_stored_note(&server, &target_key, &tab_id, body, 1);
+    shutdown_test_runtimes(&mut server);
+}
+
+#[tokio::test]
+async fn concurrent_same_version_note_writes_allow_one_success_and_keep_body() {
+    use crate::protocol::files::notes::{Command, Note, Reply, Scope};
+
+    let mut server = single_tab_move_server();
+    let tab_id = server.app.public_tab_id(0, 0).unwrap();
+    let key = seed_tab_note(&server, &tab_id, "initial 正文");
+    let (first_control, _first_render) = connect_test_shell(&mut server, 9, 80, 23);
+    let (second_control, _second_render) = connect_test_shell(&mut server, 10, 80, 23);
+    let first_text = "first client 正文";
+    let second_text = "second client 正文";
+    for (client_id, id, text) in [(9, 1, first_text), (10, 1, second_text)] {
+        send_notes_command(
+            &mut server,
+            client_id,
+            id,
+            Command::Write(Note {
+                scope: Scope::Tab(tab_id.clone()),
+                key: key.clone(),
+                version: 3,
+                text: text.into(),
+            }),
+        );
+    }
+    server.wait_notes_idle_for_test();
+
+    let first = notes_reply(&first_control, 1).unwrap();
+    let second = notes_reply(&second_control, 1).unwrap();
+    let saved = match first {
+        Reply::Current(saved) => saved,
+        other => panic!("expected first accepted write to succeed, got {other:?}"),
+    };
+    let conflict = match second {
+        Reply::Conflict(conflict) => conflict,
+        other => panic!("expected second write to conflict, got {other:?}"),
+    };
+    assert_eq!(saved.scope, Scope::Tab(tab_id.clone()));
+    assert_eq!(saved.key, key);
+    assert_eq!(saved.version, 4);
+    assert_eq!(saved.text, first_text);
+    assert_eq!(conflict.scope, Scope::Tab(tab_id.clone()));
+    assert_eq!(conflict.key, key);
+    assert_eq!(conflict.version, 4);
+    assert_eq!(conflict.text, first_text);
+    assert_stored_note(&server, &key, &tab_id, first_text, 4);
+    let notes = stored_notes(&server);
+    assert!(notes
+        .values()
+        .all(|note| note["text"].as_str() != Some(second_text)));
+
+    send_notes_command(
+        &mut server,
+        10,
+        2,
+        Command::Read(Scope::Tab(tab_id.clone())),
+    );
+    server.wait_notes_idle_for_test();
+    let Reply::Current(read) = notes_reply(&second_control, 2).unwrap() else {
+        panic!("expected read after conflict");
+    };
+    assert_eq!(read.key, key);
+    assert_eq!(read.version, 4);
+    assert_eq!(read.text, first_text);
+    shutdown_test_runtimes(&mut server);
+}
+
+#[tokio::test]
+async fn queued_write_survives_normal_server_drop_and_reads_as_global() {
+    use crate::protocol::files::notes::{Command, Note, Reply, Scope};
+
+    let mut first = test_headless_server();
+    let notes_root = first.notes_root.clone();
+    let (_first_control, _first_render) = connect_test_shell(&mut first, 9, 80, 23);
+    let body = "restart 中文 body";
+    send_notes_command(
+        &mut first,
+        9,
+        1,
+        Command::Write(Note {
+            scope: Scope::Global,
+            key: "global".into(),
+            version: 0,
+            text: body.into(),
+        }),
+    );
+    drop(first);
+
+    let mut second = test_headless_server();
+    second.notes_root = notes_root;
+    let (control, _render) = connect_test_shell(&mut second, 9, 80, 23);
+    send_notes_command(&mut second, 9, 1, Command::Read(Scope::Global));
+    second.wait_notes_idle_for_test();
+    let Reply::Current(read) = notes_reply(&control, 1).unwrap() else {
+        panic!("expected global read after restart");
+    };
+    assert_eq!(read.scope, Scope::Global);
+    assert_eq!(read.key, "global");
+    assert_eq!(read.version, 1);
+    assert_eq!(read.text, body);
+    shutdown_test_runtimes(&mut second);
+}

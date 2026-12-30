@@ -97,7 +97,7 @@ impl BlitEncoder {
             crate::render_prof::enabled().then(|| compute_prof_blit_stats(frame, prev, full));
         let prof_started = crate::render_prof::timer();
         let mut bytes = Vec::new();
-        let mut next_last_visible_cursor = self.last_visible_cursor;
+        let mut next_last_visible_cursor = self.cursor_fallback(frame.cursor.as_ref());
         let mut next_last_cursor_shape = self.last_cursor_shape;
         blit_frame_to_with_cursor_memory_and_clear_policy(
             &mut bytes,
@@ -145,6 +145,26 @@ impl BlitEncoder {
         self.last_frame.as_ref() == Some(frame)
     }
 
+    // The host cursor can be between cells while the retained frame already
+    // contains its logical target. Keep that target as the last visible
+    // anchor when the incoming cursor is missing or explicitly hidden.
+    fn cursor_fallback(&self, cursor: Option<&CursorState>) -> Option<(u16, u16)> {
+        if !cursor.is_some_and(|cursor| cursor.visible) {
+            return self
+                .last_frame
+                .as_ref()
+                .and_then(|frame| {
+                    frame
+                        .cursor
+                        .as_ref()
+                        .filter(|previous| previous.visible)
+                        .map(|previous| clamp_cursor_position(frame, previous.x, previous.y))
+                })
+                .or(self.last_visible_cursor);
+        }
+        self.last_visible_cursor
+    }
+
     pub(crate) fn encode_patch(
         &self,
         rows: &[PaneSurfacePatchRow],
@@ -169,7 +189,7 @@ impl BlitEncoder {
             });
         }
         let mut bytes = Vec::new();
-        let mut next_last_visible_cursor = self.last_visible_cursor;
+        let mut next_last_visible_cursor = self.cursor_fallback(cursor.as_ref());
         let mut next_last_cursor_shape = self.last_cursor_shape;
         blit_patch_to(
             &mut bytes,
@@ -188,6 +208,55 @@ impl BlitEncoder {
             next_last_cursor_shape,
             suppress_visible_cursor,
         })
+    }
+
+    /// A cursor-only native update can remain visible and needs no frame repaint.
+    /// `cursor` is the host position; commit_patch retains the logical position.
+    pub(crate) fn encode_patch_with_motion(
+        &self,
+        rows: &[PaneSurfacePatchRow],
+        cursor: Option<CursorState>,
+    ) -> Option<EncodedBlit> {
+        let frame = self.last_frame.as_ref()?;
+        if let Some(cursor) = cursor.as_ref().filter(|cursor| {
+            cursor.visible
+                && rows.is_empty()
+                && !self.suppress_visible_cursor
+                && frame
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|previous| previous.visible)
+        }) {
+            let position = clamp_cursor_position(frame, cursor.x, cursor.y);
+            let shape = normalize_cursor_shape(cursor.shape);
+            let mut bytes = Vec::new();
+            if self.last_visible_cursor != Some(position) {
+                write_cursor_position(&mut bytes, position);
+            }
+            if self.last_cursor_shape != shape {
+                let _ = write!(bytes, "\x1b[{} q", shape);
+            }
+            return Some(EncodedBlit {
+                bytes,
+                full: false,
+                next_last_visible_cursor: Some(position),
+                next_last_cursor_shape: shape,
+                suppress_visible_cursor: false,
+            });
+        }
+        self.encode_patch(rows, cursor, false)
+    }
+
+    /// Commit a standalone animation step only after its bytes reach the host.
+    pub(crate) fn write_cursor_motion(
+        &mut self,
+        writer: &mut impl Write,
+        position: (u16, u16),
+    ) -> std::io::Result<()> {
+        write!(writer, "\x1b[{};{}H", position.1 + 1, position.0 + 1)?;
+        writer.flush()?;
+        self.last_visible_cursor = Some(position);
+        Ok(())
     }
 
     pub(crate) fn patch_rows_with_drawn_cursor(

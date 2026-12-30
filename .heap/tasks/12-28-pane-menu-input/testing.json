@@ -1,0 +1,13 @@
+{
+  "history": [
+    {
+      "time": "2026-12-29T06:47:39.957345+00:00",
+      "task": "12-28-pane-menu-input",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "herdr1229-navigation 与 herdr1229-edges 完成转发文案、配置修饰键、四角及键盘输入测试。hack4fun 76/76，详见 .local/herdr1229-input2.log。主题和设备体验待用户。"
+    }
+  ]
+}

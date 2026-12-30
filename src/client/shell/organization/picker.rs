@@ -181,6 +181,7 @@ fn member_label(m: &PoolMember) -> String {
 impl ClientShellState {
     pub(in crate::client::shell) fn show_picker(&mut self, menu: Menu) {
         self.hits.context_menu_rows.clear();
+        self.hits.context_menu_separators.clear();
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             x: menu.point.0,
             y: menu.point.1,

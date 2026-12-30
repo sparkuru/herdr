@@ -7,6 +7,7 @@ use crate::api::schema::LiveHandoffReadinessState;
 /// consumed by status and update clients. Keep them free of paths, credentials
 /// and tickets.
 pub(super) const REASON_UNSUPPORTED_PLATFORM: &str = "unsupported_platform";
+pub(super) const REASON_NOTES_BUSY: &str = "notes_busy";
 #[cfg(unix)]
 pub(super) const REASON_BACKGROUND_POOL: &str = "background_pool";
 #[cfg(unix)]
@@ -107,6 +108,7 @@ pub(super) fn live_handoff_refusal_message(readiness: &LiveHandoffReadiness) -> 
             "live handoff mapping has duplicate pane-to-terminal bindings"
         }
         Some(REASON_UNSUPPORTED_PLATFORM) => "live handoff is only supported on Unix",
+        Some(REASON_NOTES_BUSY) => "notes are busy; retry",
         Some(REASON_HANDOFF_IN_PROGRESS) => "server is already stopping or transferring",
         Some(REASON_TARGET_UNCONFIRMED) => {
             "mixed PTY handoff is eligible but the target build is not confirmed"
@@ -134,6 +136,9 @@ impl HeadlessServer {
             || self.host_shutdown_requested()
         {
             return LiveHandoffReadiness::blocked(REASON_HANDOFF_IN_PROGRESS);
+        }
+        if !self.notes_queue.is_idle() {
+            return LiveHandoffReadiness::blocked(REASON_NOTES_BUSY);
         }
         let (observations, _, _) = self.live_handoff_observations();
         observations.session_readiness()
@@ -167,6 +172,9 @@ impl HeadlessServer {
             || self.handoff_in_progress
         {
             return Err(LiveHandoffReadiness::blocked(REASON_HANDOFF_IN_PROGRESS));
+        }
+        if !self.notes_queue.is_idle() {
+            return Err(LiveHandoffReadiness::blocked(REASON_NOTES_BUSY));
         }
         let (observations, pane_by_terminal, ownership_by_terminal) =
             self.live_handoff_observations();

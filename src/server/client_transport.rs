@@ -1622,7 +1622,17 @@ fn client_read_loop_with_endpoint_controls(
                 if kind == crate::protocol::files::REQUEST =>
             {
                 if data.len() > crate::protocol::files::REQUEST_LIMIT {
-                    continue;
+                    let notes = data.len() <= crate::protocol::files::notes::REQUEST_LIMIT
+                        && matches!(
+                            serde_json::from_str::<crate::protocol::files::Request>(&data),
+                            Ok(crate::protocol::files::Request {
+                                action: crate::protocol::files::Action::Notes(_),
+                                ..
+                            })
+                        );
+                    if !notes {
+                        continue;
+                    }
                 }
                 ServerEvent::FileRequest { client_id, data }
             }
@@ -2453,6 +2463,30 @@ mod tests {
                 code: "unsupported_method",
                 ..
             } if request_id == "req-1"
+        ));
+    }
+
+    #[test]
+    fn endpoint_stop_accepts_only_the_new_method_name() {
+        let request =
+            decode_endpoint_request(r#"{"id":"stop","method":"server.stop.v1","params":{}}"#)
+                .unwrap();
+        assert!(matches!(
+            request,
+            DecodedEndpointRequest::Dispatch(request)
+                if matches!(&request.method, crate::api::schema::Method::ServerStopV1(_))
+        ));
+
+        let legacy =
+            decode_endpoint_request(r#"{"id":"legacy","method":"server.stop","params":{}}"#)
+                .unwrap();
+        assert!(matches!(
+            legacy,
+            DecodedEndpointRequest::Error {
+                request_id,
+                code: "unsupported_method",
+                ..
+            } if request_id == "legacy"
         ));
     }
 

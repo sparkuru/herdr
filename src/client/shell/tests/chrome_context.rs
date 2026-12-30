@@ -341,8 +341,12 @@ fn context_menus_capture_stable_targets_and_route_actions() {
     assert!(workspace_items
         .iter()
         .any(|item| item.action == ClientContextMenuAction::NewWorktree));
+    let rename_index = workspace_items
+        .iter()
+        .position(|item| item.action == ClientContextMenuAction::Rename)
+        .expect("workspace rename item");
     state.compose(106, 20).expect("workspace context menu");
-    let rename = state.hits.context_menu_rows[0].0;
+    let rename = state.hits.context_menu_rows[rename_index].0;
     state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: rename.x + 1,
@@ -455,7 +459,7 @@ fn global_menu_opens_from_sidebar_and_routes_client_actions() {
         .join("\n");
     assert!(text.contains("settings"));
     assert!(text.contains("keybinds"));
-    assert!(text.contains("reload config"));
+    assert!(text.contains("reload-config"));
     assert!(text.contains("detach"));
 
     let keybinds = state.hits.global_menu_rows[1].0;
@@ -469,7 +473,8 @@ fn global_menu_opens_from_sidebar_and_routes_client_actions() {
     assert!(matches!(state.overlay, Some(ClientShellOverlay::Help(_))));
 
     state.overlay = Some(ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay {
-        highlighted: 3,
+        highlighted: 5,
+        first_visible: 0,
     }));
     let detach = state.handle_input_bytes(b"\r");
     assert!(detach.detach);

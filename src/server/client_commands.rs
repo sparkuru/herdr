@@ -272,6 +272,7 @@ mod tests {
                 &["pane_id", "workspace_id"][..],
             ),
             ("agent.pool.v1", "EmptyParams", &[][..]),
+            ("server.stop.v1", "EmptyParams", &[][..]),
             (
                 "agent.attach.v1",
                 "AgentAttachParams",
@@ -389,6 +390,9 @@ mod tests {
             crate::api::schema::PingParams::default(),
         )));
         assert!(!supports_client_shell_method(&Method::ServerStop(
+            crate::api::schema::EmptyParams::default(),
+        )));
+        assert!(supports_client_shell_method(&Method::ServerStopV1(
             crate::api::schema::EmptyParams::default(),
         )));
     }

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static RECENT: Mutex<VecDeque<Receipt>> = Mutex::new(VecDeque::new());
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Binding {
     owner: Target,
     pub(super) root: PathBuf,
@@ -20,6 +20,43 @@ pub(super) struct Binding {
 }
 
 impl Binding {
+    /// Keep the filesystem root in the no-follow walk, including ancestors
+    /// of the linked file. A link never borrows the browser's root grant.
+    pub(super) fn for_link(
+        owner: Target,
+        absolute: &str,
+        boot: String,
+    ) -> Result<(Self, String), String> {
+        let path = Path::new(absolute);
+        let root = path
+            .ancestors()
+            .last()
+            .filter(|root| root.is_absolute())
+            .ok_or("Invalid document path")?;
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| "Invalid document path")?
+            .to_str()
+            .ok_or("Invalid document path")?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        if !crate::remote_files::valid(&relative) {
+            return Err("Invalid document path".into());
+        }
+        Ok((
+            Self {
+                owner,
+                root: root.to_path_buf(),
+                local: false,
+                boot,
+            },
+            relative,
+        ))
+    }
+
+    pub(super) fn owned_by(&self, owner: &Target) -> bool {
+        &self.owner == owner
+    }
+
     // An edit may only consume an already-issued Context. It cannot move
     // the browsing root or establish a provider by guessing its next token.
     pub(super) fn resolve(
@@ -237,6 +274,82 @@ mod tests {
     use super::*;
     use crate::protocol::files::Action;
     use std::fs;
+
+    #[tokio::test]
+    async fn linked_document_uses_root_walk_and_rejects_external_changes() {
+        if !crate::protocol::files::edit::SUPPORTED {
+            return;
+        }
+        let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        let owner = Target {
+            space: "link-space".into(),
+            pane: crate::layout::PaneId::from_raw(9),
+            runtime: runtime.runtime_identity(),
+        };
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "herdr-link-edit-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("doc");
+        fs::write(&path, b"\xef\xbb\xbfsource\r\n").unwrap();
+        let (binding, relative) =
+            Binding::for_link(owner, path.to_str().unwrap(), "boot".into()).unwrap();
+        let mut slot = Slot::default();
+        let Response::Document {
+            version, base64, ..
+        } = slot
+            .run(
+                binding.clone(),
+                1,
+                Step::Open {
+                    path: relative.clone(),
+                },
+                || true,
+            )
+            .unwrap()
+        else {
+            panic!("expected original bytes")
+        };
+        assert_eq!(STANDARD.decode(base64).unwrap(), b"\xef\xbb\xbfsource\r\n");
+        fs::write(&path, b"external").unwrap();
+        assert!(slot
+            .run(
+                binding,
+                1,
+                Step::Begin {
+                    path: relative,
+                    version,
+                    size: 5,
+                    digest: digest(b"draft"),
+                },
+                || true
+            )
+            .is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"external");
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+            let (linked, linked_path) = Binding::for_link(
+                Target {
+                    space: "link-space".into(),
+                    pane: crate::layout::PaneId::from_raw(9),
+                    runtime: runtime.runtime_identity(),
+                },
+                link.join("doc").to_str().unwrap(),
+                "boot".into(),
+            )
+            .unwrap();
+            assert!(slot
+                .run(linked, 2, Step::Open { path: linked_path }, || true)
+                .is_err());
+            fs::remove_file(link).unwrap();
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
 
     #[tokio::test]
     async fn workspace_files_edit_requires_issued_root_provider_and_runtime() {

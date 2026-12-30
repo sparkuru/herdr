@@ -1,0 +1,22 @@
+{
+  "history": [
+    {
+      "time": "2026-12-30T08:29:29.198457+00:00",
+      "task": "12-30-codex-background-completion",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "0071 and preview .local/finish43-syn4.log and syn5, same process and background child, reload erased done 11 and missed working 14 via unknown 15 -> idle 16."
+    },
+    {
+      "time": "2026-12-30T08:52:48.377331+00:00",
+      "task": "12-30-codex-background-completion",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "finish43 suite43 5259 passed, 23 skipped before final guards. final43 489 passed, fmt, clippy, native and synthetic PTY verified. See verification.md."
+    }
+  ]
+}

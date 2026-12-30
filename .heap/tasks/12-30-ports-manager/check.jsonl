@@ -1,0 +1,7 @@
+{"file": ".heap/spec/trellis-plus/index.md", "reason": "共享规范路由"}
+{"file": ".heap/spec/trellis-plus/development-principles.md", "reason": "兼容和数据保护"}
+{"file": ".heap/spec/trellis-plus/development.md", "reason": "远端构建与验证"}
+{"file": ".heap/spec/trellis-plus/architecture.md", "reason": "运行时与客户端边界"}
+{"file": ".heap/spec/trellis-plus/native-uiux.md", "reason": "侧栏布局和焦点"}
+{"file": ".heap/spec/trellis-plus/remote-ssh.md", "reason": "现有转发基线及身份隔离"}
+{"file": ".heap/spec/guides/index.md", "reason": "跨层设计检查"}

@@ -136,6 +136,16 @@ impl HeadlessServer {
             self.handoff_reply(msg, Err(io::ErrorKind::InvalidInput.into()));
             return false;
         }
+        if !self.notes_queue.is_idle() {
+            self.handoff_reply(
+                msg,
+                Err(io::Error::other(format!(
+                    "notes are busy; retry ({})",
+                    super::handoff_preflight::REASON_NOTES_BUSY
+                ))),
+            );
+            return false;
+        }
         if let Err(err) = self.server_stop.reserve() {
             self.handoff_reply(msg, Err(err));
             return false;

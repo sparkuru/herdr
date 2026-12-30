@@ -12,6 +12,8 @@ pub(crate) struct ClientEndpointAgentViewProjection {
 pub(crate) struct ClientShellEndpoint {
     pub(crate) endpoint_id: ClientEndpointId,
     pub(crate) label: String,
+    pub(crate) target: String,
+    pub(crate) session: String,
     pub(crate) status: ClientEndpointStatus,
     pub(crate) snapshot: Option<Box<ClientShellSnapshot>>,
     /// Connection generation that produced `snapshot`. `None` is reserved for local tests.
@@ -45,13 +47,14 @@ pub(crate) enum ClientEndpointFocusTarget {
 
 impl ClientShellState {
     pub(crate) fn set_endpoint_catalog(&mut self, profiles: &[SavedSshEndpoint]) {
+        self.ports.set_profiles(profiles);
         let mut next = Vec::with_capacity(profiles.len().saturating_add(1));
         let local = self
             .endpoints
             .iter()
             .find(|endpoint| endpoint.endpoint_id.is_local())
             .cloned()
-            .unwrap_or_else(local_endpoint);
+            .unwrap_or_else(|| local_endpoint(self.config.connected_socket_path.as_deref()));
         next.push(local);
         for profile in profiles {
             let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
@@ -65,6 +68,8 @@ impl ClientShellState {
             next.push(ClientShellEndpoint {
                 endpoint_id,
                 label: profile.label.clone(),
+                target: profile.target.clone(),
+                session: profile.session.clone(),
                 status: previous.map_or(
                     if profile.enabled {
                         ClientEndpointStatus::Connecting
@@ -117,6 +122,7 @@ impl ClientShellState {
         self.clear_machine_diagnostic(endpoint_id);
         if endpoint_id == &self.active_endpoint_id {
             self.pending_workspace_highlight = None;
+            self.cancel_shutdown_confirmation();
         }
         self.retire_endpoint_notifications(endpoint_id);
         if let Some(endpoint) = self
@@ -150,6 +156,7 @@ impl ClientShellState {
         if endpoint_id == &self.active_endpoint_id && status != ClientEndpointStatus::Online {
             self.sections.reset_pool();
             self.pending_workspace_highlight = None;
+            self.cancel_shutdown_confirmation();
         }
         if let Some(endpoint) = self
             .endpoints
@@ -201,6 +208,13 @@ impl ClientShellState {
         methods: Option<Vec<String>>,
     ) {
         let methods = methods.map(|methods| methods.into_iter().collect::<HashSet<_>>());
+        if &self.active_endpoint_id == endpoint_id
+            && !methods
+                .as_ref()
+                .is_some_and(|methods| methods.contains("server.stop.v1"))
+        {
+            self.cancel_shutdown_confirmation();
+        }
         if let Some(endpoint) = self
             .endpoints
             .iter_mut()
@@ -243,6 +257,7 @@ impl ClientShellState {
         let switching_endpoint = endpoint_id != &self.active_endpoint_id;
         let agent_scroll = self.agent_scroll;
         if switching_endpoint {
+            self.cancel_shutdown_confirmation();
             self.active_endpoint_id = endpoint_id.clone();
             self.pane_surface = None;
             self.pending_pane_surface = None;
@@ -755,10 +770,87 @@ pub(super) fn endpoint_status_presentation(
     }
 }
 
-pub(super) fn local_endpoint() -> ClientShellEndpoint {
+fn matches_session_client_socket(socket: &std::path::Path, name: Option<&str>) -> bool {
+    crate::session::client_socket_path_for(name).as_path() == socket
+        || crate::home::legacy_session_socket_path(name, true)
+            .is_some_and(|legacy| legacy.as_path() == socket)
+}
+
+fn local_shutdown_target(socket: &std::path::Path) -> Option<(String, String)> {
+    let active_name = crate::session::active_name();
+    let matches_active = matches_session_client_socket(socket, active_name.as_deref());
+    let matches_default = matches_session_client_socket(socket, None);
+    let local = |session: &str| {
+        crate::platform::hostname()
+            .filter(|host| !host.is_empty())
+            .map(|host| (host, session.to_owned()))
+    };
+
+    // An explicit --session selects its session socket ahead of all overrides.
+    if crate::session::explicit_session_requested() {
+        if !matches_active {
+            return None;
+        }
+        return local(
+            active_name
+                .as_deref()
+                .unwrap_or(crate::session::DEFAULT_SESSION_NAME),
+        );
+    }
+
+    let remote_metadata = std::env::var_os(crate::remote::REMOTE_PREFERENCES_ENV_VAR);
+    let remote_marker = std::env::var_os(crate::remote::REMOTE_KEYBINDINGS_ENV_VAR);
+    let remote_client = crate::client::is_remote_client_process();
+    match (remote_client, remote_marker, remote_metadata) {
+        (false, None, None) if matches_active => local(
+            active_name
+                .as_deref()
+                .unwrap_or(crate::session::DEFAULT_SESSION_NAME),
+        ),
+        (false, None, None) if matches_default => local(crate::session::DEFAULT_SESSION_NAME),
+        (true, Some(marker), Some(metadata)) => {
+            // Direct SSH uses its own client-only bridge socket. Do not trust stale
+            // remote metadata if an API override or a local session socket won.
+            let client_override =
+                std::env::var_os(crate::server::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR)
+                    .map(std::path::PathBuf::from);
+            if !matches!(marker.to_str(), Some("local" | "server"))
+                || std::env::var_os(crate::api::SOCKET_PATH_ENV_VAR).is_some()
+                || client_override.as_deref() != Some(socket)
+                || matches_active
+                || matches_default
+            {
+                return None;
+            }
+            let (target, session): (String, String) =
+                serde_json::from_str(metadata.to_str()?).ok()?;
+            if crate::remote::validate_remote_target(&target).is_err()
+                || target.chars().any(char::is_control)
+                || crate::session::validate_name(&session).is_err()
+            {
+                return None;
+            }
+            Some((target, session))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn local_endpoint(connected_socket: Option<&std::path::Path>) -> ClientShellEndpoint {
+    let fallback_socket;
+    let socket = match connected_socket {
+        Some(socket) => socket,
+        None => {
+            fallback_socket = crate::server::socket_paths::client_socket_path();
+            fallback_socket.as_path()
+        }
+    };
+    let (target, session) = local_shutdown_target(socket).unwrap_or_default();
     ClientShellEndpoint {
         endpoint_id: ClientEndpointId::Local,
         label: "Local".into(),
+        target,
+        session,
         status: ClientEndpointStatus::Online,
         snapshot: None,
         snapshot_generation: None,

@@ -47,6 +47,7 @@ mod plugin_command;
 mod plugin_installations;
 mod plugin_paths;
 mod popup_size;
+mod ports_manager;
 mod product_announcements;
 mod protocol;
 mod pty;
@@ -530,6 +531,15 @@ fn main() -> io::Result<()> {
             std::process::exit(2);
         }
     };
+    if raw_args.get(1).map(String::as_str) == Some("__ports-manager-v1") {
+        if raw_args.len() != 2 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid ports manager invocation",
+            ));
+        }
+        return ports_manager::serve();
+    }
     if raw_args.get(1).map(String::as_str) == Some("migration")
         && !raw_args.iter().any(|arg| arg == "--remote")
     {

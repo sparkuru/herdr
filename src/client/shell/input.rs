@@ -120,6 +120,7 @@ impl ClientShellState {
             || key.kind != KeyEventKind::Press
             || self.mode != ClientShellMode::Terminal
             || self.overlay.is_some()
+            || self.ports_sidebar_input_focused()
         {
             return None;
         }
@@ -226,7 +227,17 @@ impl ClientShellState {
     }
 
     pub(crate) fn handle_raw_events(&mut self, events: Vec<RawInputEvent>) -> ClientShellInput {
+        self.notes.bind(&self.active_endpoint_id);
+        let previous_notes_layout = self.current_notes_layout();
         let mut outcome = ClientShellInput::default();
+        if self.notes.focused && !self.notes_panel_present() {
+            self.notes.focused = false;
+            outcome.repaint = true;
+        }
+        if self.ports.focused && !self.ports_sidebar_present() {
+            self.ports.focused = false;
+            outcome.repaint = true;
+        }
         let mut host_palette_changed = false;
         if self.dock_focused && !self.dock_is_focused() {
             self.set_dock_focused(false, &mut outcome);
@@ -243,7 +254,30 @@ impl ClientShellState {
                 },
                 other => other,
             };
-            if self.handle_machine_badge_event(&event, &mut outcome) {
+            if let RawInputEvent::Mouse(mouse) = &event {
+                if self.shutdown_mouse_press {
+                    match mouse.kind {
+                        crossterm::event::MouseEventKind::Up(
+                            crossterm::event::MouseButton::Left,
+                        ) => {
+                            self.shutdown_mouse_press = false;
+                            continue;
+                        }
+                        crossterm::event::MouseEventKind::Down(_) => {
+                            self.shutdown_mouse_press = false;
+                        }
+                        _ => continue,
+                    }
+                }
+                if self.ports_mouse_release(*mouse) {
+                    continue;
+                }
+                self.blur_ports_on_outside_mouse(*mouse, &mut outcome);
+            }
+            let compact_ports_hit = matches!(&event, RawInputEvent::Mouse(mouse)
+                if self.compact_ports_visible()
+                    && super::contains(self.hits.ports_sidebar.area, (mouse.column, mouse.row)));
+            if !compact_ports_hit && self.handle_machine_badge_event(&event, &mut outcome) {
                 continue;
             }
             if let Some(update) = host_theme_update(&event) {
@@ -256,14 +290,34 @@ impl ClientShellState {
                 }
                 RawInputEvent::Text(text) => {
                     let text = text.into_string();
+                    if matches!(self.overlay, Some(ClientShellOverlay::Ports)) {
+                        outcome.repaint |= self.ports_text(&text);
+                        continue;
+                    }
+                    if self.ports_sidebar_input_focused() {
+                        outcome.repaint |= self.ports_text(&text);
+                        continue;
+                    }
                     if matches!(
                         self.overlay,
                         Some(
                             ClientShellOverlay::Onboarding
                                 | ClientShellOverlay::ProductAnnouncement(_)
                                 | ClientShellOverlay::ReleaseNotes(_)
+                                | ClientShellOverlay::ConfirmShutdown(_)
                         )
                     ) {
+                        self.reconcile_input_source();
+                        continue;
+                    }
+                    if self.overlay.is_none()
+                        && self.popup_input_target().is_none()
+                        && !self.popup_pending
+                        && self.notes.focused
+                        && self.notes_panel_present()
+                    {
+                        let raw = RawInputEvent::Text(crate::input::TextCommit::new(text.as_str()));
+                        let _ = self.note_input(&raw, &mut outcome);
                         self.reconcile_input_source();
                         continue;
                     }
@@ -289,14 +343,34 @@ impl ClientShellState {
                     }
                 }
                 RawInputEvent::Paste(text) => {
+                    if matches!(self.overlay, Some(ClientShellOverlay::Ports)) {
+                        outcome.repaint |= self.ports_text(&text);
+                        continue;
+                    }
+                    if self.ports_sidebar_input_focused() {
+                        outcome.repaint |= self.ports_text(&text);
+                        continue;
+                    }
                     if matches!(
                         self.overlay,
                         Some(
                             ClientShellOverlay::Onboarding
                                 | ClientShellOverlay::ProductAnnouncement(_)
                                 | ClientShellOverlay::ReleaseNotes(_)
+                                | ClientShellOverlay::ConfirmShutdown(_)
                         )
                     ) {
+                        self.reconcile_input_source();
+                        continue;
+                    }
+                    if self.overlay.is_none()
+                        && self.popup_input_target().is_none()
+                        && !self.popup_pending
+                        && self.notes.focused
+                        && self.notes_panel_present()
+                    {
+                        let raw = RawInputEvent::Paste(text.clone());
+                        let _ = self.note_input(&raw, &mut outcome);
                         self.reconcile_input_source();
                         continue;
                     }
@@ -340,6 +414,7 @@ impl ClientShellState {
                         outcome.repaint = true;
                     }
                     outcome.repaint |= self.clear_link_hover();
+                    outcome.repaint |= self.ports.clear_pointer();
                     outcome.repaint |= self.sidebar_pointer.take().is_some_and(|point| {
                         super::render::sidebar_hover_rect(&self.hits, point).is_some()
                     });
@@ -389,6 +464,7 @@ impl ClientShellState {
             outcome.repaint |= self.refresh_host_palette();
         }
         outcome.repaint |= self.resume_mobile_switcher_if_ready();
+        self.sync_notes_layout(previous_notes_layout, &mut outcome);
         outcome
     }
 
@@ -541,7 +617,11 @@ impl ClientShellState {
                     ClientInputTarget::Pane(_) | ClientInputTarget::Dock(_)
                 ) && (self.popup_pending
                     || self.popup_terminal_id.is_some());
-                if !pane_blocked_by_popup && self.preview_focus().is_none() {
+                if !(pane_blocked_by_popup
+                    || self.preview_focus().is_some()
+                    || self.ports_sidebar_input_focused()
+                    || self.notes.focused && self.notes_panel_present())
+                {
                     self.push_pane_key(target, key, outcome);
                 }
             }
@@ -594,6 +674,7 @@ impl ClientShellState {
         matches!(
             self.overlay.as_ref(),
             Some(ClientShellOverlay::Rename(_))
+                | Some(ClientShellOverlay::Ports)
                 | Some(ClientShellOverlay::WorktreeCreate(
                     ClientWorktreeCreateOverlay {
                         creating: false,
@@ -652,6 +733,8 @@ impl ClientShellState {
                 ClientShellOverlay::Onboarding
                     | ClientShellOverlay::ProductAnnouncement(_)
                     | ClientShellOverlay::ReleaseNotes(_)
+                    | ClientShellOverlay::ConfirmShutdown(_)
+                    | ClientShellOverlay::Ports
             )
         ) {
             if key.kind == KeyEventKind::Press {
@@ -670,6 +753,19 @@ impl ClientShellState {
             return None;
         }
         if matches!(key.code, KeyCode::Modifier(_)) {
+            return None;
+        }
+        if self.ports_sidebar_input_focused() {
+            if key.code == KeyCode::Esc && self.compact_ports_visible() {
+                self.open_ports(outcome);
+                return None;
+            }
+            self.ports_key(key, outcome);
+            return None;
+        }
+        if self.notes.focused && self.notes_panel_present() {
+            let raw = RawInputEvent::Key(key.clone());
+            let _ = self.note_input(&raw, outcome);
             return None;
         }
         if self.preview_focus().is_some() {
@@ -747,6 +843,14 @@ impl ClientShellState {
                     self.mode = return_mode;
                     outcome.repaint = true;
                     self.record_binding(binding, outcome);
+                    return None;
+                }
+                if key.kind == KeyEventKind::Press
+                    && key.code == KeyCode::Char('f')
+                    && key.modifiers.is_empty()
+                {
+                    self.mode = return_mode;
+                    self.open_ports(outcome);
                     return None;
                 }
                 if key.kind == KeyEventKind::Press
@@ -1143,6 +1247,7 @@ impl ClientShellState {
             } else {
                 None
             },
+            ports_focused: self.ports_sidebar_input_focused(),
             preview_generation: self.preview_focus(),
             retained_selection: self
                 .selection
@@ -1185,7 +1290,11 @@ impl ClientShellState {
         if self.popup_pending || self.overlay.is_some() || self.mode != ClientShellMode::Terminal {
             return None;
         }
-        if self.file_preview.is_some() || self.dock_is_focused() || self.search_opening() {
+        if self.file_preview.is_some()
+            || self.dock_is_focused()
+            || self.ports_sidebar_input_focused()
+            || self.search_opening()
+        {
             return None;
         }
         self.focused_pane_id()

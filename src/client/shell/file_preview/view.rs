@@ -1,5 +1,34 @@
 use super::*;
 
+#[cfg(test)]
+mod hover_tests;
+mod minimap;
+
+impl Reader {
+    fn title_flag(&self) -> &'static str {
+        if self.doc.saving() {
+            "Saving… "
+        } else if self.doc.dirty {
+            "● "
+        } else {
+            ""
+        }
+    }
+
+    pub(super) fn panel_title_style(&self, base: Style, palette: &Palette) -> Style {
+        if self.inactive_panel_split() {
+            if self.doc.note {
+                base.fg(palette.overlay1)
+            } else {
+                base
+            }
+        } else {
+            base.fg(self.panel_title_color.unwrap_or(palette.accent))
+                .add_modifier(Modifier::BOLD)
+        }
+    }
+}
+
 pub(super) fn hunk(header: &str) -> Option<(usize, usize)> {
     let mut fields = header.strip_prefix("@@ ")?.split_ascii_whitespace();
     let old = fields
@@ -47,6 +76,8 @@ pub(super) enum Action {
     Prompt,
     Accept,
     Passive,
+    Panel,
+    More,
 }
 
 struct Control {
@@ -123,22 +154,76 @@ impl Reader {
                 take(header, 1, true);
             }
         };
-        button(&mut header, if narrow { "×" } else { " × " }, Close, false);
-        // Keep the truncation marker visible before allocating space for Find.
-        let find = if narrow { " Find " } else { " ⌕ Find " };
-        if !self.path.starts_with("[truncated] ")
-            || usize::from(header.width) >= "[truncated]".width() + find.width()
-        {
-            button(&mut header, find, Find, self.popup.search());
-        } else if usize::from(header.width) > "[truncated]".width() {
-            button(&mut header, "⌕", Find, self.popup.search());
-        }
-        if self.doc.editing || self.doc.dirty {
-            button(&mut header, " Save ", Save, self.doc.dirty);
-            if header.width >= 16 {
-                button(&mut header, " ↷ ", Redo, false);
-                button(&mut header, " ↶ ", Undo, false);
+        let close = if narrow { "×" } else { " × " };
+        if self.doc.note && !self.embedded {
+            take(&mut header, close.width() as u16, true);
+            if !narrow {
+                take(&mut header, 1, true);
             }
+        } else {
+            button(&mut header, close, Close, false);
+        }
+        // Keep the truncation marker visible before allocating space for Find.
+        let find = if narrow && self.doc.note && self.embedded {
+            "⌕ "
+        } else if narrow && self.doc.note {
+            "⌕"
+        } else if narrow {
+            " Find "
+        } else {
+            " ⌕ Find "
+        };
+        let has_save = self.doc.editing || self.doc.dirty;
+        let save = if narrow && self.embedded && self.doc.note {
+            "Save "
+        } else {
+            " Save "
+        };
+        let narrow_note = self.embedded && self.doc.note && narrow;
+        // Single notes can drop Undo/Redo before moving Save and Find into More.
+        let reserve = if narrow_note {
+            self.note_title_width + self.title_flag().width() + 2
+        } else {
+            8
+        };
+        let inline_width = find.width() + if has_save { save.width() } else { 0 } + reserve;
+        let history_width = if narrow_note && self.panel_split && has_save {
+            6
+        } else {
+            0
+        };
+        let overflow =
+            self.embedded && narrow && usize::from(header.width) < inline_width + history_width;
+        if overflow {
+            button(&mut header, "⋯", More, self.popup == Popup::More);
+        } else {
+            if !self.path.starts_with("[truncated] ")
+                || usize::from(header.width) >= "[truncated]".width() + find.width()
+            {
+                button(&mut header, find, Find, self.popup.search());
+            } else if usize::from(header.width) > "[truncated]".width() {
+                button(
+                    &mut header,
+                    if self.embedded { "⌕ " } else { "⌕" },
+                    Find,
+                    self.popup.search(),
+                );
+            }
+            if has_save {
+                button(&mut header, save, Save, self.doc.dirty);
+                let history_fits = if narrow_note {
+                    usize::from(header.width) >= reserve + 6
+                } else {
+                    header.width >= 16
+                };
+                if history_fits {
+                    button(&mut header, " ↷ ", Redo, false);
+                    button(&mut header, " ↶ ", Undo, false);
+                }
+            }
+        }
+        if narrow_note && header.width > 1 {
+            take(&mut header, 1, true);
         }
         layout.title = header;
         if self.diff.is_some() {
@@ -159,7 +244,7 @@ impl Reader {
                 take(&mut footer, mode.width() as u16, false),
                 mode,
                 Edit,
-                self.doc.editing,
+                self.doc.editing || self.popup == Popup::Editing,
             );
             if self.read_only_reason.is_some() || self.save_error() {
                 let label = if footer.width >= 9 {
@@ -174,20 +259,32 @@ impl Reader {
                     matches!(self.popup, Popup::Notice(_)),
                 );
             }
-            let language = self.syntax().map_or("Plain Text", |s| s.name);
+            let language = if self.markdown_active() {
+                "Markdown"
+            } else {
+                self.syntax().map_or("Plain Text", |s| s.name)
+            };
             let encoding = self.doc.current.encoding.name();
             layout.right(
                 &mut footer,
                 &format!(" {language} ▾"),
                 Language,
-                self.popup == Popup::Language,
+                self.popup == Popup::Language || self.live_preview,
             );
-            layout.right(
-                &mut footer,
-                &format!(" {encoding} ▾"),
-                Encoding,
-                self.popup == Popup::Encoding,
-            );
+            if !self.doc.note {
+                layout.right(
+                    &mut footer,
+                    &format!(" {encoding} ▾"),
+                    Encoding,
+                    self.popup == Popup::Encoding,
+                );
+            }
+            if !self.doc.note && self.diff.is_none() {
+                let label = if narrow { "Panel" } else { " Show in Panel " };
+                if usize::from(footer.width) >= label.width() + 12 {
+                    layout.right(&mut footer, label, Panel, false);
+                }
+            }
         }
         let line = self.doc.line(self.doc.current.cursor) + 1;
         let col = self.column + 1;
@@ -264,9 +361,11 @@ impl Reader {
         if body.width >= 76 {
             layout.map = take(&mut body, 8, true);
         }
-        let gutter = (self.digits as u16 + 1) * if self.diff.is_some() { 2 } else { 1 } + 1;
-        if body.width > gutter + 3 {
-            layout.gutter = take(&mut body, gutter, false);
+        if !self.doc.note || self.note_line_numbers {
+            let gutter = (self.digits as u16 + 1) * if self.diff.is_some() { 2 } else { 1 } + 1;
+            if body.width > gutter + 3 {
+                layout.gutter = take(&mut body, gutter, false);
+            }
         }
         layout.body = body;
         if self.popup.menu() {
@@ -278,10 +377,11 @@ impl Reader {
             layout.panel = Rect::new(x, y, width, height);
             layout.add(
                 Rect::new(x, y, width, 1),
-                if self.popup == Popup::Language {
-                    "⌕ Select Language…"
-                } else {
-                    "⌕ Encoding…"
+                match self.popup {
+                    Popup::Language => "⌕ Select Language…",
+                    Popup::Editing => "⌕ Editing mode…",
+                    Popup::More => "⋯ More…",
+                    _ => "⌕ Encoding…",
                 },
                 Prompt,
                 true,
@@ -321,9 +421,41 @@ impl Reader {
         layout
     }
 
+    fn preview_line(&self, start: usize) -> Option<markdown::DisplayLine> {
+        if !self.live_preview || self.popup.search() {
+            return None;
+        }
+        if !self.doc.current.selection().is_empty() {
+            return None;
+        }
+        let line = self.doc.line(start);
+        if start != self.doc.lines.get(line).copied().unwrap_or(0) {
+            return None;
+        }
+        if self.doc.editable() && line == self.doc.line(self.doc.current.cursor) {
+            return None;
+        }
+        let display = markdown::display_line(
+            &self.doc.current.text,
+            &self.doc.lines,
+            line,
+            usize::from(self.width),
+        )?;
+        (display.width() <= usize::from(self.width)).then_some(display)
+    }
+
     pub(super) fn draw_row(&self, start: usize, buffer: &mut Buffer, x: u16, y: u16, style: Style) {
+        if let Some(line) = self.preview_line(start) {
+            line.paint(buffer, x, y, usize::from(self.width), style);
+            return;
+        }
+        self.draw_source_row(start, buffer, x, y, style);
+    }
+
+    fn draw_source_row(&self, start: usize, buffer: &mut Buffer, x: u16, y: u16, style: Style) {
         let mut idx = self.colors.partition_point(|(r, _)| r.end <= start);
         let current = &self.doc.current;
+        let show_cursor = !self.inactive_panel_split();
         let mut end = start;
         let mut cells = 0;
         self.visit_row(start, |pos, col, g| {
@@ -353,7 +485,10 @@ impl Reader {
             }
             if current.selection().contains(&pos)
                 || self.target_column == Some(pos)
-                || (self.doc.editing && current.cursor == pos && !self.popup.search())
+                || (show_cursor
+                    && self.doc.editing
+                    && current.cursor == pos
+                    && !self.popup.search())
             {
                 ink = ink.add_modifier(Modifier::REVERSED);
             }
@@ -367,7 +502,8 @@ impl Reader {
             cells = col + symbol.width();
             end = next;
         });
-        if self.doc.editing
+        if show_cursor
+            && self.doc.editing
             && current.cursor == end
             && cells < usize::from(self.width)
             && end == self.doc.end(self.doc.line(start))
@@ -378,7 +514,7 @@ impl Reader {
 
     fn paint_map(&self, buf: &mut Buffer, layout: &Layout, p: &Palette) {
         let bar = layout.bar;
-        if bar.is_empty() {
+        if bar.is_empty() || (self.embedded && self.starts.len() <= usize::from(bar.height)) {
             return;
         }
         let rows = self.starts.len();
@@ -386,6 +522,7 @@ impl Reader {
         let samples = rows.min(height);
         let thumb = self.scroll_thumb();
         let visible = self.top..(self.top + height).min(rows);
+        let mut map = minimap::Sampler::new(self.width, layout.map.width);
         for i in 0..height {
             let y = bar.y + i as u16;
             let grip = thumb.contains(&i);
@@ -408,35 +545,20 @@ impl Reader {
             let hit = self.find.hits.partition_point(|r| r.end <= start);
             let matched =
                 self.popup.search() && self.find.hits.get(hit).is_some_and(|r| r.start < end);
-            let ink = if matched {
+            if matched {
                 buf[(bar.x, y)].set_fg(p.yellow);
-                p.yellow
-            } else if in_view {
-                p.accent
-            } else {
-                p.overlay1
-            };
+            }
             if layout.map.is_empty() {
                 continue;
             }
-            let mut style = Style::default().fg(ink);
-            if in_view {
-                style = style.bg(p.surface1);
-            }
-            // Fixed sample budget per screen row, independent of document size.
-            let mut sample = self.doc.current.text[start..end]
-                .chars()
-                .take(32)
-                .take_while(|c| !matches!(c, '\r' | '\n'));
-            for x in layout.map.x..layout.map.right() {
-                let n = sample
-                    .by_ref()
-                    .take(4)
-                    .filter(|c| !c.is_whitespace())
-                    .count();
-                buf[(x, y)]
-                    .set_symbol([" ", "⠂", "⠒", "⠶", "⣿"][n])
-                    .set_style(style);
+            let row = Rect::new(layout.map.x, y, layout.map.width, 1);
+            map.paint_row(self, buf, row, first..last, in_view, p);
+            if matched {
+                let marker = &mut buf[(layout.map.x, y)];
+                if marker.symbol().trim().is_empty() {
+                    marker.set_symbol("●");
+                }
+                marker.set_fg(p.yellow);
             }
         }
     }
@@ -464,13 +586,7 @@ impl Reader {
                 buf[(x, y)].set_style(base);
             }
         }
-        let flag = if self.doc.saving() {
-            "Saving… "
-        } else if self.doc.dirty {
-            "● "
-        } else {
-            ""
-        };
+        let flag = self.title_flag();
         let truncated = title.starts_with("[truncated] ");
         let warning = match (truncated, layout.title.width) {
             (false, _) => "",
@@ -478,7 +594,9 @@ impl Reader {
             (true, 9..=10) => "Truncated",
             (true, _) => "[truncated] ",
         };
-        let status = if !self.doc.message.is_empty() {
+        let inline_message =
+            !self.doc.message.is_empty() && !matches!(self.popup, Popup::Notice(_));
+        let status = if inline_message {
             self.doc.message.clone()
         } else if self.selected > 0 {
             format!("{} selected", self.selected)
@@ -489,10 +607,7 @@ impl Reader {
         };
         // Details owns the full diagnostic. A long reason must not replace
         // the warning or the filename of an incomplete preview.
-        if !truncated
-            && !self.doc.message.is_empty()
-            && status.width() > usize::from(layout.status.width)
-        {
+        if !truncated && inline_message && status.width() > usize::from(layout.status.width) {
             put(
                 buf,
                 layout.title,
@@ -502,25 +617,51 @@ impl Reader {
         } else {
             // Center on the reader, clamping the tail before the action buttons.
             let mut slot = layout.title;
-            for x in slot.x..slot.right() {
-                buf[(x, slot.y)].set_symbol("─").set_style(muted);
+            if !self.embedded {
+                for x in slot.x..slot.right() {
+                    buf[(x, slot.y)].set_symbol("─").set_style(muted);
+                }
             }
-            let available = usize::from(slot.width).saturating_sub(flag.width() + warning.width());
-            let framed = available >= 10;
-            let path = crate::client::remote_browser::path_tail(
-                title.strip_prefix("[truncated] ").unwrap_or(title),
-                if framed { available - 4 } else { available },
-            );
+            let embedded_note = self.embedded && self.doc.note;
+            let margin = if embedded_note { 1 } else { 0 };
+            let available =
+                usize::from(slot.width).saturating_sub(flag.width() + warning.width() + margin);
+            let framed = available >= 10 && !(self.embedded && self.doc.note);
+            let tail = crate::client::remote_browser::path_tail;
+            let compact = if embedded_note && self.note_title_width > available {
+                title
+                    .split_once(" · ")
+                    .filter(|(scope, _)| matches!(*scope, "Workspace" | "Tab" | "Global"))
+            } else {
+                None
+            };
+            let path = if let Some((scope, name)) = compact {
+                format!(
+                    "{}·{}",
+                    &scope[..1],
+                    tail(name, available.saturating_sub(2))
+                )
+            } else {
+                tail(
+                    title.strip_prefix("[truncated] ").unwrap_or(title),
+                    if framed { available - 4 } else { available },
+                )
+            };
             let label = if framed {
                 format!("[ {flag}{warning}{path} ]")
             } else {
                 format!("{flag}{warning}{path}")
             };
             let width = slot.width.min(label.width() as u16);
-            let center = bounds.x + (bounds.width - width) / 2;
-            slot.x = center.min(slot.right() - width);
-            slot.width = width;
-            let title_style = base.fg(p.accent).add_modifier(Modifier::BOLD);
+            if embedded_note {
+                slot.x = slot.x.saturating_add(1);
+                slot.width = slot.width.saturating_sub(1);
+            } else {
+                let center = bounds.x + (bounds.width - width) / 2;
+                slot.x = center.min(slot.right() - width);
+                slot.width = width;
+            }
+            let title_style = self.panel_title_style(base, p);
             put(buf, slot, &label, title_style);
 
             let mut notice = layout.status;
@@ -550,8 +691,10 @@ impl Reader {
                 .get(row + 1)
                 .copied()
                 .unwrap_or(self.doc.current.text.len());
-            let style = if line == current {
-                let style = base.bg(p.surface1);
+            let focused_line = line == current && !self.inactive_panel_split();
+            let style = if focused_line {
+                let current_line_bg = if self.doc.note { tint } else { p.surface1 };
+                let style = base.bg(current_line_bg);
                 let x = body.x - layout.gutter.width;
                 buf.set_style(Rect::new(x, y, body.right() - x, 1), style);
                 style
@@ -571,7 +714,7 @@ impl Reader {
                 } else {
                     format!("{:>n$} │", line + 1)
                 };
-                let ink = if line == current {
+                let ink = if focused_line {
                     style.fg(p.accent)
                 } else {
                     muted
@@ -602,13 +745,27 @@ impl Reader {
                 _ => None,
             };
             let hovered = self.hover == Some(control.action) && control.action != Action::Passive;
-            let style = if (area.y == bounds.y && hovered) || (control.active && field.is_none()) {
+            let quiet_active_mode = self.embedded
+                && (control.action == Action::Edit
+                    || (control.action == Action::Language
+                        && self.live_preview
+                        && self.popup != Popup::Language));
+            let active_style = if quiet_active_mode {
+                base.fg(p.accent).add_modifier(Modifier::BOLD)
+            } else {
                 active
+            };
+            let hovered_active_mode =
+                quiet_active_mode && control.active && area.y == bounds.bottom() - 1 && hovered;
+            let style = if (area.y == bounds.y && hovered) || hovered_active_mode {
+                active
+            } else if control.active && field.is_none() {
+                active_style
             } else if hovered {
                 base.bg(p.active_row_bg).add_modifier(Modifier::BOLD)
             } else if field.is_some() || contains(layout.panel, (area.x, area.y)) {
                 base.bg(p.surface1)
-            } else if area.y == bounds.y {
+            } else if area.y == bounds.y && !self.embedded {
                 base.bg(tint).add_modifier(Modifier::BOLD)
             } else {
                 base

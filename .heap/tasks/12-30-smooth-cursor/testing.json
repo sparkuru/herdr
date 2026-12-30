@@ -1,0 +1,22 @@
+{
+  "history": [
+    {
+      "time": "2026-12-30T02:53:26.603688+00:00",
+      "task": "12-30-smooth-cursor",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "desktop37-full 7/8 render profiles, native_file_render_scale_profile cannot use CoW on builder"
+    },
+    {
+      "time": "2026-12-30T03:10:26.177316+00:00",
+      "task": "12-30-smooth-cursor",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "desktop37-final 978/978 including previous failures, lint, UI 6/6, debug build, ssh-final isolated loopback; separate optional CoW benchmark unavailable"
+    }
+  ]
+}

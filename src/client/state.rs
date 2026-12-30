@@ -79,6 +79,8 @@ pub(super) struct ClientState {
     pub(super) deferred_local_activation: Option<endpoint::EndpointActivationIntent>,
     pub(super) terminal_host: super::terminal_host::TerminalHostClient,
     pub(super) draw_host_cursor: bool,
+    pub(super) animate_host_cursor: bool,
+    pub(super) cursor_motion: cursor_motion::CursorMotion,
     pub(super) detached_process_children: Vec<std::process::Child>,
     pub(super) shell: Option<shell::ClientShellState>,
 }
@@ -141,6 +143,8 @@ impl ClientState {
             deferred_local_activation: None,
             terminal_host: super::terminal_host::TerminalHostClient::new(true),
             draw_host_cursor: false,
+            animate_host_cursor: false,
+            cursor_motion: Default::default(),
             detached_process_children: Vec::new(),
             shell: Some(shell::ClientShellState::new(
                 shell::ClientShellConfig::from_config(&crate::config::Config::default()),
@@ -149,11 +153,113 @@ impl ClientState {
     }
 
     pub(super) fn request_repaint(&mut self) {
+        self.cursor_motion.reset();
         self.repaint_pending = true;
     }
 
+    pub(super) fn request_resize_repaint(&mut self, cols: u16, rows: u16) {
+        if let Err(error) = self.request_resize_repaint_to(&mut io::stdout(), cols, rows) {
+            tracing::warn!(%error, "failed to hide cursor during resize");
+        }
+    }
+
+    fn request_resize_repaint_to(
+        &mut self,
+        writer: &mut impl io::Write,
+        cols: u16,
+        rows: u16,
+    ) -> io::Result<()> {
+        let target = self.cursor_motion.finish();
+        self.request_repaint();
+        if let Some((x, y)) = target {
+            // Hide before moving: the terminal may already have shrunk, while
+            // the server's replacement frame can arrive much later.
+            writer.write_all(b"\x1b[?25l")?;
+            if cols > 0 && rows > 0 {
+                self.blit_encoder
+                    .write_cursor_motion(writer, (x.min(cols - 1), y.min(rows - 1)))?;
+            } else {
+                writer.flush()?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn freeze_presentation(&mut self) {
+        self.finish_cursor_motion();
         self.presentation_frozen = true;
+    }
+
+    pub(super) fn finish_cursor_motion(&mut self) {
+        if let Err(error) = self.finish_cursor_motion_to(&mut io::stdout()) {
+            tracing::warn!(%error, "failed to finish cursor motion");
+            self.request_repaint();
+        }
+    }
+
+    fn cursor_motion_owner(
+        &self,
+        cursor: Option<&crate::protocol::CursorState>,
+    ) -> Option<cursor_motion::Owner> {
+        if !self.animate_host_cursor || self.draw_host_cursor || self.presentation_frozen {
+            return None;
+        }
+        self.shell
+            .as_ref()?
+            .cursor_motion_owner(cursor, self.cursor_motion.owner())
+    }
+
+    /// Stop motion as soon as the visible frame loses its foreground owner.
+    pub(super) fn reconcile_cursor_motion(&mut self) {
+        if self.cursor_motion.deadline().is_none() {
+            return;
+        }
+        let owner = self.cursor_motion_owner(
+            self.blit_encoder
+                .retained_frame()
+                .and_then(|frame| frame.cursor.as_ref()),
+        );
+        if let Err(error) = self.reconcile_cursor_motion_to(&mut io::stdout(), owner.as_ref()) {
+            tracing::warn!(%error, "failed to finish interrupted cursor motion");
+            self.request_repaint();
+        }
+    }
+
+    pub(super) fn tick_cursor_motion(&mut self, now: std::time::Instant) {
+        self.reconcile_cursor_motion();
+        if let Err(error) = self.advance_cursor_motion_to(&mut io::stdout(), now) {
+            tracing::warn!(%error, "failed to present cursor motion");
+            self.request_repaint();
+        }
+    }
+
+    fn finish_cursor_motion_to(&mut self, writer: &mut impl io::Write) -> io::Result<()> {
+        if let Some(position) = self.cursor_motion.finish() {
+            self.blit_encoder.write_cursor_motion(writer, position)?;
+        }
+        Ok(())
+    }
+
+    fn reconcile_cursor_motion_to(
+        &mut self,
+        writer: &mut impl io::Write,
+        owner: Option<&cursor_motion::Owner>,
+    ) -> io::Result<()> {
+        if !self.cursor_motion.owns(owner) {
+            self.finish_cursor_motion_to(writer)?;
+        }
+        Ok(())
+    }
+
+    fn advance_cursor_motion_to(
+        &mut self,
+        writer: &mut impl io::Write,
+        now: std::time::Instant,
+    ) -> io::Result<()> {
+        if let Some(position) = self.cursor_motion.advance(now) {
+            self.blit_encoder.write_cursor_motion(writer, position)?;
+        }
+        Ok(())
     }
 
     pub(super) fn record_host_theme_update(
@@ -328,6 +434,17 @@ impl ClientState {
         &mut self,
         patch: shell::ClientComposedSurfacePatch,
     ) -> io::Result<bool> {
+        let owner = self.cursor_motion_owner(patch.cursor.as_ref());
+        self.present_surface_patch_to(&mut io::stdout(), patch, owner, std::time::Instant::now())
+    }
+
+    fn present_surface_patch_to(
+        &mut self,
+        writer: &mut impl io::Write,
+        patch: shell::ClientComposedSurfacePatch,
+        owner: Option<cursor_motion::Owner>,
+        now: std::time::Instant,
+    ) -> io::Result<bool> {
         if self.presentation_frozen
             || self.repaint_pending
             || (self.kitty_graphics_enabled && !self.pending_native_cleanup.is_empty())
@@ -347,23 +464,42 @@ impl ClientState {
         } else {
             patch.rows
         };
+        let motion_enabled = owner.is_some();
+        let interrupted = self.cursor_motion.deadline().is_some();
+        let displayed_cursor = self
+            .cursor_motion
+            .present(owner, patch.cursor.as_ref(), false, now);
         let encode_started = crate::render_prof::timer();
-        let Some(encoded) =
+        let encoded = if motion_enabled || (interrupted && !self.draw_host_cursor) {
             self.blit_encoder
-                .encode_patch(&rows, patch.cursor.clone(), self.draw_host_cursor)
-        else {
+                .encode_patch_with_motion(&rows, displayed_cursor)
+        } else {
+            self.blit_encoder
+                .encode_patch(&rows, displayed_cursor, self.draw_host_cursor)
+        };
+        let Some(encoded) = encoded else {
+            self.cursor_motion.reset();
             crate::render_prof::event("client_surface_patch.fallback.encode");
             return Ok(false);
         };
         crate::render_prof::duration_since("client_surface_patch.encode", encode_started);
         let write_started = crate::render_prof::timer();
-        if !encoded.bytes.is_empty() {
-            let mut stdout = io::stdout();
-            stdout.write_all(&encoded.bytes)?;
-            stdout.flush()?;
+        let written = if encoded.bytes.is_empty() {
+            Ok(())
+        } else {
+            writer
+                .write_all(&encoded.bytes)
+                .and_then(|()| writer.flush())
+        };
+        if let Err(error) = written {
+            self.cursor_motion.reset();
+            return Err(error);
         }
         crate::render_prof::duration_since("client_surface_patch.write", write_started);
         let committed = self.blit_encoder.commit_patch(&rows, patch.cursor, encoded);
+        if !committed {
+            self.cursor_motion.reset();
+        }
         crate::render_prof::event(if committed {
             "client_surface_patch.success"
         } else {
@@ -560,37 +696,839 @@ impl ClientState {
         writer: &mut impl io::Write,
         frame_data: impl Into<frame_output::ComposedFrame>,
     ) -> bool {
+        let frame_data = frame_data.into();
+        let owner = self.cursor_motion_owner(frame_data.frame.cursor.as_ref());
+        self.try_present_frame_with_owner_to(writer, frame_data, owner, std::time::Instant::now())
+    }
+
+    fn try_present_frame_with_owner_to(
+        &mut self,
+        writer: &mut impl io::Write,
+        frame_data: frame_output::ComposedFrame,
+        owner: Option<cursor_motion::Owner>,
+        now: std::time::Instant,
+    ) -> bool {
         if self.presentation_frozen {
             return false;
         }
         let frame_output::ComposedFrame {
             frame: mut frame_data,
             graphics,
-        } = frame_data.into();
+        } = frame_data;
         // With capture enabled, host OSC 8 can intercept Ctrl-click before plugins.
         // Keep semantic links internally and restore native links when capture is off.
         if self.shell_mouse_capture_preference {
             frame_data.hyperlinks.clear();
         }
-        let frame_data = if self.draw_host_cursor {
+        let mut frame_data = if self.draw_host_cursor {
             render_ansi::frame_with_drawn_cursor(frame_data)
         } else {
             frame_data
         };
+        let redraw = self.repaint_pending
+            || (self.kitty_graphics_enabled
+                && (!graphics.is_empty() || !self.pending_native_cleanup.is_empty()))
+            || self.blit_encoder.retained_frame().is_none_or(|previous| {
+                previous.width != frame_data.width || previous.height != frame_data.height
+            });
+        let displayed_cursor =
+            self.cursor_motion
+                .present(owner, frame_data.cursor.as_ref(), redraw, now);
+        let logical_cursor = std::mem::replace(&mut frame_data.cursor, displayed_cursor);
         let encoded = if self.draw_host_cursor {
             self.blit_encoder
                 .encode_with_suppressed_visible_cursor(&frame_data, self.repaint_pending)
         } else {
             self.blit_encoder.encode(&frame_data, self.repaint_pending)
         };
+        frame_data.cursor = logical_cursor;
         if let Err(error) = self.write_composed_output(writer, &encoded.bytes, graphics) {
             tracing::warn!(%error, "failed to present client frame");
+            self.cursor_motion.reset();
             self.repaint_pending = true;
             return false;
         }
         self.blit_encoder.commit(frame_data, encoded);
         self.repaint_pending = false;
         true
+    }
+}
+
+#[cfg(test)]
+mod cursor_motion_tests {
+    use super::*;
+    use ratatui::{buffer::Buffer, layout::Rect};
+    use std::time::{Duration, Instant};
+
+    fn owner(pane: &str, bounds: Rect) -> cursor_motion::Owner {
+        cursor_motion::Owner {
+            endpoint: endpoint::ClientEndpointId::Local,
+            boot_id: "boot".into(),
+            generation: Some(1),
+            pane_id: pane.into(),
+            pane_index: 0,
+            bounds,
+        }
+    }
+
+    fn cursor(x: u16) -> crate::protocol::CursorState {
+        crate::protocol::CursorState {
+            x,
+            y: 2,
+            visible: true,
+            shape: 5,
+        }
+    }
+
+    fn frame(cursor: Option<crate::protocol::CursorState>) -> crate::protocol::FrameData {
+        crate::protocol::FrameData::from_ratatui_buffer(
+            &Buffer::empty(Rect::new(0, 0, 40, 6)),
+            cursor,
+        )
+    }
+
+    fn show_frame(
+        state: &mut ClientState,
+        output: &mut Vec<u8>,
+        cursor: Option<crate::protocol::CursorState>,
+        owner: Option<cursor_motion::Owner>,
+        now: Instant,
+    ) {
+        assert!(state.try_present_frame_with_owner_to(output, frame(cursor).into(), owner, now));
+    }
+
+    fn show_patch(
+        state: &mut ClientState,
+        output: &mut Vec<u8>,
+        cursor: Option<crate::protocol::CursorState>,
+        owner: Option<cursor_motion::Owner>,
+        now: Instant,
+    ) {
+        assert!(state
+            .present_surface_patch_to(
+                output,
+                shell::ClientComposedSurfacePatch {
+                    rows: Vec::new(),
+                    cursor,
+                },
+                owner,
+                now,
+            )
+            .unwrap());
+    }
+
+    fn assert_hidden_anchor(output: &[u8], position: &str) {
+        let encoded = String::from_utf8_lossy(output);
+        let after_position = encoded.rsplit_once(position).expect("cursor anchor").1;
+        let before_hide = after_position
+            .split_once("\x1b[?25l")
+            .expect("hidden cursor")
+            .0;
+        assert!(!before_hide.contains("\x1b[?25h"));
+    }
+
+    #[test]
+    fn real_composed_pane_selects_motion_and_focus_loss_revokes_it() {
+        use crate::protocol::{
+            ClientShellSnapshot, PaneSurfaceFrame, PaneSurfacePane, SurfaceRect,
+        };
+
+        let snapshot = ClientShellSnapshot {
+            boot_id: "boot".into(),
+            revision: 1,
+            config_diagnostic: None,
+            product_announcement: None,
+            update_available: None,
+            update_install_command: String::new(),
+            server_keybindings_toml: None,
+            latest_release_notes_available: false,
+            integration_updates_available: false,
+            worktree_directory: String::new(),
+            release_notes: None,
+            focused_workspace_id: None,
+            focused_tab_id: None,
+            focused_pane_id: Some("pane".into()),
+            tab_bar_right: Vec::new(),
+            tab_bar_right_separator: String::new(),
+            agent_view_label: None,
+            agent_order: Vec::new(),
+            workspaces: Vec::new(),
+            tabs: Vec::new(),
+            panes: Vec::new(),
+            agents: Vec::new(),
+            commands: Vec::new(),
+        };
+        let bounds = SurfaceRect {
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 6,
+        };
+        let mut surface = PaneSurfaceFrame {
+            boot_id: "boot".into(),
+            projection_revision: 1,
+            surface_revision: 1,
+            frame: frame(Some(cursor(2))),
+            panes: vec![PaneSurfacePane {
+                pane_id: "pane".into(),
+                content_revision: 1,
+                rect: bounds,
+                inner_rect: bounds,
+                scrollbar_rect: None,
+                scroll: None,
+                focused: true,
+                mouse_reporting: false,
+                sgr_pixel_mouse: false,
+                alternate_screen_active: false,
+                pixel_width: 0,
+                pixel_height: 0,
+            }],
+            splits: Vec::new(),
+            popup: None,
+            graphics: Default::default(),
+        };
+        let mut state = ClientState::test_new();
+        state.animate_host_cursor = true;
+        let first = {
+            let shell = state.shell.as_mut().unwrap();
+            shell.set_snapshot(Box::new(snapshot));
+            shell.set_pane_surface(surface.clone());
+            shell.compose(100, 30).unwrap()
+        };
+        let initial = first.frame.cursor.clone().expect("foreground cursor");
+        let mut output = Vec::new();
+        assert!(state.try_present_frame_to(&mut output, first));
+        surface.surface_revision = 2;
+        surface.frame.cursor = Some(cursor(14));
+        let second = {
+            let shell = state.shell.as_mut().unwrap();
+            shell.set_pane_surface(surface);
+            shell.compose(100, 30).unwrap()
+        };
+        let target = second.frame.cursor.clone().expect("foreground cursor");
+        output.clear();
+        assert!(state.try_present_frame_to(&mut output, second));
+        let middle_x = initial.x + (target.x - initial.x) / 3;
+        assert!(String::from_utf8_lossy(&output).contains(&format!(
+            "\x1b[{};{}H",
+            target.y + 1,
+            middle_x + 1
+        )));
+        assert_eq!(
+            state.blit_encoder.retained_frame().unwrap().cursor,
+            Some(target.clone())
+        );
+        assert!(state.cursor_motion.deadline().is_some());
+
+        state
+            .shell
+            .as_mut()
+            .unwrap()
+            .handle_raw_events(vec![crate::raw_input::RawInputEvent::OuterFocusLost]);
+        assert!(state.cursor_motion_owner(Some(&target)).is_none());
+        output.clear();
+        state.reconcile_cursor_motion_to(&mut output, None).unwrap();
+        assert_eq!(
+            output,
+            format!("\x1b[{};{}H", target.y + 1, target.x + 1).as_bytes()
+        );
+        assert_eq!(state.cursor_motion.deadline(), None);
+
+        state
+            .shell
+            .as_mut()
+            .unwrap()
+            .handle_raw_events(vec![crate::raw_input::RawInputEvent::OuterFocusGained]);
+        let patch_time = Instant::now();
+        let apply_patch = |state: &mut ClientState,
+                           output: &mut Vec<u8>,
+                           base: u64,
+                           cursor: Option<crate::protocol::CursorState>| {
+            let expects_owner = cursor.is_some();
+            let outcome = state.shell.as_mut().unwrap().apply_pane_surface_patch(
+                crate::protocol::PaneSurfacePatch {
+                    boot_id: "boot".into(),
+                    projection_revision: 1,
+                    base_surface_revision: base,
+                    surface_revision: base + 1,
+                    rows: Vec::new(),
+                    panes: Vec::new(),
+                    cursor,
+                },
+            );
+            let shell::ClientPaneSurfacePatchOutcome::Applied(Some(patch)) = outcome else {
+                panic!("expected a retained shell patch");
+            };
+            let owner = state.cursor_motion_owner(patch.cursor.as_ref());
+            assert_eq!(owner.is_some(), expects_owner);
+            assert!(state
+                .present_surface_patch_to(output, patch, owner, patch_time)
+                .unwrap());
+        };
+        output.clear();
+        apply_patch(&mut state, &mut output, 2, Some(cursor(2)));
+        output.clear();
+        apply_patch(&mut state, &mut output, 3, Some(cursor(14)));
+        assert_eq!(
+            output,
+            format!("\x1b[{};{}H", target.y + 1, middle_x + 1).as_bytes()
+        );
+        assert!(state.cursor_motion.deadline().is_some());
+        output.clear();
+        apply_patch(&mut state, &mut output, 4, None);
+        assert_hidden_anchor(&output, &format!("\x1b[{};{}H", target.y + 1, target.x + 1));
+        assert_eq!(state.cursor_motion.deadline(), None);
+    }
+
+    #[test]
+    fn full_frame_emits_intermediate_cursor_but_retains_logical_target() {
+        let now = Instant::now();
+        let owner = owner("one", Rect::new(0, 0, 20, 6));
+        let mut state = ClientState::test_new();
+        let mut output = Vec::new();
+        show_frame(
+            &mut state,
+            &mut output,
+            Some(cursor(2)),
+            Some(owner.clone()),
+            now,
+        );
+        output.clear();
+        show_frame(&mut state, &mut output, Some(cursor(14)), Some(owner), now);
+        let bytes = String::from_utf8(output).unwrap();
+        assert!(bytes.contains("\x1b[3;7H"));
+        assert!(!bytes.contains("\x1b[3;15H"));
+        #[cfg(not(windows))]
+        assert!(bytes.ends_with("\x1b[3;7H\x1b[?25h"));
+        assert_eq!(
+            state.blit_encoder.retained_frame().unwrap().cursor,
+            Some(cursor(14))
+        );
+        assert_eq!(
+            state.cursor_motion.deadline(),
+            Some(now + Duration::from_millis(20))
+        );
+    }
+
+    #[test]
+    fn missing_cursor_after_motion_parks_at_logical_target_for_frame_and_patch() {
+        for patch in [false, true] {
+            let now = Instant::now();
+            let owner = owner("one", Rect::new(0, 0, 20, 6));
+            let mut state = ClientState::test_new();
+            let mut output = Vec::new();
+            show_frame(
+                &mut state,
+                &mut output,
+                Some(cursor(2)),
+                Some(owner.clone()),
+                now,
+            );
+            output.clear();
+            show_patch(&mut state, &mut output, Some(cursor(14)), Some(owner), now);
+            assert_eq!(output, b"\x1b[3;7H");
+
+            output.clear();
+            if patch {
+                show_patch(&mut state, &mut output, None, None, now);
+            } else {
+                show_frame(&mut state, &mut output, None, None, now);
+            }
+            let encoded = String::from_utf8_lossy(&output);
+            assert_hidden_anchor(&output, "\x1b[3;15H");
+            assert!(!encoded.contains("\x1b[3;7H"));
+            assert_eq!(state.cursor_motion.deadline(), None);
+            assert_eq!(state.blit_encoder.retained_frame().unwrap().cursor, None);
+
+            // The committed fallback must survive subsequent no-cursor frames.
+            output.clear();
+            show_frame(&mut state, &mut output, None, None, now);
+            assert_hidden_anchor(&output, "\x1b[3;15H");
+        }
+    }
+
+    #[test]
+    fn explicit_hidden_cursor_position_remains_the_ime_anchor() {
+        let now = Instant::now();
+        let owner = owner("one", Rect::new(0, 0, 20, 6));
+        let mut state = ClientState::test_new();
+        let mut output = Vec::new();
+        show_frame(
+            &mut state,
+            &mut output,
+            Some(cursor(2)),
+            Some(owner.clone()),
+            now,
+        );
+        show_patch(&mut state, &mut output, Some(cursor(14)), Some(owner), now);
+        let mut hidden = cursor(4);
+        hidden.visible = false;
+        output.clear();
+        show_patch(&mut state, &mut output, Some(hidden), None, now);
+        assert_hidden_anchor(&output, "\x1b[3;5H");
+        assert_eq!(state.cursor_motion.deadline(), None);
+        output.clear();
+        show_frame(&mut state, &mut output, None, None, now);
+        assert_hidden_anchor(&output, "\x1b[3;15H");
+    }
+
+    #[test]
+    fn resize_hides_and_clamps_cursor_while_waiting_for_a_new_frame() {
+        let now = Instant::now();
+        let pane_owner = owner("one", Rect::new(0, 0, 20, 6));
+        let mut state = ClientState::test_new();
+        let mut output = Vec::new();
+        show_frame(
+            &mut state,
+            &mut output,
+            Some(cursor(2)),
+            Some(pane_owner.clone()),
+            now,
+        );
+        show_patch(
+            &mut state,
+            &mut output,
+            Some(cursor(14)),
+            Some(pane_owner),
+            now,
+        );
+        output.clear();
+
+        state.request_resize_repaint_to(&mut output, 8, 2).unwrap();
+        assert_eq!(output, b"\x1b[?25l\x1b[2;8H");
+        assert!(state.repaint_pending);
+        assert_eq!(state.cursor_motion.deadline(), None);
+        output.clear();
+        state
+            .advance_cursor_motion_to(&mut output, now + Duration::from_millis(100))
+            .unwrap();
+        assert!(
+            output.is_empty(),
+            "the cursor remains hidden while the new frame is pending"
+        );
+
+        let resized = crate::protocol::FrameData::from_ratatui_buffer(
+            &Buffer::empty(Rect::new(0, 0, 8, 2)),
+            None,
+        );
+        assert!(state.try_present_frame_with_owner_to(&mut output, resized.into(), None, now));
+        assert_hidden_anchor(&output, "\x1b[2;8H");
+        assert_eq!(state.cursor_motion.deadline(), None);
+
+        let resized_cursor = crate::protocol::CursorState {
+            x: 3,
+            y: 1,
+            visible: true,
+            shape: 5,
+        };
+        let visible = crate::protocol::FrameData::from_ratatui_buffer(
+            &Buffer::empty(Rect::new(0, 0, 8, 2)),
+            Some(resized_cursor),
+        );
+        output.clear();
+        assert!(state.try_present_frame_with_owner_to(&mut output, visible.into(), None, now));
+        let encoded = String::from_utf8_lossy(&output);
+        assert!(encoded
+            .rsplit_once("\x1b[2;4H")
+            .unwrap()
+            .1
+            .contains("\x1b[?25h"));
+
+        let owner = owner("one", Rect::new(0, 0, 20, 6));
+        let mut state = ClientState::test_new();
+        show_frame(
+            &mut state,
+            &mut output,
+            Some(cursor(2)),
+            Some(owner.clone()),
+            now,
+        );
+        show_patch(&mut state, &mut output, Some(cursor(14)), Some(owner), now);
+        output.clear();
+        state.request_resize_repaint_to(&mut output, 0, 0).unwrap();
+        assert_eq!(output, b"\x1b[?25l");
+        assert_eq!(state.cursor_motion.deadline(), None);
+    }
+
+    #[test]
+    fn patch_motion_writes_visible_steps_and_exact_final_position() {
+        let now = Instant::now();
+        let owner = owner("one", Rect::new(0, 0, 20, 6));
+        let mut state = ClientState::test_new();
+        let mut output = Vec::new();
+        show_frame(
+            &mut state,
+            &mut output,
+            Some(cursor(2)),
+            Some(owner.clone()),
+            now,
+        );
+        output.clear();
+        show_patch(&mut state, &mut output, Some(cursor(14)), Some(owner), now);
+        assert_eq!(output, b"\x1b[3;7H");
+        assert_eq!(
+            state.blit_encoder.retained_frame().unwrap().cursor,
+            Some(cursor(14))
+        );
+        output.clear();
+        state
+            .advance_cursor_motion_to(&mut output, now + Duration::from_millis(20))
+            .unwrap();
+        assert_eq!(output, b"\x1b[3;11H");
+        output.clear();
+        state
+            .advance_cursor_motion_to(&mut output, now + Duration::from_millis(40))
+            .unwrap();
+        assert_eq!(output, b"\x1b[3;15H");
+        assert_eq!(state.cursor_motion.deadline(), None);
+        output.clear();
+        state
+            .advance_cursor_motion_to(&mut output, now + Duration::from_millis(100))
+            .unwrap();
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn two_cell_diagonal_has_an_emitted_intermediate_step() {
+        let now = Instant::now();
+        let owner = owner("one", Rect::new(0, 0, 20, 6));
+        let mut state = ClientState::test_new();
+        let mut output = Vec::new();
+        show_frame(
+            &mut state,
+            &mut output,
+            Some(cursor(2)),
+            Some(owner.clone()),
+            now,
+        );
+        let mut target = cursor(4);
+        target.y = 4;
+        output.clear();
+        show_patch(&mut state, &mut output, Some(target), Some(owner), now);
+        assert_eq!(output, b"\x1b[4;4H");
+        output.clear();
+        state
+            .advance_cursor_motion_to(&mut output, now + Duration::from_millis(20))
+            .unwrap();
+        assert!(output.is_empty());
+        state
+            .advance_cursor_motion_to(&mut output, now + Duration::from_millis(40))
+            .unwrap();
+        assert_eq!(output, b"\x1b[5;5H");
+        assert_eq!(state.cursor_motion.deadline(), None);
+    }
+
+    #[test]
+    fn patch_with_cells_retains_logical_cursor_and_content() {
+        let now = Instant::now();
+        let owner = owner("one", Rect::new(0, 0, 20, 6));
+        let mut state = ClientState::test_new();
+        let mut output = Vec::new();
+        show_frame(
+            &mut state,
+            &mut output,
+            Some(cursor(2)),
+            Some(owner.clone()),
+            now,
+        );
+        let mut cell = frame(None).cells[0].clone();
+        cell.symbol = "A".into();
+        output.clear();
+        assert!(state
+            .present_surface_patch_to(
+                &mut output,
+                shell::ClientComposedSurfacePatch {
+                    rows: vec![crate::protocol::PaneSurfacePatchRow {
+                        x: 0,
+                        y: 0,
+                        cells: vec![cell],
+                    }],
+                    cursor: Some(cursor(14)),
+                },
+                Some(owner),
+                now,
+            )
+            .unwrap());
+        let bytes = String::from_utf8_lossy(&output);
+        assert!(bytes.contains('A'));
+        assert!(bytes.contains("\x1b[3;7H"));
+        let retained = state.blit_encoder.retained_frame().unwrap();
+        assert_eq!(retained.cells[0].symbol, "A");
+        assert_eq!(retained.cursor, Some(cursor(14)));
+    }
+
+    #[test]
+    fn latest_target_replaces_motion_and_single_step_typing_is_immediate() {
+        let now = Instant::now();
+        let owner = owner("one", Rect::new(0, 0, 20, 6));
+        let mut state = ClientState::test_new();
+        let mut output = Vec::new();
+        show_frame(
+            &mut state,
+            &mut output,
+            Some(cursor(2)),
+            Some(owner.clone()),
+            now,
+        );
+        output.clear();
+        show_patch(
+            &mut state,
+            &mut output,
+            Some(cursor(14)),
+            Some(owner.clone()),
+            now,
+        );
+        state
+            .advance_cursor_motion_to(&mut output, now + Duration::from_millis(20))
+            .unwrap();
+        output.clear();
+        let changed = now + Duration::from_millis(21);
+        show_patch(
+            &mut state,
+            &mut output,
+            Some(cursor(5)),
+            Some(owner.clone()),
+            changed,
+        );
+        assert_eq!(output, b"\x1b[3;9H");
+        output.clear();
+        state
+            .advance_cursor_motion_to(&mut output, changed + Duration::from_millis(40))
+            .unwrap();
+        assert_eq!(output, b"\x1b[3;6H");
+        assert_eq!(state.cursor_motion.deadline(), None);
+
+        show_patch(
+            &mut state,
+            &mut output,
+            Some(cursor(14)),
+            Some(owner.clone()),
+            changed,
+        );
+        output.clear();
+        show_patch(
+            &mut state,
+            &mut output,
+            Some(cursor(15)),
+            Some(owner),
+            changed,
+        );
+        assert_eq!(output, b"\x1b[3;16H");
+        assert_eq!(state.cursor_motion.deadline(), None);
+    }
+
+    #[test]
+    fn shape_change_cancels_motion_and_keeps_native_shape() {
+        let now = Instant::now();
+        let owner = owner("one", Rect::new(0, 0, 20, 6));
+        let mut state = ClientState::test_new();
+        let mut output = Vec::new();
+        show_frame(
+            &mut state,
+            &mut output,
+            Some(cursor(2)),
+            Some(owner.clone()),
+            now,
+        );
+        show_patch(
+            &mut state,
+            &mut output,
+            Some(cursor(14)),
+            Some(owner.clone()),
+            now,
+        );
+        let mut new_shape = cursor(14);
+        new_shape.shape = 3;
+        output.clear();
+        show_patch(
+            &mut state,
+            &mut output,
+            Some(new_shape.clone()),
+            Some(owner),
+            now,
+        );
+        assert_eq!(output, b"\x1b[3;15H\x1b[3 q");
+        assert_eq!(
+            state.blit_encoder.retained_frame().unwrap().cursor,
+            Some(new_shape)
+        );
+        assert_eq!(state.cursor_motion.deadline(), None);
+    }
+
+    #[test]
+    fn endpoint_change_does_not_animate_between_identical_pane_ids() {
+        let now = Instant::now();
+        let local = owner("one", Rect::new(0, 0, 20, 6));
+        let mut remote = local.clone();
+        remote.endpoint = endpoint::ClientEndpointId::Ssh(
+            endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+        );
+        let mut state = ClientState::test_new();
+        let mut output = Vec::new();
+        show_frame(&mut state, &mut output, Some(cursor(2)), Some(local), now);
+        output.clear();
+        show_patch(&mut state, &mut output, Some(cursor(14)), Some(remote), now);
+        assert_eq!(output, b"\x1b[3;15H");
+        assert_eq!(state.cursor_motion.deadline(), None);
+    }
+
+    #[test]
+    fn focus_loss_pane_change_hide_and_repaint_interrupt_motion() {
+        let now = Instant::now();
+        let first = owner("one", Rect::new(0, 0, 20, 6));
+        let second = owner("two", Rect::new(20, 0, 20, 6));
+        let mut state = ClientState::test_new();
+        let mut output = Vec::new();
+        show_frame(
+            &mut state,
+            &mut output,
+            Some(cursor(2)),
+            Some(first.clone()),
+            now,
+        );
+        show_patch(
+            &mut state,
+            &mut output,
+            Some(cursor(14)),
+            Some(first.clone()),
+            now,
+        );
+        output.clear();
+        state.reconcile_cursor_motion_to(&mut output, None).unwrap();
+        assert_eq!(output, b"\x1b[3;15H");
+        assert_eq!(state.cursor_motion.deadline(), None);
+
+        output.clear();
+        show_frame(
+            &mut state,
+            &mut output,
+            Some(cursor(25)),
+            Some(second.clone()),
+            now,
+        );
+        assert!(String::from_utf8_lossy(&output).contains("\x1b[3;26H"));
+        assert_eq!(state.cursor_motion.deadline(), None);
+        show_patch(
+            &mut state,
+            &mut output,
+            Some(cursor(35)),
+            Some(second.clone()),
+            now,
+        );
+        output.clear();
+        // A metadata-only patch after an overlay/focus interruption must still
+        // move the physical cursor off its intermediate position.
+        show_patch(&mut state, &mut output, Some(cursor(35)), None, now);
+        assert_eq!(output, b"\x1b[3;36H");
+        assert_eq!(state.cursor_motion.deadline(), None);
+        show_patch(
+            &mut state,
+            &mut output,
+            Some(cursor(25)),
+            Some(second.clone()),
+            now,
+        );
+        show_patch(
+            &mut state,
+            &mut output,
+            Some(cursor(35)),
+            Some(second.clone()),
+            now,
+        );
+        output.clear();
+        show_patch(&mut state, &mut output, None, None, now);
+        assert!(String::from_utf8_lossy(&output).contains("\x1b[?25l"));
+        assert_eq!(state.cursor_motion.deadline(), None);
+        output.clear();
+        state
+            .advance_cursor_motion_to(&mut output, now + Duration::from_millis(50))
+            .unwrap();
+        assert!(output.is_empty());
+
+        show_frame(
+            &mut state,
+            &mut output,
+            Some(cursor(25)),
+            Some(second.clone()),
+            now,
+        );
+        show_patch(
+            &mut state,
+            &mut output,
+            Some(cursor(35)),
+            Some(second.clone()),
+            now,
+        );
+        state.request_repaint();
+        output.clear();
+        show_frame(
+            &mut state,
+            &mut output,
+            Some(cursor(35)),
+            Some(second.clone()),
+            now,
+        );
+        assert!(String::from_utf8_lossy(&output).contains("\x1b[3;36H"));
+        assert_eq!(state.cursor_motion.deadline(), None);
+
+        show_patch(
+            &mut state,
+            &mut output,
+            Some(cursor(25)),
+            Some(second.clone()),
+            now,
+        );
+        let resized = crate::protocol::FrameData::from_ratatui_buffer(
+            &Buffer::empty(Rect::new(0, 0, 39, 6)),
+            Some(cursor(25)),
+        );
+        output.clear();
+        assert!(state.try_present_frame_with_owner_to(
+            &mut output,
+            resized.into(),
+            Some(second),
+            now,
+        ));
+        assert!(String::from_utf8_lossy(&output).contains("\x1b[3;26H"));
+        assert_eq!(state.cursor_motion.deadline(), None);
+    }
+
+    #[test]
+    fn output_failure_does_not_commit_the_target_or_leave_a_timer() {
+        struct Broken;
+        impl io::Write for Broken {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("broken terminal"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let now = Instant::now();
+        let owner = owner("one", Rect::new(0, 0, 20, 6));
+        let mut state = ClientState::test_new();
+        show_frame(
+            &mut state,
+            &mut Vec::new(),
+            Some(cursor(2)),
+            Some(owner.clone()),
+            now,
+        );
+        let result = state.present_surface_patch_to(
+            &mut Broken,
+            shell::ClientComposedSurfacePatch {
+                rows: Vec::new(),
+                cursor: Some(cursor(14)),
+            },
+            Some(owner),
+            now,
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            state.blit_encoder.retained_frame().unwrap().cursor,
+            Some(cursor(2))
+        );
+        assert_eq!(state.cursor_motion.deadline(), None);
     }
 }
 

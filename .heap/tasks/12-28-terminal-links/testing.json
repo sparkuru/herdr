@@ -1,0 +1,13 @@
+{
+  "history": [
+    {
+      "time": "2026-12-29T06:24:31.727709+00:00",
+      "task": "12-28-terminal-links",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "核对 relative-file-links 与 markdown-heading-links 验收及 hack4fun 162、168、29 项分轮记录。来源服务校验、相对图片、旧端反馈和 Markdown 预览已自动化覆盖，历史按当前 cwd。真实本地及 SSH 点击待用户交互验收。"
+    }
+  ]
+}

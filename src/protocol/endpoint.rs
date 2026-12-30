@@ -206,6 +206,7 @@ impl EndpointServerWelcome {
                     super::files::CAPABILITIES[1].into(),
                     super::files::CAPABILITIES[2].into(),
                     super::files::CAPABILITIES[3].into(),
+                    super::files::notes::CAPABILITY.into(),
                     super::files::PATH_CAPABILITY.into(),
                     super::files::COMMAND.into(),
                     super::files::DOWNLOAD.into(),
@@ -233,6 +234,12 @@ impl EndpointServerWelcome {
                 }
                 if super::files::edit::SUPPORTED {
                     capabilities.push(super::files::edit::CAPABILITY.into());
+                    if capabilities
+                        .iter()
+                        .any(|capability| capability == super::files::LINK_PREVIEW)
+                    {
+                        capabilities.push(super::files::LINK_EDIT.into());
+                    }
                 }
                 if crate::platform::workspace_files::CAN_RECEIVE {
                     capabilities.push(super::files::UPLOAD.into());
@@ -471,6 +478,7 @@ mod tests {
                 super::super::files::CAPABILITIES[1].to_string(),
                 super::super::files::CAPABILITIES[2].to_string(),
                 super::super::files::CAPABILITIES[3].to_string(),
+                super::super::files::notes::CAPABILITY.to_string(),
                 super::super::files::PATH_CAPABILITY.to_string(),
                 super::super::files::COMMAND.to_string(),
                 super::super::files::DOWNLOAD.to_string(),
@@ -498,6 +506,7 @@ mod tests {
             }
             if super::super::files::edit::SUPPORTED {
                 expected.push(super::super::files::edit::CAPABILITY.to_string());
+                expected.push(super::super::files::LINK_EDIT.to_string());
             }
             if crate::platform::workspace_files::CAN_RECEIVE {
                 expected.push(super::super::files::UPLOAD.to_string());

@@ -1,5 +1,5 @@
 //! Single-flight browsing and an independent stop-and-wait file transfer.
-mod edit;
+pub(super) mod edit;
 mod ownership;
 mod path_batch;
 mod recovery;

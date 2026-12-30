@@ -1,0 +1,275 @@
+{
+  "history": [
+    {
+      "time": "2026-12-29T08:22:41.713882+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "hack4fun 4972 基线通过，追加迁移服务端等342项分批通过（341+相关4项复测），文档7项、Clippy通过，未做真实交互。见 verification.md。"
+    },
+    {
+      "time": "2026-12-29T08:51:06.759354+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "lab-aio FIFO, notes, shutdown and handoff nextest in batches, UI architecture and clippy passed. Isolated restart only."
+    },
+    {
+      "time": "2026-12-29T10:23:24.483485+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "hack4fun Linux x86_64 isolated hako remote cargo nextest scoped runs and cargo clippy --all-targets, see verification.md"
+    },
+    {
+      "time": "2026-12-29T11:43:17.893206+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "panel29ui-first: just test-one notes_panel compilation E0624 title visibility and E0277 FrameCell bg comparisons; docs 7 and UI architecture 6 passed"
+    },
+    {
+      "time": "2026-12-29T11:50:03.865734+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "panel29ui-second: remote scoped nextest 20/21 passed, body.x=4 due to gutter, 74 pending; rustfmt pending, old toggle unused"
+    },
+    {
+      "time": "2026-12-29T11:53:53.170314+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "panel29ui-retest: remote Linux x86_64 95/95 notes, notes_panel and file_preview passed including corrected gutter; final bar changes pending"
+    },
+    {
+      "time": "2026-12-29T12:00:28.176910+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "panel29ui-lint during bar update: docs contract 7 pass, E0624 Ui::note_title from notes.rs"
+    },
+    {
+      "time": "2026-12-29T12:08:53.485629+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "panel29ui-final + ready, hack4fun Linux x86_64: 95/95 then 46/46 affected after append restore, just lint, UI architecture 6, docs 7, debug build; see verification.md"
+    },
+    {
+      "time": "2026-12-29T13:07:08.214519+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "panel30-initial in-progress cargo check --tests: reader shadow, dock closure lifetime, pending menu wiring. docs 7/7 and hot path 6/6 passed"
+    },
+    {
+      "time": "2026-12-29T13:20:56.437009+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "panel30-scope: intermediate integration check reported visibility, lifetime and borrowing errors, see .local/panel30-scope.log"
+    },
+    {
+      "time": "2026-12-29T13:31:47.802369+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "panel30-joined: 177/182. nested marker slicing panic, two test gesture/geometry errors, stale menu release, inconsistent background reference for divider. See .local/panel30-joined.log"
+    },
+    {
+      "time": "2026-12-29T13:37:34.726040+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "panel30-check: hack4fun Linux x86_64 184/184 scoped nextest, just lint, UI hot path 6, ctrl hover profile, cargo build; docs 7 panel30-initial"
+    },
+    {
+      "time": "2026-12-29T14:15:02.817269+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "failed",
+      "reason": "panel31-first intermediate build, unresolved overlays import, tests Popup Debug and MenuContext mismatch"
+    },
+    {
+      "time": "2026-12-29T14:28:09.702787+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "failed",
+      "reason": "panel31-joined 208/214 and lint, see log"
+    },
+    {
+      "time": "2026-12-29T14:41:40.532419+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "failed",
+      "reason": "panel31-routes compile Option.ok in notes_panel test"
+    },
+    {
+      "time": "2026-12-29T14:46:39.231375+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "failed",
+      "reason": "panel31-flows 221/222 narrow Save overflow, clippy items_after_test_module"
+    },
+    {
+      "time": "2026-12-29T14:53:11.976827+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "failed",
+      "reason": "panel31-check test import in notes/files.rs"
+    },
+    {
+      "time": "2026-12-29T14:59:35.802981+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "passed",
+      "reason": "panel31-verify hack4fun 224/224 scoped nextest, just lint, UI architecture 6, docs 7, Ctrl-hover profile and debug build"
+    },
+    {
+      "time": "2026-12-29T15:39:58.659895+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "passed",
+      "reason": "panel32-joined hack4fun 230/230 scoped nextest, just lint, UI architecture 6, Ctrl-hover profile, Linux debug build"
+    },
+    {
+      "time": "2026-12-29T16:36:36.122633+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "failed",
+      "reason": "panel33-first intermediate compile private note_file_ids, TabGroup Default"
+    },
+    {
+      "time": "2026-12-29T17:06:25.742677+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "failed",
+      "reason": "panel33-joined 234/238 edge reorientation, tab matches, compact labels, lint"
+    },
+    {
+      "time": "2026-12-29T17:19:32.188994+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "failed",
+      "reason": "panel33-check 237/238 tight tab assertion and unused test import"
+    },
+    {
+      "time": "2026-12-29T17:21:21.314985+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "failed",
+      "reason": "panel33-check 237/238 tight filename reservation, unused test import"
+    },
+    {
+      "time": "2026-12-29T17:23:54.049594+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "passed",
+      "reason": "panel33-verify hack4fun 238/238 scoped nextest, just lint, UI architecture 6, Ctrl-hover profile, Linux debug build; joined docs 7"
+    },
+    {
+      "time": "2026-12-30T01:28:19.871816+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "failed",
+      "reason": "panel34-first 239/240 Global 20 column header unnecessarily hides Save and Find, clippy and docs passed"
+    },
+    {
+      "time": "2026-12-30T01:32:21.155383+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "passed",
+      "reason": "panel34-verify hack4fun 241/241 scoped, just lint, UI architecture 6, Ctrl-hover profile, debug build; first docs 7"
+    },
+    {
+      "time": "2026-12-30T01:47:52.048298+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "failed",
+      "reason": "panel35-first 239/240 incorrect Zoom checkmark column expectation"
+    },
+    {
+      "time": "2026-12-30T01:49:56.203214+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "passed",
+      "reason": "panel35-first 239 passes + panel35-verify corrected Zoom test passed, identical binaries, lint, UI 6, docs 7, Linux debug build"
+    },
+    {
+      "time": "2026-12-30T02:09:53.776715+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "passed",
+      "reason": "panel36-first 247, UI 6, build, final 31, docs 7, lint"
+    },
+    {
+      "time": "2026-12-30T04:02:57.749612+00:00",
+      "task": "12-28-backlog-notes",
+      "revision": "16ca5b843f6a0e2f26c0d5412885f1b7fdf552be",
+      "policy": "normal",
+      "source": "task",
+      "result": "passed",
+      "reason": "ports38-tests2 lab-aio, 174/174 including three Panel hover cases, narrow and wide Edit, Markdown live preview, standalone reader"
+    }
+  ],
+  "override": "normal"
+}

@@ -450,6 +450,7 @@ impl ClientShellState {
             return true;
         }
         match self.overlay.as_mut() {
+            Some(ClientShellOverlay::Ports) => self.ports.insert(text),
             Some(ClientShellOverlay::Rename(rename)) => {
                 rename.input.insert(text);
                 true
@@ -477,6 +478,11 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         use crossterm::event::KeyModifiers;
+
+        if matches!(self.overlay, Some(ClientShellOverlay::Ports)) {
+            self.ports_key(key, outcome);
+            return;
+        }
 
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
             if matches!(
@@ -603,7 +609,7 @@ impl ClientShellState {
         if matches!(self.overlay, Some(ClientShellOverlay::ContextMenu(_))) {
             match key.code {
                 KeyCode::Esc => {
-                    self.overlay = None;
+                    self.dismiss_context_menu();
                     outcome.repaint = true;
                 }
                 KeyCode::Up => {
@@ -612,6 +618,22 @@ impl ClientShellState {
                 }
                 KeyCode::Down => {
                     self.move_context_menu_selection(1);
+                    outcome.repaint = true;
+                }
+                KeyCode::PageUp => {
+                    self.page_context_menu_selection(false);
+                    outcome.repaint = true;
+                }
+                KeyCode::PageDown => {
+                    self.page_context_menu_selection(true);
+                    outcome.repaint = true;
+                }
+                KeyCode::Home => {
+                    self.select_context_menu_edge(false);
+                    outcome.repaint = true;
+                }
+                KeyCode::End => {
+                    self.select_context_menu_edge(true);
                     outcome.repaint = true;
                 }
                 KeyCode::Enter => {
@@ -877,6 +899,28 @@ impl ClientShellState {
                     }
                 }
                 _ if text_character == Some('?') => self.overlay = None,
+                _ => {}
+            }
+            outcome.repaint = true;
+            return;
+        }
+
+        if let Some(ClientShellOverlay::ConfirmShutdown(confirm)) = self.overlay.as_mut() {
+            match key.code {
+                KeyCode::Esc => {
+                    self.overlay = None;
+                }
+                KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
+                    confirm.shutdown_selected = !confirm.shutdown_selected;
+                }
+                KeyCode::Enter
+                    if confirm.shutdown_selected && !self.hits.overlay_primary.is_empty() =>
+                {
+                    self.accept_shutdown_confirmation(outcome);
+                }
+                KeyCode::Enter if !confirm.shutdown_selected => {
+                    self.overlay = None;
+                }
                 _ => {}
             }
             outcome.repaint = true;

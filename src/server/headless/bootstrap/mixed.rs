@@ -1,7 +1,9 @@
 //! Destination-side helpers for a v3 mixed handoff import.
+#[cfg(herdr_pty_supervisor)]
 use super::*;
 use std::collections::{HashMap, HashSet};
 use std::io;
+#[cfg(herdr_pty_supervisor)]
 use std::time::{Duration, Instant};
 
 fn close_fds(fds: &mut Vec<std::os::fd::RawFd>) {

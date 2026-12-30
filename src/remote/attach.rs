@@ -55,6 +55,8 @@ const REMOTE_SERVER_SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(100
 #[cfg(test)]
 const CURRENT_PROTOCOL: u32 = crate::protocol::PROTOCOL_VERSION;
 const REMOTE_BINARY_ENV_VAR: &str = "HERDR_REMOTE_BINARY";
+// This is local client context, not part of the SSH or server protocol.
+const PORTS_SSH_IDENTITY_ENV_VAR: &str = "HERDR_PORTS_SSH_IDENTITY";
 const REMOTE_OUTPUT_READY_MARKER: &str = "herdr-remote-output-ready:1";
 const WINDOWS_REMOTE_PATH_MARKER: &str = "herdr-remote-path:1:";
 const WINDOWS_REMOTE_INSTALL_DIR_MARKER: &str = "herdr-remote-install-dir:1:";
@@ -126,6 +128,7 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
         remote.keybindings,
         &remote.target,
         &session_name,
+        remote.identity.as_deref(),
     )
 }
 
@@ -924,6 +927,7 @@ fn authentication_command_with_config(
     config: ManagedSshConfig,
 ) -> SshAuthenticationCommand {
     let mut command = Command::new("ssh");
+    command.env_remove(PORTS_SSH_IDENTITY_ENV_VAR);
     apply_managed_ssh_options(&mut command, Some(&config.options), false);
     command
         .env("SSH_ASKPASS_REQUIRE", "never")
@@ -1131,6 +1135,7 @@ impl RemoteSsh {
     #[cfg(unix)]
     fn shared_control_command(&self, options: &ManagedSshOptions, control: &Path) -> Command {
         let mut command = Command::new("ssh");
+        command.env_remove(PORTS_SSH_IDENTITY_ENV_VAR);
         command
             .arg("-C")
             .arg("-F")
@@ -1184,6 +1189,7 @@ impl RemoteSsh {
 
     fn base_command(&self) -> Command {
         let mut command = Command::new("ssh");
+        command.env_remove(PORTS_SSH_IDENTITY_ENV_VAR);
         apply_managed_ssh_options(&mut command, self.options(), self.noninteractive);
         apply_identity(&mut command, self.identity());
         command
@@ -1191,6 +1197,7 @@ impl RemoteSsh {
 
     fn scp_command(&self) -> Command {
         let mut command = Command::new("scp");
+        command.env_remove(PORTS_SSH_IDENTITY_ENV_VAR);
         apply_managed_scp_options(&mut command, self.options(), self.noninteractive);
         apply_identity(&mut command, self.identity());
         if self.noninteractive {
@@ -3888,6 +3895,7 @@ fn bridge_ssh_command(
     noninteractive: bool,
 ) -> Command {
     let mut command = Command::new("ssh");
+    command.env_remove(PORTS_SSH_IDENTITY_ENV_VAR);
     apply_managed_ssh_options(&mut command, ssh_options, noninteractive);
     if noninteractive {
         apply_noninteractive_ssh_options(&mut command);
@@ -4223,6 +4231,7 @@ fn run_client_process(
     keybindings: RemoteKeybindings,
     target: &str,
     session: &str,
+    identity: Option<&Path>,
 ) -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let mut command = Command::new(exe);
@@ -4234,6 +4243,7 @@ fn run_client_process(
         keybindings,
         target,
         session,
+        identity,
     )?;
     let status = command
         .stdin(Stdio::inherit())
@@ -4258,6 +4268,7 @@ fn configure_remote_client_environment(
     keybindings: RemoteKeybindings,
     target: &str,
     session: &str,
+    identity: Option<&Path>,
 ) -> io::Result<()> {
     let preference_identity =
         serde_json::to_string(&(target, session)).map_err(io::Error::other)?;
@@ -4269,6 +4280,10 @@ fn configure_remote_client_environment(
         .env(REMOTE_PREFERENCES_ENV_VAR, preference_identity)
         .env(REATTACH_COMMAND_ENV_VAR, reattach_command)
         .env(REMOTE_KEYBINDINGS_ENV_VAR, keybindings.as_str())
+        .env(
+            PORTS_SSH_IDENTITY_ENV_VAR,
+            identity.unwrap_or_else(|| Path::new("")),
+        )
         .env_remove(crate::api::SOCKET_PATH_ENV_VAR);
     Ok(())
 }
@@ -4479,6 +4494,7 @@ mod tests {
                 RemoteKeybindings::Local,
                 "dev",
                 "agents",
+                None,
             )
             .unwrap();
             let output = command.output().unwrap();
@@ -4495,6 +4511,101 @@ mod tests {
             );
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remote_ports_identity_cross_process_handoff() {
+        const STAGE: &str = "HERDR_TEST_PORTS_IDENTITY_STAGE";
+        const EXPECTED: &str = "HERDR_TEST_PORTS_IDENTITY_EXPECTED";
+        const TEST_NAME: &str =
+            "remote::attach::tests::remote_ports_identity_cross_process_handoff";
+
+        let run_child = |command: &mut Command| {
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "child failed: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "child test did not run: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+        };
+
+        match std::env::var(STAGE).as_deref() {
+            Ok("receiver") => {
+                let expected = std::env::var_os(EXPECTED).expect("expected identity");
+                let identity = std::env::var_os(PORTS_SSH_IDENTITY_ENV_VAR)
+                    .expect("identity context must be present, even without -i");
+                assert_eq!(identity, expected);
+                assert_eq!(
+                    std::env::var(REMOTE_PREFERENCES_ENV_VAR).unwrap(),
+                    r#"["dev","agents"]"#
+                );
+            }
+            Ok("launcher") => {
+                assert_eq!(
+                    std::env::var_os(PORTS_SSH_IDENTITY_ENV_VAR),
+                    Some("stale-identity".into())
+                );
+                let identities = vec![Some(PathBuf::from("keys/id 密钥 with spaces")), None];
+                #[cfg(unix)]
+                let identities = {
+                    use std::os::unix::ffi::OsStringExt;
+                    let mut identities = identities;
+                    identities.push(Some(PathBuf::from(std::ffi::OsString::from_vec(
+                        b"keys/id-\xff".to_vec(),
+                    ))));
+                    identities
+                };
+                for identity in identities {
+                    let mut command = Command::new(std::env::current_exe().unwrap());
+                    command
+                        .args(["--exact", TEST_NAME, "--nocapture"])
+                        .env(STAGE, "receiver")
+                        .env(
+                            EXPECTED,
+                            identity.as_deref().unwrap_or_else(|| Path::new("")),
+                        );
+                    configure_remote_client_environment(
+                        &mut command,
+                        Path::new("client.sock"),
+                        "herdr --remote dev",
+                        RemoteKeybindings::Local,
+                        "dev",
+                        "agents",
+                        identity.as_deref(),
+                    )
+                    .unwrap();
+                    run_child(&mut command);
+                }
+            }
+            _ => {
+                let mut command = Command::new(std::env::current_exe().unwrap());
+                command
+                    .args(["--exact", TEST_NAME, "--nocapture"])
+                    .env(STAGE, "launcher")
+                    .env(PORTS_SSH_IDENTITY_ENV_VAR, "stale-identity");
+                run_child(&mut command);
+            }
+        }
+    }
+
+    #[test]
+    fn remote_ssh_commands_do_not_inherit_ports_identity() {
+        let ssh = RemoteSsh::new("example".into(), false, "main".into());
+        for command in [
+            ssh.command(),
+            ssh.scp_command(),
+            bridge_ssh_command("example", "remote-client-bridge", None, None, true),
+        ] {
+            assert!(command
+                .get_envs()
+                .any(|(key, value)| key == PORTS_SSH_IDENTITY_ENV_VAR && value.is_none()));
+        }
     }
 
     fn decode_windows_command(command: &str) -> String {
@@ -4926,6 +5037,14 @@ mod tests {
             config.options.control_path,
             setup.options().unwrap().control_path
         );
+        let options = setup.options().unwrap();
+        let control_command = setup.shared_control_command(
+            options,
+            options.control_path.as_deref().expect("control path"),
+        );
+        assert!(control_command
+            .get_envs()
+            .any(|(key, value)| key == PORTS_SSH_IDENTITY_ENV_VAR && value.is_none()));
         let authentication = authentication_command_with_config("example", config);
         let command = &authentication.command;
         assert_eq!(command.get_program(), "ssh");
@@ -4950,6 +5069,9 @@ mod tests {
         assert!(env
             .iter()
             .any(|(key, value)| *key == std::ffi::OsStr::new("SSH_ASKPASS") && value.is_none()));
+        assert!(env.iter().any(|(key, value)| {
+            *key == std::ffi::OsStr::new(PORTS_SSH_IDENTITY_ENV_VAR) && value.is_none()
+        }));
     }
 
     #[test]
