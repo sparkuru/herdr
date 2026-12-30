@@ -1,0 +1,13 @@
+{
+  "history": [
+    {
+      "time": "2026-12-30T14:33:59.587546+00:00",
+      "task": "12-30-startup-handoff",
+      "revision": "642b35f2ded083c4c5d92d7b99a4a1c932b3d0eb",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "Implemented and verified as P3 of 12-30-windows-ports-handoff in 642b35f2. See its verification.md for scope, Linux direct/supervised/mixed launches and Windows concurrent launch, preservation and rollback. Reused existing evidence at user request."
+    }
+  ]
+}

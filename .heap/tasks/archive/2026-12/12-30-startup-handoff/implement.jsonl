@@ -1,0 +1,7 @@
+{"file": ".heap/spec/trellis-plus/index.md", "reason": "启动交接与兼容性约束 · index"}
+{"file": ".heap/spec/trellis-plus/development-principles.md", "reason": "启动交接与兼容性约束 · development-principles"}
+{"file": ".heap/spec/trellis-plus/development.md", "reason": "启动交接与兼容性约束 · development"}
+{"file": ".heap/spec/trellis-plus/architecture.md", "reason": "启动交接与兼容性约束 · architecture"}
+{"file": ".heap/spec/trellis-plus/native-uiux.md", "reason": "启动交接与兼容性约束 · native-uiux"}
+{"file": ".heap/spec/trellis-plus/remote-ssh.md", "reason": "启动交接与兼容性约束 · remote-ssh"}
+{"file": ".heap/spec/trellis-plus/fork-release.md", "reason": "启动交接与兼容性约束 · fork-release"}
