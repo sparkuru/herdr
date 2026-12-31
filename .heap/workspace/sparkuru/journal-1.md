@@ -1327,3 +1327,26 @@ Reproduced shared Codex daemon misrouting. Verified Linux foreground resume iden
 ### Status
 
 [OK] **Completed**
+
+
+## Session 49: Editor panes and unified native context menus
+<!-- heap-session: v=2 fp=be1d98256bde3c51 -->
+
+**Date**: 2026-12-31
+**Task**: Editor panes and unified native context menus
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Added editor panes, multi-file drops, live diffs, Notes improvements and shared context menus. Linux CI passed 5310 tests with 23 skipped. CoW benchmark environment limitation recorded.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7f2f7d21` | feat: add editor panes and unify native context menus |
+
+### Status
+
+[OK] **Completed**
