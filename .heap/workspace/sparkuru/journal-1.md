@@ -1350,3 +1350,26 @@ Added editor panes, multi-file drops, live diffs, Notes improvements and shared 
 ### Status
 
 [OK] **Completed**
+
+
+## Session 50: Herdr Stable 0082 release and live handoff
+<!-- heap-session: v=2 fp=4e75e786e2f725c6 -->
+
+**Date**: 2026-12-31
+**Task**: Herdr Stable 0082 release and live handoff
+**Package**: ghostty-vt
+**Branch**: `master`
+
+### Summary
+
+Published Stable 0082 from 39298f86 as Latest with 12 verified assets. Updated five installations and handed off seven active sessions. Linux retained all 32 terminal IDs and child PIDs. Windows remained stopped. Full check passed with 5310 tests and 23 skipped.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `39298f86` | chore: record journal |
+
+### Status
+
+[OK] **Completed**

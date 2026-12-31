@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 49
+- **Total Sessions**: 50
 - **Last Active**: 2026-12-31
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1352 | Active |
+| `journal-1.md` | ~1375 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 50 | 2026-12-31 | Herdr Stable 0082 release and live handoff | `39298f86` | `master` |
 | 49 | 2026-12-31 | Editor panes and unified native context menus | `7f2f7d21` | `master` |
 | 48 | 2026-12-30 | 完成 0080、0081 发布与任务归档 | `46eed866`, `642b35f2` | `master` |
 | 47 | 2026-12-29 | Preserve agent session identity across panes and restarts | `18849637` | `master` |
