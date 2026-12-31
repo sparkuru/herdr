@@ -1,0 +1,13 @@
+{
+  "history": [
+    {
+      "time": "2026-12-31T14:21:37.650662+00:00",
+      "task": "12-31-prepare-0082",
+      "revision": "39298f86775835f7c4a3b20afe55c27c9c3aaf4c",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "Final full just check 5310 passed, 23 skipped, release docs, cross builds, packaging, 12 digests and performance passed. See verification.md for initial failure and boundaries."
+    }
+  ]
+}
