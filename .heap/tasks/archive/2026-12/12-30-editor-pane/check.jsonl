@@ -1,0 +1,10 @@
+{"file": ".heap/spec/trellis-plus/index.md", "reason": "Editor Pane: index rules for layout, input, endpoint compatibility and verification"}
+{"file": ".heap/spec/trellis-plus/development-principles.md", "reason": "Editor Pane: development-principles rules for layout, input, endpoint compatibility and verification"}
+{"file": ".heap/spec/trellis-plus/development.md", "reason": "Editor Pane: development rules for layout, input, endpoint compatibility and verification"}
+{"file": ".heap/spec/trellis-plus/architecture.md", "reason": "Editor Pane: architecture rules for layout, input, endpoint compatibility and verification"}
+{"file": ".heap/spec/trellis-plus/native-uiux.md", "reason": "Editor Pane: native-uiux rules for layout, input, endpoint compatibility and verification"}
+{"file": ".heap/spec/trellis-plus/pane-graphics.md", "reason": "Editor Pane: pane-graphics rules for layout, input, endpoint compatibility and verification"}
+{"file": ".heap/spec/trellis-plus/remote-ssh.md", "reason": "Editor Pane: remote-ssh rules for layout, input, endpoint compatibility and verification"}
+{"file": ".heap/tasks/archive/2026-12/12-30-editor-pane/research/p1.md", "reason": "P1 geometry limits and client isolation evidence"}
+{"file": ".heap/tasks/archive/2026-12/12-30-editor-pane/research/layout.md", "reason": "P1 geometry limits and client isolation evidence"}
+{"file": ".heap/spec/trellis-plus/commit-policy.md", "reason": "User-approved local commits and task archive"}

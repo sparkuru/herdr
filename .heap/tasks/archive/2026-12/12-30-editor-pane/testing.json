@@ -1,0 +1,148 @@
+{
+  "history": [
+    {
+      "time": "2026-12-30T15:37:41.860951+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "Remote just test-one surface_layout initial integration compile: missing index_of and private confirming. Fix underway."
+    },
+    {
+      "time": "2026-12-30T15:44:50.156776+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "Remote interim ep2 missing focus hooks, ep3 10 passed then 4x2 drop fixture failure, ep4 clippy warnings. Fixed, verifying new integrated snapshot."
+    },
+    {
+      "time": "2026-12-30T15:55:28.014469+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "ep5 just test: 438 passed, machine_setup old install upload prompt timed out with debug symbols. Retry with CARGO_PROFILE_TEST_DEBUG=0 as in 0080."
+    },
+    {
+      "time": "2026-12-30T15:57:49.751171+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "ep6 lint passed, 225/227 focused tests passed. Preserve the truncation marker at 14 columns and send full click in dock fixture. Verification pending."
+    },
+    {
+      "time": "2026-12-30T16:25:44.633878+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "5273/5274 passed; stale generated schema only. Maintenance, architecture, assets, docs passed. Render benchmark 7/8, no CoW for native file retention."
+    },
+    {
+      "time": "2026-12-30T16:26:16.242035+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "Linux lint and all 5274 selected tests including regenerated schema retest, maintenance, UI, assets, docs, isolated nested PTY passed. Separate CoW benchmark limitation in verification.md."
+    },
+    {
+      "time": "2026-12-31T08:17:08.699432+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "Intermediate Linux 4 GiB SIGKILL then 9 GiB nextest 19 client failures of 5274, followed by 2 split failures in client filter. See verification.md."
+    },
+    {
+      "time": "2026-12-31T08:17:08.776356+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "All previous failures covered by 1317 passing client tests. Later focused runs 137/137 and 131/131, Linux fmt, clippy, maintenance, docs, UI and integrations passed. See verification.md."
+    },
+    {
+      "time": "2026-12-31T08:23:22.775065+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "bench-render-scale 7/8, native_file_render_scale_profile requires CoW source retention unavailable on builder. Functional checks passed separately."
+    },
+    {
+      "time": "2026-12-31T08:43:18.896603+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "Intermediate focused 50/51 header palette mismatch. Integrated rerun pending remote source transfer approval."
+    },
+    {
+      "time": "2026-12-31T08:49:01.188620+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "hack4fun: 1324/1325 client tests then corrected file_append newline expectation and passed remaining 1/1. fmt, UI architecture, docs, Clippy and test-profile build passed. Preview db614e602534 SHA verified. Physical drag and native organization probe not run."
+    },
+    {
+      "time": "2026-12-31T09:06:01.027885+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "Third pass hack4fun r3end 1329/1329 client, fmt, UI architecture, docs, Clippy, Linux build and preview SHA cd659b9d4bf9 verified."
+    },
+    {
+      "time": "2026-12-31T09:21:18.959794+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "Path drops: 1336 client passed, 3 Notes final tests passed, fmt, UI architecture, docs, Clippy and Linux preview build verified ed0113c44ffe."
+    },
+    {
+      "time": "2026-12-31T09:41:53.990463+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "failed",
+      "reason": "Menu verification blocked before sync by unexpected host lab-aio, expected hack4fun. No tests run."
+    },
+    {
+      "time": "2026-12-31T10:30:14.441268+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "Native menus 1344 passed + corrected path test passed on rerun. fmt, architecture, docs, Clippy, Linux build, verified preview e76636d30998 and both status checks."
+    },
+    {
+      "time": "2026-12-31T10:42:18.559852+00:00",
+      "task": "12-30-editor-pane",
+      "revision": "f9d79eaa257f0d5f7ab0a934a3a42b8131fa6e69",
+      "policy": "normal",
+      "source": "project",
+      "result": "passed",
+      "reason": "Final lab-aio Linux x86_64 just ci-tests 5310 passed, 23 skipped, maintenance, UI architecture and integration assets passed. Prior fmt, Clippy and docs passed. Windows excluded by fork policy."
+    }
+  ]
+}
