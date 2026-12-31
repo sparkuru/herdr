@@ -593,6 +593,14 @@ fn handle_request(
         );
     }
 
+    if matches!(&request.method, Method::SurfaceLayoutV1(_)) {
+        return error_response_json(
+            request.id,
+            "connection_local_only",
+            "surface.layout.v1 requires a client shell endpoint".into(),
+        );
+    }
+
     if matches!(&request.method, Method::ServerStopV1(_)) {
         return error_response_json(
             request.id,

@@ -7,6 +7,7 @@ use super::super::file_preview::{FilePreview, Intent};
 use super::super::render::{render_native_context_menu, NativeContextMenuRow};
 use super::super::{ClientShellInput, ClientShellState};
 use crate::app::state::Palette;
+use crate::client::endpoint::ClientEndpointId;
 use crate::protocol::files::notes::{Command, Scope};
 use crate::protocol::{CellData, FrameData};
 use crate::raw_input::RawInputEvent;
@@ -365,6 +366,10 @@ struct Hits {
     area: Rect,
     content: Rect,
     bodies: Vec<(TabGroup, Rect)>,
+    note_scopes: Vec<(TabGroup, Scope)>,
+    endpoint: Option<ClientEndpointId>,
+    generation: Option<u64>,
+    boot: Option<String>,
     headers: Vec<(TabGroup, Rect)>,
     dividers: Vec<tree::Divider>,
     tabs: Vec<TabHit>,
@@ -377,6 +382,25 @@ struct Hits {
     dialog_scroll: usize,
     dialog_capacity: usize,
     overlay: Option<Rect>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::client::shell) struct NotePathDrop {
+    endpoint: ClientEndpointId,
+    generation: Option<u64>,
+    boot: Option<String>,
+    group: TabGroup,
+    kind: ScopeKind,
+    scope: Scope,
+    area: Rect,
+    point: (u16, u16),
+    offset: usize,
+}
+
+impl NotePathDrop {
+    pub(in crate::client::shell) fn area(&self) -> Rect {
+        self.area
+    }
 }
 
 impl Hits {
@@ -470,6 +494,7 @@ struct DrawState<'a> {
 struct PaneState {
     group: TabGroup,
     body: Rect,
+    tab_strip: Rect,
     slot: Slot,
     tabs: Vec<Slot>,
     scope: Option<Scope>,
@@ -738,25 +763,54 @@ fn scope_tab_style(
     workspace_color: Option<Color>,
 ) -> Style {
     let base = Style::default().fg(palette.text).bg(palette.panel_bg);
-    let tone = scope_color(kind, palette, workspace_color);
     if selected {
+        let tone = if kind == ScopeKind::Tab {
+            palette.accent
+        } else {
+            scope_color(kind, palette, workspace_color)
+        };
         let foreground = super::super::space_colors::protect_foreground(
             palette.accent_foreground(),
             Some(tone),
             4.5,
         );
-        return base.fg(foreground).bg(tone).add_modifier(Modifier::BOLD);
+        let style = base.fg(foreground).bg(tone).add_modifier(Modifier::BOLD);
+        return if hovered {
+            style.add_modifier(Modifier::UNDERLINED)
+        } else {
+            style
+        };
     }
     let background = if hovered {
-        palette.active_row_bg
+        tab_hover_background(palette)
     } else {
-        palette.panel_bg
+        tab_rest_background(palette)
     };
-    let style = base.fg(scope_ink(kind, palette, workspace_color, background));
+    let style = base
+        .bg(background)
+        .fg(scope_ink(kind, palette, workspace_color, background));
     if hovered {
         style.bg(background).add_modifier(Modifier::BOLD)
     } else {
         style
+    }
+}
+
+fn tab_hover_background(palette: &Palette) -> Color {
+    if palette.active_row_bg == tab_rest_background(palette) {
+        palette.surface1
+    } else {
+        palette.active_row_bg
+    }
+}
+
+fn tab_rest_background(palette: &Palette) -> Color {
+    if palette.surface0 != palette.panel_bg {
+        palette.surface0
+    } else if palette.active_row_bg != palette.panel_bg {
+        palette.active_row_bg
+    } else {
+        palette.surface1
     }
 }
 
@@ -795,7 +849,12 @@ fn draw_group_tabs(
         .add_modifier(Modifier::BOLD);
     let local = local_rect(area, rect);
     fill_rect(buffer, local, base);
-    hits.headers.push((group, rect));
+    let header = hits
+        .bodies
+        .iter()
+        .find(|(id, _)| *id == group)
+        .map_or(rect, |(_, body)| Rect::new(rect.x, rect.y, body.width, 1));
+    hits.headers.push((group, header));
     let tabs_right = rect.right();
 
     let selected_scope = match selected_slot {
@@ -813,14 +872,23 @@ fn draw_group_tabs(
             Slot::File(_) => None,
         })
         .collect::<Vec<_>>();
-    let labels = scope_tab_labels(
-        tabs_right.saturating_sub(rect.x),
-        selected_scope,
-        &scopes,
-        file_count,
-    );
+    let count = tabs.len() as u16;
+    let gap = u16::from(file_count == 0 && count > 1 && rect.width >= count.saturating_mul(2) - 1);
+    let available = rect.width.saturating_sub(gap * count.saturating_sub(1));
+    let labels = scope_tab_labels(available, selected_scope, &scopes, file_count);
+    let extra = if file_count == 0 {
+        available.saturating_sub(
+            scopes
+                .iter()
+                .filter_map(|kind| scope_tab_label(*kind, labels))
+                .map(text_width)
+                .sum(),
+        )
+    } else {
+        0
+    };
     let mut x = rect.x;
-    for slot in tabs {
+    for (index, slot) in tabs.iter().enumerate() {
         if x >= tabs_right {
             break;
         }
@@ -829,29 +897,35 @@ fn draw_group_tabs(
                 let Some(label) = scope_tab_label(kind, labels) else {
                     continue;
                 };
-                let width = text_width(label);
+                let padding = extra / count + u16::from((index as u16) < extra % count);
+                let width = text_width(label) + padding;
                 if width == 0 || x.saturating_add(width) > tabs_right {
                     continue;
                 }
                 let tab_rect = Rect::new(x, rect.y, width, 1);
                 let is_selected = selected_slot == *slot;
                 let is_hovered = hover_tab == Some((group, *slot));
-                let style = scope_tab_style(
-                    kind,
-                    is_selected,
-                    is_hovered && !is_selected,
-                    palette,
-                    workspace_color,
-                );
+                let style =
+                    scope_tab_style(kind, is_selected, is_hovered, palette, workspace_color);
                 let tab_local = local_rect(area, tab_rect);
                 fill_rect(buffer, tab_local, style);
-                write_text(buffer, tab_local.x, tab_local.y, width, label, style);
+                write_text(
+                    buffer,
+                    tab_local.x + padding / 2,
+                    tab_local.y,
+                    text_width(label),
+                    label,
+                    style,
+                );
                 hits.tabs.push(TabHit {
                     rect: tab_rect,
                     kind,
                     group,
                 });
                 x = x.saturating_add(width);
+                if index + 1 < tabs.len() {
+                    x = x.saturating_add(gap);
+                }
             }
             Slot::File(index) => {
                 let Some(title) = file_titles.get(index) else {
@@ -875,15 +949,19 @@ fn draw_group_tabs(
                 }
                 let tab_rect = Rect::new(x, rect.y, width, 1);
                 let is_selected = selected_slot == *slot;
-                let is_hovered = hover_tab == Some((group, *slot)) && !is_selected;
+                let is_hovered = hover_tab == Some((group, *slot));
                 let style = if is_selected {
-                    selected
+                    if is_hovered {
+                        selected.add_modifier(Modifier::UNDERLINED)
+                    } else {
+                        selected
+                    }
                 } else if is_hovered {
                     base.fg(palette.text)
-                        .bg(palette.active_row_bg)
+                        .bg(tab_hover_background(palette))
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    base.fg(palette.overlay1)
+                    base.fg(palette.overlay1).bg(tab_rest_background(palette))
                 };
                 let tab_local = local_rect(area, tab_rect);
                 fill_rect(buffer, tab_local, style);
@@ -1656,6 +1734,115 @@ impl ClientShellState {
         }
     }
 
+    // Resolve the scope without changing selection while a drag is hovering.
+    fn note_scope_for_drop(&self, kind: ScopeKind) -> Option<Scope> {
+        if kind == ScopeKind::Global {
+            return Some(Scope::Global);
+        }
+        let snapshot = self.snapshot.as_deref()?;
+        let (target, focused) = match kind {
+            ScopeKind::Workspace => (
+                self.notes.ui.workspace_target.as_ref(),
+                snapshot.focused_workspace_id.as_ref(),
+            ),
+            ScopeKind::Tab => (
+                self.notes.ui.tab_target.as_ref(),
+                snapshot.focused_tab_id.as_ref(),
+            ),
+            ScopeKind::Global => return Some(Scope::Global),
+        };
+        let id = match target {
+            Some(target)
+                if target.endpoint == self.active_endpoint_id
+                    && target.observed_focus.as_ref() == focused =>
+            {
+                &target.id
+            }
+            _ => focused?,
+        };
+        let scope = match kind {
+            ScopeKind::Workspace => Scope::Workspace(id.clone()),
+            ScopeKind::Tab => Scope::Tab(id.clone()),
+            ScopeKind::Global => Scope::Global,
+        };
+        self.note_scope_exists(&scope).then_some(scope)
+    }
+
+    pub(in crate::client::shell) fn note_path_drop(
+        &self,
+        point: (u16, u16),
+    ) -> Option<NotePathDrop> {
+        let ui = &self.notes.ui;
+        let (group, area) = ui.hits.body_at(point)?;
+        let (cols, rows) = self.last_composed_size?;
+        if !self.notes.visible
+            || self.file_preview.is_some()
+            || self.overlay.is_some()
+            || self.note_modal_active()
+            || self.layout(cols, rows).notes != ui.hits.area
+            || self.notes.endpoint.as_ref() != Some(&self.active_endpoint_id)
+            || ui.hits.endpoint.as_ref() != Some(&self.active_endpoint_id)
+            || ui.hits.generation != self.active_snapshot_generation
+            || ui.hits.boot.as_deref()
+                != self
+                    .snapshot
+                    .as_deref()
+                    .map(|snapshot| snapshot.boot_id.as_str())
+        {
+            return None;
+        }
+        let Slot::Note(kind) = ui.selected(group)? else {
+            return None;
+        };
+        let scope = self.note_scope_for_drop(kind)?;
+        if !ui
+            .hits
+            .note_scopes
+            .iter()
+            .any(|(drawn_group, drawn_scope)| *drawn_group == group && drawn_scope == &scope)
+        {
+            return None;
+        }
+        let editor = &self.notes.session.docs.get(&scope)?.editor;
+        let offset = editor.path_drop_offset(area, point)?;
+        Some(NotePathDrop {
+            endpoint: self.active_endpoint_id.clone(),
+            generation: self.active_snapshot_generation,
+            boot: ui.hits.boot.clone(),
+            group,
+            kind,
+            scope,
+            area,
+            point,
+            offset,
+        })
+    }
+
+    pub(in crate::client::shell) fn insert_note_paths(
+        &mut self,
+        target: NotePathDrop,
+        text: &str,
+    ) -> bool {
+        if self.note_path_drop(target.point).as_ref() != Some(&target) {
+            return false;
+        }
+        if !self
+            .notes
+            .editor(&target.scope)
+            .is_some_and(|editor| editor.insert_paths_at(target.offset, text))
+        {
+            return false;
+        }
+        self.note_focus_group(target.group);
+        self.notes
+            .ui
+            .select_group_slot(target.group, Slot::Note(target.kind));
+        self.notes.focused = true;
+        self.ports.focused = false;
+        self.note_changed(&target.scope);
+        true
+    }
+
     fn note_set_panel_view(&mut self, slot: Slot, focused: bool, split: bool) {
         let focused = self.notes.focused && focused;
         match slot {
@@ -1806,16 +1993,23 @@ impl ClientShellState {
         )
     }
 
+    fn note_focus_group(&mut self, group: TabGroup) {
+        if self.notes.ui.focus != group {
+            self.notes.flush_scheduled_notes();
+            self.notes.ui.focus = group;
+        }
+    }
+
     fn note_menu_target_at(&mut self, point: (u16, u16)) -> Option<MenuTarget> {
         if let Some(hit) = self.note_tab_hit(point) {
-            self.notes.ui.focus = hit.group;
+            self.note_focus_group(hit.group);
             return Some(MenuTarget::Scope(hit.kind));
         }
         if let Some((index, id, _, group)) = self.note_file_tab_hit(point) {
             if self.notes.files.id_at(&self.active_endpoint_id, index) != Some(id) {
                 return None;
             }
-            self.notes.ui.focus = group;
+            self.note_focus_group(group);
             return Some(MenuTarget::FileBody {
                 kind: self.notes.ui.active,
                 index,
@@ -1830,7 +2024,7 @@ impl ClientShellState {
             .iter()
             .find(|(_, rect)| v_contains(*rect, point))
         {
-            self.notes.ui.focus = group;
+            self.note_focus_group(group);
             return match self.notes.ui.selected(group)? {
                 Slot::Note(_) => Some(MenuTarget::More),
                 Slot::File(index) => {
@@ -1840,7 +2034,7 @@ impl ClientShellState {
             };
         }
         let (group, _) = self.notes.ui.hits.body_at(point)?;
-        self.notes.ui.focus = group;
+        self.note_focus_group(group);
         let slot = self.notes.ui.selected(group)?;
         self.note_menu_target_for_slot(slot)
     }
@@ -1995,25 +2189,32 @@ impl ClientShellState {
 
     fn note_write_clipboard(&mut self, text: &str) -> bool {
         #[cfg(not(test))]
-        {
-            crate::selection::write_osc52_bytes(text.as_bytes())
-        }
+        let copied = { crate::selection::write_osc52_bytes(text.as_bytes()) };
         #[cfg(test)]
-        {
+        let copied = {
             self.reader_route.clipboard = Some(text.to_owned());
             true
+        };
+        if copied {
+            self.reader_route.copied_file_paths = None;
         }
+        copied
     }
 
     fn note_read_clipboard(&mut self) -> Option<String> {
-        #[cfg(not(test))]
-        {
-            crate::platform::read_clipboard_text()
+        let host = self.host_clipboard_text();
+        if let Some(paths) = self.copied_file_paths() {
+            let stale = self
+                .reader_route
+                .copied_file_paths
+                .as_ref()
+                .and_then(|copy| copy.stale_clipboard);
+            if host.is_none() || host.as_deref().map(Self::clipboard_fingerprint) == stale {
+                return Some(paths.to_owned());
+            }
         }
-        #[cfg(test)]
-        {
-            self.reader_route.clipboard.clone()
-        }
+        self.reader_route.copied_file_paths = None;
+        host
     }
 
     fn note_editor_text(&mut self, scope: &Scope) -> Option<String> {
@@ -2195,6 +2396,9 @@ impl ClientShellState {
         let file_ids = self.note_file_ids(titles.len());
         self.notes.ui.ensure_group_tabs(&file_ids);
         let slot = Slot::Note(kind);
+        if self.note_focused_slot() != Some(slot) {
+            self.notes.flush_scheduled_notes();
+        }
         let group = preferred_group
             .or_else(|| self.notes.ui.group_for_slot(slot, &file_ids))
             .unwrap_or(self.notes.ui.focus);
@@ -2549,7 +2753,20 @@ impl ClientShellState {
         self.notes.ui.dialog_scope = None;
     }
 
-    fn note_close_panel(&mut self, outcome: &mut ClientShellInput) {
+    pub(in crate::client::shell) fn toggle_notes_panel(&mut self, outcome: &mut ClientShellInput) {
+        if self.notes.visible {
+            self.note_close_panel(outcome);
+        } else if self.endpoint_is_online(&self.active_endpoint_id) {
+            let scope = match self.note_focused_slot() {
+                Some(Slot::Note(kind)) => self.note_scope_for(kind).unwrap_or(Scope::Global),
+                _ => Scope::Global,
+            };
+            self.open_note_scope(scope, outcome);
+        }
+    }
+
+    pub(in crate::client::shell) fn note_close_panel(&mut self, outcome: &mut ClientShellInput) {
+        self.notes.flush_scheduled_notes();
         let previous = self.current_notes_layout();
         self.notes.visible = false;
         self.notes.focused = false;
@@ -2778,19 +2995,26 @@ impl ClientShellState {
                     self.note_close_menu();
                     outcome.repaint = true;
                 }
-                KeyCode::Up if key.kind != KeyEventKind::Release => {
-                    let len = menu_action_count(&actions);
-                    if len > 0 {
-                        self.notes.ui.menu_selected = (self.notes.ui.menu_selected + len - 1) % len;
-                        outcome.repaint = true;
-                    }
-                }
-                KeyCode::Down if key.kind != KeyEventKind::Release => {
-                    let len = menu_action_count(&actions);
-                    if len > 0 {
-                        self.notes.ui.menu_selected = (self.notes.ui.menu_selected + 1) % len;
-                        outcome.repaint = true;
-                    }
+                KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+                    if key.kind != KeyEventKind::Release =>
+                {
+                    let last = menu_action_count(&actions).saturating_sub(1);
+                    let page = self.notes.ui.hits.menu_rows.len().saturating_sub(1).max(1);
+                    let selected = self.notes.ui.menu_selected;
+                    self.notes.ui.menu_selected = match key.code {
+                        KeyCode::Up => selected.saturating_sub(1),
+                        KeyCode::Down => selected.saturating_add(1).min(last),
+                        KeyCode::Home => 0,
+                        KeyCode::End => last,
+                        KeyCode::PageUp => selected.saturating_sub(page),
+                        _ => selected.saturating_add(page).min(last),
+                    };
+                    outcome.repaint = true;
                 }
                 KeyCode::Left if key.kind != KeyEventKind::Release => {
                     let _ = self.note_return_to_parent_menu(outcome);
@@ -2839,6 +3063,20 @@ impl ClientShellState {
             outcome.repaint = true;
             return true;
         }
+        // Some macOS terminals forward Command shortcuts instead of handling
+        // them as host menu commands. Keep these scoped to the focused note.
+        if key.modifiers.difference(KeyModifiers::SHIFT) == KeyModifiers::SUPER
+            && key.generated_text.as_deref().is_none_or(str::is_empty)
+            && matches!(key.code, KeyCode::Char('a' | 'A' | 'v' | 'V'))
+        {
+            let mapped = crate::input::TerminalKey::new(
+                key.code,
+                KeyModifiers::CONTROL | (key.modifiers & KeyModifiers::SHIFT),
+            )
+            .with_kind(key.kind);
+            self.note_editor_key(&scope, &mapped, outcome);
+            return true;
+        }
         self.note_editor_key(&scope, key, outcome);
         outcome.repaint = true;
         self.notes.focused
@@ -2850,6 +3088,9 @@ impl ClientShellState {
         text: &str,
         outcome: &mut ClientShellInput,
     ) -> bool {
+        if matches!(event, RawInputEvent::Paste(_)) {
+            self.reader_route.copied_file_paths = None;
+        }
         if self.notes.ui.menu || self.notes.conflict.is_some() || self.note_dialog_active() {
             return true;
         }
@@ -3128,23 +3369,19 @@ impl ClientShellState {
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
             ) {
                 let len = menu_action_count(&self.note_menu_actions());
-                if len > 0 {
+                if len > self.notes.ui.hits.menu_rows.len() {
                     self.notes.ui.menu_selected = if mouse.kind == MouseEventKind::ScrollUp {
-                        self.notes.ui.menu_selected.saturating_sub(1)
+                        self.notes.ui.menu_selected.saturating_sub(3)
                     } else {
-                        self.notes.ui.menu_selected.saturating_add(1).min(len - 1)
+                        self.notes.ui.menu_selected.saturating_add(3).min(len - 1)
                     };
                     outcome.repaint = true;
                 }
                 return true;
             }
             if mouse.kind == MouseEventKind::Down(MouseButton::Right) {
-                if let Some(target) = self.note_menu_target_at(point) {
-                    self.note_open_menu(target, Some(point));
-                } else {
-                    self.note_close_menu();
-                    self.notes.ui.menu_release_pending = true;
-                }
+                self.note_close_menu();
+                self.notes.ui.menu_release_pending = true;
                 outcome.repaint = true;
                 return true;
             }
@@ -3216,7 +3453,7 @@ impl ClientShellState {
         if let Some((group, body)) = self.notes.ui.hits.body_at(point) {
             if let Some(slot) = self.notes.ui.selected(group) {
                 if is_left_down {
-                    self.notes.ui.focus = group;
+                    self.note_focus_group(group);
                 }
                 self.note_route_pane_mouse(slot, body, mouse, outcome);
             }
@@ -3275,20 +3512,19 @@ impl ClientShellState {
         hits.content = geometry.content;
         hits.bodies
             .extend(panes.iter().map(|pane| (pane.group, pane.body)));
+        hits.note_scopes.extend(
+            panes
+                .iter()
+                .filter_map(|pane| pane.scope.clone().map(|scope| (pane.group, scope))),
+        );
 
         let header = local_rect(area, geometry.header);
         fill_rect(buffer, header, base);
         for pane in panes {
-            let rect = Rect::new(
-                pane.body.x,
-                pane.body.y.saturating_sub(1),
-                pane.body.width,
-                1,
-            );
             draw_group_tabs(
                 buffer,
                 area,
-                rect,
+                pane.tab_strip,
                 GroupTabSelection {
                     group: pane.group,
                     tabs: &pane.tabs,
@@ -3845,6 +4081,9 @@ impl ClientShellState {
 
     pub(crate) fn note_open(&mut self, scope: Scope) {
         self.bind_notes();
+        if self.notes.visible {
+            self.notes.flush_scheduled_notes();
+        }
         let kind = match &scope {
             Scope::Global => ScopeKind::Global,
             Scope::Workspace(id) => {
@@ -3951,10 +4190,12 @@ impl ClientShellState {
         let file_titles = self.note_file_titles();
         let file_ids = self.note_file_ids(file_titles.len());
         self.notes.ui.ensure_group_tabs(&file_ids);
-        let geometry = compute_geometry(
-            area,
-            !self.notes.status.is_empty() || self.notes.ui.feedback.is_some(),
-        );
+        let status = match self.notes.status.as_str() {
+            "Saved" | "Saving…" | "Unsaved changes" => String::new(),
+            _ => self.notes.status.clone(),
+        };
+        let geometry =
+            compute_geometry(area, !status.is_empty() || self.notes.ui.feedback.is_some());
         let focused = self.note_focused_slot();
         let layout = self
             .notes
@@ -3985,16 +4226,46 @@ impl ClientShellState {
                 self.note_load_named(scope);
             }
             self.note_set_panel_scope_title(slot, split_visible);
-            let ready = scope
-                .as_ref()
-                .is_some_and(|scope| self.notes.editor(scope).is_some());
+            let tabs = self.notes.ui.group_slots(group, &file_ids);
+            let mut tab_strip = Rect::new(body.x, body.y.saturating_sub(1), body.width, 1);
+            let mut body = body;
+            let mut ready = false;
+            if let Some(scope) = scope.as_ref() {
+                let pending = self.notes.session.sync.has_pending_write(scope);
+                if let Some(doc) = self.notes.session.docs.get_mut(scope) {
+                    ready = true;
+                    let shared = tabs.iter().all(|tab| matches!(tab, Slot::Note(_)));
+                    let label = if pending {
+                        "Saving…"
+                    } else if doc.dirty
+                        && doc.save_deadline.is_none()
+                        && self.notes.status.starts_with("Save failed:")
+                    {
+                        "Retry"
+                    } else if !doc.loaded
+                        || doc.dirty
+                        || doc.conflict.is_some()
+                        || !doc.pending_append.is_empty()
+                    {
+                        "Save"
+                    } else {
+                        "Saved"
+                    };
+                    doc.editor.set_note_toolbar(shared.then_some(label));
+                    if shared {
+                        tab_strip.width = FilePreview::note_tabs_width(body.width);
+                        body = body.union(tab_strip);
+                    }
+                }
+            }
             panes.push(PaneState {
                 group,
                 body,
+                tab_strip,
                 slot,
                 scope,
                 ready,
-                tabs: self.notes.ui.group_slots(group, &file_ids),
+                tabs,
             });
         }
         let visible_slots: Vec<_> = panes.iter().map(|pane| pane.slot).collect();
@@ -4013,22 +4284,6 @@ impl ClientShellState {
             ))
         });
         let palette = self.config.palette.clone();
-        let focused_scope = panes
-            .iter()
-            .find(|pane| Some(pane.slot) == focused)
-            .and_then(|pane| pane.scope.as_ref());
-        let status = if self.notes.status == "Saved"
-            && focused_scope.is_some_and(|scope| {
-                self.notes
-                    .session
-                    .docs
-                    .get(scope)
-                    .is_some_and(super::document_unsynced)
-            }) {
-            "Unsaved changes".to_owned()
-        } else {
-            self.notes.status.clone()
-        };
         let feedback = self.notes.ui.feedback.clone();
         let zoom = self.notes.zoom;
         let conflict = self.notes.conflict.clone();
@@ -4095,6 +4350,12 @@ impl ClientShellState {
         let mut buffer = Buffer::empty(Rect::new(0, 0, area.width, area.height));
         let mut hits = Hits {
             dividers: layout.dividers,
+            endpoint: Some(self.active_endpoint_id.clone()),
+            generation: self.active_snapshot_generation,
+            boot: self
+                .snapshot
+                .as_deref()
+                .map(|snapshot| snapshot.boot_id.clone()),
             ..Hits::default()
         };
         let draw_state = DrawState {
@@ -4149,12 +4410,28 @@ impl ClientShellState {
         copy_buffer_to_frame(frame, &buffer, area);
 
         // Draw the focused editor last so it owns the cursor.
+        let mut note_cursor = None;
         for pane in panes
             .iter()
             .filter(|pane| Some(pane.slot) != focused)
             .chain(panes.iter().filter(|pane| Some(pane.slot) == focused))
         {
             self.note_draw_slot(pane.slot, pane.scope.as_ref(), frame, pane.body, &palette);
+            if self.notes.focused
+                && Some(pane.slot) == focused
+                && !self.notes.ui.menu
+                && overlay_rect.is_none()
+            {
+                if let Some(scope) = pane.scope.as_ref() {
+                    note_cursor = self
+                        .notes
+                        .editor(scope)
+                        .and_then(|editor| editor.note_ime_cursor(pane.body));
+                }
+            }
+            if pane.body.y == pane.tab_strip.y {
+                copy_buffer_region(frame, &buffer, area, pane.tab_strip);
+            }
         }
         if let Some(preview) = self.notes.ui.drop_preview {
             split::copy_drop_preview(frame, &buffer, area, preview);
@@ -4163,7 +4440,7 @@ impl ClientShellState {
             copy_buffer_region(frame, &buffer, area, rect);
         }
         if self.notes.focused {
-            frame.cursor = None;
+            frame.cursor = note_cursor;
         } else {
             frame.cursor = saved_cursor;
         }
@@ -5399,7 +5676,7 @@ mod tests {
         let hits = &shell.notes.ui.hits;
         assert_eq!(hits.bodies[0].1.height, top_height);
         assert_eq!(hits.bodies[2].1, preview.rect);
-        assert_eq!(preview.rect.height, hits.content.height);
+        assert_eq!(preview.rect.height, hits.content.height + 1);
         assert_eq!(hits.bodies[0].1.right(), hits.bodies[1].1.right());
         assert_eq!(shell.note_focused_slot(), Some(workspace));
         shell.note_close_slot_view(tab, &mut outcome);

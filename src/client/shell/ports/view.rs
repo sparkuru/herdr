@@ -1,3 +1,4 @@
+use super::super::render::{render_native_context_menu, NativeContextMenuRow};
 use super::*;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -428,10 +429,10 @@ pub(super) fn message_lines(message: &str, width: u16) -> Option<Vec<String>> {
     Some(lines)
 }
 
-fn menu_lines(ports: &Ports, target: &MenuTarget) -> Vec<Option<(usize, MenuAction)>> {
+pub(super) fn menu_lines(items: &[MenuAction]) -> Vec<Option<(usize, MenuAction)>> {
     let mut lines = Vec::new();
     let mut previous = None;
-    for (index, action) in ports.menu_items(target).into_iter().enumerate() {
+    for (index, action) in items.iter().copied().enumerate() {
         if previous.is_some_and(|group| group != action.group()) {
             lines.push(None);
         }
@@ -469,6 +470,68 @@ pub(in crate::client::shell) fn render(
             cursor: None,
         });
     }
+    if let Popup::Menu {
+        selected,
+        first,
+        anchor,
+        items,
+        failed,
+        ..
+    } = popup
+    {
+        let lines = menu_lines(items);
+        let rows: Vec<_> = if lines.is_empty() {
+            vec![NativeContextMenuRow::Item {
+                label: "Forwards changed; reopen the menu.",
+                index: None,
+            }]
+        } else {
+            lines
+                .iter()
+                .map(|line| match line {
+                    Some((index, action)) => NativeContextMenuRow::Item {
+                        label: action.label(*failed),
+                        index: Some(*index),
+                    },
+                    None => NativeContextMenuRow::Separator,
+                })
+                .collect()
+        };
+        let visible = usize::from(screen.height.saturating_sub(2));
+        let selected_line = lines
+            .iter()
+            .position(|line| line.is_some_and(|(index, _)| index == *selected))
+            .unwrap_or(0);
+        let mut first = (*first).min(rows.len().saturating_sub(visible));
+        if selected_line < first {
+            first = selected_line;
+        } else if selected_line >= first.saturating_add(visible) {
+            first = selected_line.saturating_add(1).saturating_sub(visible);
+        }
+        let rendered = render_native_context_menu(
+            buffer,
+            screen,
+            *anchor,
+            0,
+            rows.len(),
+            first,
+            &rows,
+            *selected,
+            palette,
+            |buffer, row, label, _, _, style| {
+                super::super::render::put_text(buffer, row.x, row.y, row.width, label, style);
+            },
+        )?;
+        return Some(Rendered {
+            hits: Hits {
+                area: rendered.area,
+                choices: rendered.menu_rows,
+                menu_first: first,
+                ..Hits::default()
+            },
+            cursor: None,
+        });
+    }
     let width = screen.width.saturating_sub(2).clamp(
         4,
         if matches!(popup, Popup::Form(_)) {
@@ -479,7 +542,7 @@ pub(in crate::client::shell) fn render(
     );
     let wanted_height = match popup {
         Popup::Form(_) => super::form::height(ports, width),
-        Popup::Menu { target, .. } => (menu_lines(ports, target).len() as u16).saturating_add(4),
+        Popup::Menu { .. } => return None,
         Popup::Confirm { .. } => 8,
         Popup::Details { .. } => 15,
     };
@@ -501,80 +564,10 @@ pub(in crate::client::shell) fn render(
     };
     let normal = Style::default().fg(palette.text).bg(palette.panel_bg);
     let muted = Style::default().fg(palette.overlay1).bg(palette.panel_bg);
-    let active = Style::default()
-        .fg(palette.accent_foreground())
-        .bg(palette.accent);
     let mut cursor = None;
     match popup {
         Popup::Form(_) => cursor = super::form::render(buffer, inner, ports, palette, &mut hits),
-        Popup::Menu { target, selected } => {
-            let items = ports.menu_items(target);
-            let lines = menu_lines(ports, target);
-            let failed = match target {
-                MenuTarget::Rule(id, revision) => ports
-                    .rule(*id, *revision)
-                    .is_some_and(|rule| rule.error.is_some()),
-                _ => false,
-            };
-            if inner.height > 0 {
-                super::super::render::put_text(
-                    buffer,
-                    inner.x,
-                    inner.y,
-                    inner.width,
-                    ports.message.as_deref().unwrap_or(" Ports actions"),
-                    normal.add_modifier(Modifier::BOLD),
-                );
-            }
-            let available = usize::from(inner.height.saturating_sub(1));
-            let selected_line = lines
-                .iter()
-                .position(|line| line.is_some_and(|(index, _)| index == *selected))
-                .unwrap_or(0);
-            let first = selected_line.saturating_add(1).saturating_sub(available);
-            for (offset, line) in lines.iter().skip(first).take(available).enumerate() {
-                let rect = Rect::new(inner.x, inner.y + 1 + offset as u16, inner.width, 1);
-                let Some((index, action)) = line else {
-                    super::super::render::put_text(
-                        buffer,
-                        rect.x,
-                        rect.y,
-                        rect.width,
-                        &"─".repeat(usize::from(rect.width)),
-                        muted,
-                    );
-                    continue;
-                };
-                let hover = ports.pointer.is_some_and(|point| contains(rect, point));
-                let style = if selected == index {
-                    active
-                } else if hover {
-                    Style::default().fg(palette.text).bg(palette.surface0)
-                } else {
-                    normal
-                };
-                buffer.set_style(rect, style);
-                super::super::render::put_text(
-                    buffer,
-                    rect.x,
-                    rect.y,
-                    rect.width,
-                    action.label(failed),
-                    style,
-                );
-                hits.choices.push((rect, *index));
-            }
-            if items.is_empty() && inner.height > 1 {
-                super::super::render::put_text(
-                    buffer,
-                    inner.x,
-                    inner.y + 1,
-                    inner.width,
-                    "Rule changed; Esc closes.",
-                    muted,
-                );
-            }
-        }
+        Popup::Menu { .. } => return None,
         Popup::Details {
             title,
             text,

@@ -18,6 +18,7 @@ use unicode_width::UnicodeWidthStr;
 mod actions;
 mod diff;
 mod drag;
+mod editor_batch;
 pub(super) mod image;
 mod local_copy;
 mod menu;
@@ -126,6 +127,7 @@ pub(super) struct RemoteBrowser {
     loading_diff: bool,
     watch: Option<diff::Watch>,
     diff_preview: Option<(String, String, bool)>,
+    pub(super) diff_source: Option<(String, bool)>,
     tabs: [Option<TabView>; 3],
     paths: bool,
     menu: Option<menu::Menu>,
@@ -162,6 +164,9 @@ pub(super) struct RemoteBrowser {
     message: Option<String>,
     preview: Option<(DocumentTitle, String, usize)>,
     clear_preview: bool,
+    last_file_click: Option<(String, std::time::Instant)>,
+    pin_clicked: bool,
+    editor_batch: Option<editor_batch::Batch>,
     panel_open: bool,
     panel_prepared: bool,
     leave: bool,
@@ -313,7 +318,7 @@ impl RemoteBrowser {
             self.path_notice("Server lacks path actions");
         } else if !matches!(self.rows.get(self.selected), Some(Row::File(_))) {
             self.path_notice("Select a file or folder");
-        } else if self.size.is_none_or(|s| s.rows < 7 || s.cols < 18) {
+        } else if self.size.is_none_or(|s| s.rows < 3 || s.cols < 3) {
             self.path_notice("Resize workspace");
         } else {
             self.open_menu(0, 1, true);
@@ -399,8 +404,12 @@ impl RemoteBrowser {
     }
 
     fn replace(&mut self, query: Option<Query>) {
+        self.editor_batch = None;
+        self.pin_clicked = false;
+        self.last_file_click = None;
         self.cancel_tree_press();
         self.discard_path_batch();
+        self.discard_text_drop();
         self.uploads.interrupt();
         self.actions.dismiss();
         self.hover = None;
@@ -417,6 +426,7 @@ impl RemoteBrowser {
         self.check_tools |= self.tools.is_none();
         self.watch = None;
         self.diff_preview = None;
+        self.diff_source = None;
         self.loading_diff = matches!(query, Some(Query::Diff { .. }));
         self.reading = self.loading_diff
             || matches!(
@@ -557,7 +567,9 @@ impl RemoteBrowser {
                 }
                 title.read_only_reason = Some(message.clone());
                 self.error(message);
-                self.preview = Some((title, String::new(), 1));
+                if self.editor_batch.is_none() {
+                    self.preview = Some((title, String::new(), 1));
+                }
             }
             (_, Err(error)) => self.error(error),
             (Query::List { path, offset }, Ok(Data::List { items, more })) => {
@@ -777,11 +789,11 @@ impl RemoteBrowser {
         let Some(Row::File(item)) = self.rows.get(self.selected) else {
             return;
         };
-        if item.dir || !self.read || super::shell::preview::is_preview_path(&item.path) {
+        if item.dir || !self.read {
             return;
         }
         self.activate();
-        if matches!(self.pending, Some(Query::Read { .. })) {
+        if self.reading || self.local_image.is_some() {
             self.panel_open = true;
             self.panel_prepared = false;
         }
@@ -1062,6 +1074,15 @@ impl RemoteBrowser {
             if id != INSTANCE || !self.visible() {
                 continue;
             }
+            if !matches!(
+                &event,
+                Event::Mouse {
+                    kind: ClientMouseKind::Moved,
+                    ..
+                }
+            ) {
+                self.discard_text_drop();
+            }
             if self.copy.open() {
                 self.copy_input(event);
                 continue;
@@ -1114,6 +1135,20 @@ impl RemoteBrowser {
                     && !matches!(code, Key::Up | Key::Down | Key::PageUp | Key::PageDown) =>
                 {
                     self.search_key(&code, modifiers, generated_text.as_deref());
+                }
+                Event::Key {
+                    code: Key::Char('c' | 'C'),
+                    modifiers,
+                    generated_text,
+                    ..
+                } if self.mode == Mode::Files
+                    && generated_text.as_deref().is_none_or(str::is_empty)
+                    && matches!(
+                        KeyModifiers::from_bits_truncate(modifiers).difference(KeyModifiers::SHIFT),
+                        KeyModifiers::CONTROL | KeyModifiers::SUPER
+                    ) =>
+                {
+                    self.copy_selection_paths();
                 }
                 Event::Key {
                     code,
@@ -1224,6 +1259,7 @@ impl RemoteBrowser {
         outcome: &mut ClientShellInput,
     ) {
         self.selection_context(shell, files);
+        self.send_copied_paths(shell);
         // Even an older endpoint already provides a usable workspace snapshot.
         shell.set_dock_available(true, outcome);
         shell.set_dock_layout_size(size.0, size.1, outcome);
@@ -1266,6 +1302,7 @@ impl RemoteBrowser {
             self.dismiss_menu();
             self.cancel_tree_press();
             self.discard_path_batch();
+            self.discard_text_drop();
             self.split.cancel_pointer();
         }
         if self.size != surface {
@@ -1278,11 +1315,21 @@ impl RemoteBrowser {
             }
         }
         self.drive_copy(shell);
+        outcome.repaint |= shell.set_file_drag_count(self.dragged_file_count());
+        self.send_text_drop(shell, outcome);
+        // A rejected source must not leave a text destination for a later event.
+        shell.discard_text_target();
+        self.drive_editor_batch(shell, outcome);
+        if self.pin_clicked && !self.reading && self.preview.is_none() {
+            shell.pin_editor_tab();
+            self.pin_clicked = false;
+        }
         if self.panel_prepared && !shell.panel_file_pending() {
             self.panel_open = false;
             self.panel_prepared = false;
         }
         if !self.panel_open && self.panel_prepared {
+            shell.clear_editor_drop();
             shell.clear_panel_file_pending();
             self.panel_prepared = false;
         }
@@ -1337,19 +1384,29 @@ impl RemoteBrowser {
             outcome.repaint = true;
         }
         if let Some(path) = self.local_image.take().filter(|_| self.local) {
-            shell.show_workspace_image(&self.root, path);
+            shell.show_workspace_image(&self.root, self.document_title(path));
             outcome.repaint = true;
         }
-        if let Some((title, message)) = self.image_status.take() {
-            shell.show_image_status(title, message);
+        if let Some((title, message)) = self
+            .image_status
+            .take()
+            .filter(|_| self.editor_batch.is_none())
+        {
+            shell.show_image_status(self.document_title(title), message);
             outcome.repaint = true;
         }
         if let Some((title, image)) = self.remote_image.take() {
-            shell.show_remote_image(title, image);
+            shell.show_remote_image(self.document_title(title), image);
             outcome.repaint = true;
         }
         if let Some((title, text, preserve)) = self.diff_preview.take() {
-            shell.show_git_diff(title, text, preserve);
+            let source = self.diff_source.take();
+            if source.is_some() {
+                // The visible reader now owns its refresh, even after browser focus moves.
+                self.watch = None;
+                self.reading = false;
+            }
+            shell.show_git_diff(title, text, preserve, source);
             outcome.repaint = true;
         }
         if let Some((title, text, line)) = self.preview.take() {
@@ -1401,7 +1458,7 @@ impl RemoteBrowser {
             self.draggable_divider(),
             self.transfers.editing() || self.copy.open(),
         );
-        if self.paths && !self.copy.open() {
+        if (self.paths || self.read) && !self.copy.open() {
             shell.set_dock_file_rows(self.tree_rows());
         }
         outcome.repaint = true;
@@ -1626,11 +1683,23 @@ impl RemoteBrowser {
 
 /// Keep the endpoint's display path separate from the document key used by
 /// syntax detection and draft recovery. Never resolve the path on the client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BrowserOrigin {
+    pub(crate) generation: u64,
+    pub(crate) boot: String,
+    pub(crate) workspace: String,
+    pub(crate) pane: String,
+    pub(crate) local: bool,
+    pub(crate) root: String,
+    pub(crate) path: String,
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct DocumentTitle {
     pub(crate) key: String,
     pub(crate) display: String,
     pub(crate) read_only_reason: Option<String>,
+    pub(crate) origin: Option<BrowserOrigin>,
 }
 
 impl RemoteBrowser {
@@ -1645,10 +1714,12 @@ impl RemoteBrowser {
         } else {
             format!("{}/{}", root.trim_end_matches('/'), clean(&key))
         };
+        let origin = self.document_origin(&key);
         DocumentTitle {
             key,
             display,
             read_only_reason: None,
+            origin,
         }
     }
 }
@@ -1660,6 +1731,7 @@ impl From<&str> for DocumentTitle {
             key: key.into(),
             display: key.into(),
             read_only_reason: None,
+            origin: None,
         }
     }
 }
@@ -1963,7 +2035,7 @@ mod tests {
         );
         b.message = None;
         b.text("a");
-        b.click(2, 4);
+        b.click(2, 5); // Insert absolute follows the copy group and its separator.
         assert!(b.take_path_action().is_some_and(|s| s.absolute && s.insert));
         b.move_by(1);
         b.text("a");

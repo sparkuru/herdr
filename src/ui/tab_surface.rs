@@ -57,6 +57,34 @@ pub(crate) fn compute_tab_surface_for(
     resize_panes: bool,
     cell_size: crate::kitty_graphics::HostCellSize,
 ) -> TabSurfaceLayout {
+    compute_projected_tab_surface(
+        app,
+        terminal_runtimes,
+        target,
+        area,
+        resize_panes,
+        cell_size,
+        None,
+    )
+}
+
+/// Natural and requested outer bounds, in terminal tree order. Changes to the
+/// server tree invalidate all overrides together before any PTY is resized.
+#[derive(Debug, Clone)]
+pub(crate) struct SurfaceProjection {
+    pub(crate) tab_id: String,
+    pub(crate) panes: Vec<(crate::layout::PaneId, Rect, Rect)>,
+}
+
+pub(crate) fn compute_projected_tab_surface(
+    app: &AppState,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+    target: Option<TabSurfaceTarget>,
+    area: Rect,
+    resize_panes: bool,
+    cell_size: crate::kitty_graphics::HostCellSize,
+    projection: Option<&SurfaceProjection>,
+) -> TabSurfaceLayout {
     let tab = target.and_then(|target| {
         app.workspaces
             .get(target.workspace_index)?
@@ -81,6 +109,7 @@ pub(crate) fn compute_tab_surface_for(
             area,
             resize_panes,
             cell_size,
+            projection,
         )
     });
 

@@ -13,7 +13,7 @@ pub(crate) struct OverlayRender {
     pub(crate) cancel: Rect,
     pub(crate) navigator_popup: Rect,
     pub(crate) navigator_search: Rect,
-    pub(crate) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
+    pub(in crate::client::shell) navigator_rows: Vec<(Rect, ClientNavigatorTarget)>,
     pub(crate) navigator_scrollbar: Rect,
     pub(crate) navigator_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(crate) worktree_search: Rect,
@@ -23,7 +23,7 @@ pub(crate) struct OverlayRender {
     pub(crate) help_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(crate) help_max_scroll: usize,
     pub(crate) settings_popup: Rect,
-    pub(crate) settings_tabs: Vec<(Rect, ClientSettingsSection)>,
+    pub(in crate::client::shell) settings_tabs: Vec<(Rect, ClientSettingsSection)>,
     pub(crate) settings_choices: Vec<(Rect, usize)>,
     pub(crate) product_announcement_scrollbar: Rect,
     pub(crate) product_announcement_scroll_metrics: Option<crate::pane::ScrollMetrics>,
@@ -443,19 +443,29 @@ fn native_menu_tail_width(columns: NativeMenuColumns) -> u16 {
         .saturating_add(u16::from(columns.shortcut_width > 0 || markers > 0))
 }
 
-pub(crate) fn render_native_context_menu(
-    buffer: &mut Buffer,
+pub(crate) fn native_menu_rect(
     screen: Rect,
     anchor: (u16, u16),
     max_item_width: u16,
     item_count: usize,
-    first_item: usize,
     items: &[NativeContextMenuRow<'_>],
-    highlighted: usize,
-    palette: &Palette,
-    mut draw_item: impl FnMut(&mut Buffer, Rect, &str, Option<usize>, bool, Style),
-) -> Option<OverlayRender> {
-    let metrics = native_menu_metrics(items);
+) -> Rect {
+    menu_rect(
+        screen,
+        anchor,
+        max_item_width,
+        item_count,
+        native_menu_metrics(items),
+    )
+}
+
+fn menu_rect(
+    screen: Rect,
+    anchor: (u16, u16),
+    max_item_width: u16,
+    item_count: usize,
+    metrics: NativeMenuMetrics,
+) -> Rect {
     let full_columns = NativeMenuColumns {
         shortcut_width: metrics.shortcut_width,
         has_check: metrics.has_check,
@@ -481,13 +491,28 @@ pub(crate) fn render_native_context_menu(
         .1
         .min(screen.bottom().saturating_sub(height))
         .max(screen.y);
-    let rect = Rect::new(x, y, width, height);
+    Rect::new(x, y, width, height)
+}
+
+pub(crate) fn render_native_context_menu(
+    buffer: &mut Buffer,
+    screen: Rect,
+    anchor: (u16, u16),
+    max_item_width: u16,
+    item_count: usize,
+    first_item: usize,
+    items: &[NativeContextMenuRow<'_>],
+    highlighted: usize,
+    palette: &Palette,
+    mut draw_item: impl FnMut(&mut Buffer, Rect, &str, Option<usize>, bool, Style),
+) -> Option<OverlayRender> {
+    let metrics = native_menu_metrics(items);
+    let rect = menu_rect(screen, anchor, max_item_width, item_count, metrics);
     let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
     let mut menu_rows = Vec::new();
     let mut menu_separators = Vec::new();
     let visible_height = usize::from(inner.height);
     let columns = native_menu_columns(metrics, inner.width);
-    let tail_width = native_menu_tail_width(columns);
     let marker = Style::default().fg(palette.accent).bg(palette.panel_bg);
     if first_item > 0 {
         put_text(buffer, inner.x, rect.y, inner.width, "▲", marker);
@@ -533,12 +558,21 @@ pub(crate) fn render_native_context_menu(
                 };
                 buffer.set_style(row, style);
                 let parts = native_menu_label(label);
+                // A long sibling may hide the shared accessory columns. Keep
+                // short submenu and toggle labels discoverable when they fit.
+                let mut row_columns = columns;
+                if (parts.submenu || parts.checked.is_some())
+                    && row.width >= super::display_width(parts.text).saturating_add(3)
+                {
+                    row_columns.has_submenu |= parts.submenu;
+                    row_columns.has_check |= parts.checked.is_some();
+                }
                 let mut trailing_x = row.right();
-                let check_x = columns.has_check.then(|| {
+                let check_x = row_columns.has_check.then(|| {
                     trailing_x = trailing_x.saturating_sub(1);
                     trailing_x
                 });
-                let submenu_x = columns.has_submenu.then(|| {
+                let submenu_x = row_columns.has_submenu.then(|| {
                     trailing_x = trailing_x.saturating_sub(1);
                     trailing_x
                 });
@@ -546,7 +580,9 @@ pub(crate) fn render_native_context_menu(
                     trailing_x = trailing_x.saturating_sub(columns.shortcut_width);
                     trailing_x
                 });
-                let label_width = row.width.saturating_sub(tail_width);
+                let label_width = row
+                    .width
+                    .saturating_sub(native_menu_tail_width(row_columns));
                 let label_area = Rect::new(row.x, row.y, label_width, row.height);
                 draw_item(
                     buffer,
@@ -604,35 +640,7 @@ pub(crate) fn render_context_menu(
     palette: &Palette,
 ) -> Option<OverlayRender> {
     let height = usize::from(screen.height.saturating_sub(2));
-    let (max_item_width, count, first, layout) =
-        if matches!(&menu.target, ClientContextMenuTarget::Picker(_)) {
-            menu.visible_items(height)
-        } else {
-            let layout = menu.layout_rows();
-            let count = layout.len();
-            let max_item_width = layout
-                .iter()
-                .filter_map(|row| match row {
-                    ClientContextMenuLayoutRow::Item { item, .. } => {
-                        Some(super::display_width(item.label))
-                    }
-                    ClientContextMenuLayoutRow::Separator => None,
-                })
-                .max()
-                .unwrap_or(0);
-            let highlighted = layout
-                .iter()
-                .position(|row| {
-                    matches!(
-                        row,
-                        ClientContextMenuLayoutRow::Item { index, .. }
-                            if *index == menu.highlighted
-                    )
-                })
-                .unwrap_or(menu.highlighted);
-            let first = menu.first_row_at(height, count, highlighted);
-            (max_item_width, count, first, layout)
-        };
+    let (max_item_width, count, first, layout) = menu.menu_layout(height);
     let rows = layout
         .iter()
         .map(|row| match row {
@@ -654,14 +662,23 @@ pub(crate) fn render_context_menu(
         menu.highlighted,
         palette,
         |buffer, row, label, index, highlighted, style| {
-            let tone = if highlighted {
+            let tone = if highlighted
+                || !["G  ", "W  ", "T  "]
+                    .iter()
+                    .any(|prefix| label.starts_with(*prefix))
+            {
                 None
             } else {
-                index
-                    .and_then(|index| menu.action_at(index))
-                    .and_then(|action| note_action_tone(menu, action, palette))
+                index.and_then(|wanted| {
+                    layout.iter().find_map(|entry| match entry {
+                        ClientContextMenuLayoutRow::Item { item, index } if *index == wanted => {
+                            note_action_tone(menu, item.action, palette)
+                        }
+                        _ => None,
+                    })
+                })
             };
-            if let Some(tone) = tone.filter(|_| label.starts_with(['G', 'W', 'T'])) {
+            if let Some(tone) = tone {
                 let mut chars = label.chars();
                 if let Some(first) = chars.next() {
                     put_text(
@@ -751,7 +768,9 @@ pub(crate) fn panel(
     let border = Style::default().fg(c).bg(bg).remove_modifier(Modifier::DIM);
     for y in a.y..a.bottom() {
         for x in a.x..a.right() {
-            b[(x, y)].set_symbol(" ").set_style(background);
+            // Do not inherit terminal cell emphasis, reverse video or underline.
+            b[(x, y)].reset();
+            b[(x, y)].set_style(background);
         }
     }
     for x in a.x..a.right() {

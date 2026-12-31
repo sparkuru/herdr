@@ -46,9 +46,30 @@ impl FilePreview {
         Self {
             standalone: false,
             title,
+            origin: None,
             body: Body::Text(Box::new(reader)),
             cached: None,
         }
+    }
+
+    pub(crate) fn set_note_toolbar(&mut self, label: Option<&'static str>) {
+        if let Body::Text(reader) = &mut self.body {
+            if reader.note_toolbar != label {
+                reader.note_toolbar = label;
+                self.cached = None;
+            }
+        }
+    }
+
+    pub(crate) fn note_tabs_width(width: u16) -> u16 {
+        // Keep the controls stable as Save changes to Saving… and Saved.
+        width.saturating_sub(match width {
+            0..=6 => 6,
+            7..=24 => 7,
+            25..=28 => 20,
+            29..=44 => 24,
+            _ => 25,
+        })
     }
 
     pub(crate) fn note_text(&self) -> &str {
@@ -63,6 +84,108 @@ impl FilePreview {
             Body::Text(reader) => reader.doc.current.selection(),
             _ => 0..0,
         }
+    }
+
+    /// Context-menu text actions operate on the document, never a popup field.
+    pub(in crate::client::shell) fn document_text_actions_available(&self) -> bool {
+        matches!(&self.body, Body::Text(reader) if reader.popup == Popup::None)
+    }
+
+    /// Mutations also require a writable document in its active edit mode.
+    pub(in crate::client::shell) fn document_text_mutations_available(&self) -> bool {
+        matches!(&self.body, Body::Text(reader) if reader.popup == Popup::None && reader.doc.editable())
+    }
+
+    /// Map absolute terminal coordinates through the last composed reader
+    /// geometry. `area` is the same rectangle supplied to `compose` or `mouse`.
+    pub(crate) fn path_drop_offset(&self, area: Rect, point: (u16, u16)) -> Option<usize> {
+        let Body::Text(reader) = &self.body else {
+            return None;
+        };
+        if reader.popup != Popup::None || !reader.doc.editable() || !contains(area, point) {
+            return None;
+        }
+        let bounds = Rect::new(0, 0, area.width, area.height);
+        let body = reader.layout(bounds).body;
+        let local = (point.0 - area.x, point.1 - area.y);
+        // A resize must be composed before using its new wrapping for a drop.
+        if !contains(body, local)
+            || body.is_empty()
+            || reader.width != body.width
+            || reader.height != usize::from(body.height)
+            || reader.top >= reader.starts.len()
+        {
+            return None;
+        }
+        let row = reader.top + usize::from(local.1 - body.y);
+        if row >= reader.starts.len() {
+            return Some(reader.doc.current.text.len());
+        }
+        let start = reader.starts[row];
+        // Live Markdown can hide or replace source characters. The reader's
+        // cell mapper is valid only when the painted text is the source text.
+        if let Some(display) = reader.preview_line(start) {
+            let end = reader.doc.end(reader.doc.line(start));
+            if display.text.as_str() != &reader.doc.current.text[start..end] {
+                return None;
+            }
+        }
+        Some(reader.at_cell(row, usize::from(local.0 - body.x)))
+    }
+
+    /// Insert at the drop point as one undoable edit, leaving any existing
+    /// selection's text intact. The caller must revalidate the target identity.
+    pub(crate) fn insert_paths_at(&mut self, offset: usize, text: &str) -> bool {
+        let Some(reader) = self.reader_mut() else {
+            return false;
+        };
+        if reader.popup != Popup::None || !reader.doc.editable() || text.is_empty() {
+            return false;
+        }
+        let source = &reader.doc.current.text;
+        if offset > source.len()
+            || !source.is_char_boundary(offset)
+            || (offset != source.len() && !source.grapheme_indices(true).any(|(i, _)| i == offset))
+        {
+            return false;
+        }
+        let anchor = reader.starts.get(reader.top).copied().unwrap_or(0);
+        if !reader.doc.replace(offset..offset, text, false) {
+            return false;
+        }
+        reader.changed_at(anchor);
+        true
+    }
+
+    /// The note paints its own caret; park the host cursor there for IME.
+    pub(crate) fn note_ime_cursor(&self, area: Rect) -> Option<crate::protocol::CursorState> {
+        let Body::Text(reader) = &self.body else {
+            return None;
+        };
+        if !reader.doc.note || !reader.doc.editing || reader.popup != Popup::None {
+            return None;
+        }
+        let body = reader.layout(area).body;
+        if body.is_empty() || reader.width == 0 || reader.starts.is_empty() {
+            return None;
+        }
+        let cursor = reader.doc.current.cursor;
+        let row = reader.row(cursor);
+        let mut column = 0;
+        reader.visit_row(reader.starts[row], |pos, col, grapheme| {
+            if pos < cursor {
+                column = col + grapheme.width().max(1);
+            }
+        });
+        let visible_row = row
+            .saturating_sub(reader.top)
+            .min(usize::from(body.height - 1));
+        Some(crate::protocol::CursorState {
+            x: body.x + column.min(usize::from(body.width - 1)) as u16,
+            y: body.y + visible_row as u16,
+            visible: false,
+            shape: 0,
+        })
     }
 
     pub(crate) fn note_line_numbers(&self) -> bool {
@@ -183,6 +306,7 @@ impl FilePreview {
             standalone: false,
             body: Body::Text(Box::new(Reader::new(&title, doc))),
             title,
+            origin: None,
             cached: None,
         })
     }

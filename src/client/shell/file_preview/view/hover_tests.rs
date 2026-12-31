@@ -69,6 +69,218 @@ fn frame_index(frame: &FrameData, area: Rect, target: Rect) -> usize {
 }
 
 #[test]
+fn note_toolbar_buttons_center_icons_and_share_their_full_hit_area() {
+    for width in [10, 24, 25, 28, 44, 45, 70] {
+        for palette in [Palette::catppuccin(), Palette::catppuccin_latte()] {
+            let area = Rect::new(9, 4, width, 8);
+            let mut preview = FilePreview::note("Global".into(), "seed".into());
+            preview.set_note_toolbar(Some("Saved"));
+            preview.set_panel_view(true, true);
+            let actions: &[(Action, &str)] = if width <= 24 {
+                &[(Action::More, "⋯"), (Action::Close, "×")]
+            } else {
+                &[
+                    (Action::Undo, "↶"),
+                    (Action::Redo, "↷"),
+                    (Action::Find, "⌕"),
+                    (Action::Close, "×"),
+                ]
+            };
+            for &(action, icon) in actions {
+                let target = control(&preview, area, action);
+                assert_eq!(target.width, 3, "width {width}");
+                let layout = reader(&preview).layout(bounds(area));
+                let normal = paint(&preview, area, &palette);
+                assert_eq!(normal[(target.x, target.y)].symbol(), " ");
+                assert_eq!(normal[(target.x + 1, target.y)].symbol(), icon);
+                assert_eq!(normal[(target.x + 2, target.y)].symbol(), " ");
+                for x in target.x..target.right() {
+                    assert!(matches!(layout.hit(x, target.y), Some((hit, _)) if hit == action));
+                    assert_ne!(normal[(x, target.y)].bg, palette.panel_bg);
+                }
+                send_mouse(
+                    &mut preview,
+                    area,
+                    MouseEventKind::Moved,
+                    target.x,
+                    target.y,
+                );
+                let hovered = paint(&preview, area, &palette);
+                for x in target.x..target.right() {
+                    assert_eq!(hovered[(x, target.y)].bg, palette.accent);
+                }
+                let body = reader(&preview).layout(bounds(area)).body;
+                send_mouse(&mut preview, area, MouseEventKind::Moved, body.x, body.y);
+                let restored = paint(&preview, area, &palette);
+                for x in target.x..target.right() {
+                    assert_eq!(restored[(x, target.y)], normal[(x, target.y)]);
+                }
+            }
+            if width > 24 {
+                let save = control(&preview, area, Action::Save);
+                assert_ne!(
+                    paint(&preview, area, &palette)[(save.x, save.y)].bg,
+                    palette.panel_bg
+                );
+                preview.paste("draft ");
+                let draft = preview.note_text().to_owned();
+                let undo = control(&preview, area, Action::Undo);
+                click(&mut preview, area, undo);
+                assert_eq!(preview.note_text(), "seed");
+                let redo = control(&preview, area, Action::Redo);
+                click(&mut preview, area, redo);
+                assert_eq!(preview.note_text(), draft);
+            }
+        }
+    }
+}
+
+#[test]
+fn editor_find_button_has_rest_hover_and_open_states() {
+    let area = Rect::new(5, 3, 80, 12);
+    for palette in [Palette::catppuccin(), Palette::catppuccin_latte()] {
+        let bytes = b"file text";
+        let mut preview = FilePreview::complete(
+            "file.txt".into(),
+            bytes.to_vec(),
+            Baseline {
+                source: "file".into(),
+                version: "1".into(),
+                byte_len: bytes.len() as u64,
+            },
+            None,
+        )
+        .expect("complete editor file");
+        preview.set_panel_view(true, true);
+        let host = Rect::new(0, 0, area.right() + 1, area.bottom() + 1);
+        let mut frame = FrameData::from_ratatui_buffer(&Buffer::empty(host), None);
+        preview.compose_in(&mut frame, area, &palette, Ok(()), true);
+        let find = control(&preview, area, Action::Find);
+        let normal = paint(&preview, area, &palette);
+        assert_ne!(normal[(find.x, find.y)].bg, palette.panel_bg);
+        send_mouse(&mut preview, area, MouseEventKind::Moved, find.x, find.y);
+        let hovered = paint(&preview, area, &palette);
+        assert_eq!(hovered[(find.x, find.y)].bg, palette.accent);
+        click(&mut preview, area, find);
+        assert!(reader(&preview).popup.search());
+        let opened = paint(&preview, area, &palette);
+        assert_eq!(opened[(find.x, find.y)].bg, palette.accent);
+        assert!(opened[(find.x, find.y)]
+            .modifier
+            .contains(Modifier::UNDERLINED));
+    }
+}
+
+#[test]
+fn narrow_short_note_toolbar_keeps_overflow_actions_visible_and_usable() {
+    let area = Rect::new(9, 4, 10, 3);
+    let mut preview = FilePreview::note("Global".into(), "seed".into());
+    preview.set_note_toolbar(Some("Save"));
+    preview.set_panel_view(true, true);
+    preview.paste("draft ");
+    let draft = preview.note_text().to_owned();
+
+    let open_more = |preview: &mut FilePreview| {
+        let more = control(preview, area, Action::More);
+        click(preview, area, more);
+        assert!(matches!(reader(preview).popup, Popup::More));
+    };
+    let choose = |preview: &mut FilePreview, index: usize| {
+        for choice in 0..=index {
+            let layout = reader(preview).layout(bounds(area));
+            assert!(layout.controls.iter().any(|control| {
+                control.action == Action::Choice(choice) && !control.area.is_empty()
+            }));
+            if choice < index {
+                let _ = preview.key(&TerminalKey::new(KeyCode::Down, KeyModifiers::NONE));
+            }
+        }
+        preview.key(&TerminalKey::new(KeyCode::Enter, KeyModifiers::NONE))
+    };
+
+    open_more(&mut preview);
+    assert!(matches!(choose(&mut preview, 0), Intent::Handled));
+    assert!(reader(&preview).popup.search());
+    let _ = preview.key(&TerminalKey::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    open_more(&mut preview);
+    assert!(matches!(choose(&mut preview, 1), Intent::Save(_)));
+
+    open_more(&mut preview);
+    assert!(matches!(choose(&mut preview, 2), Intent::Handled));
+    assert_eq!(preview.note_text(), "seed");
+
+    open_more(&mut preview);
+    assert!(matches!(choose(&mut preview, 3), Intent::Handled));
+    assert_eq!(preview.note_text(), draft);
+}
+
+#[test]
+fn note_mode_menu_follows_edit_control_and_its_painted_choices_are_clickable() {
+    for width in [10, 28, 70] {
+        let area = Rect::new(9, 4, width, 8);
+        let mut preview = FilePreview::note("Global".into(), "original".into());
+        preview.set_panel_view(true, false);
+
+        for (index, initial, editing, live) in [
+            (0, "R", false, false),
+            (1, "E", true, false),
+            (2, "L", true, true),
+        ] {
+            let edit = control(&preview, area, Action::Edit);
+            click(&mut preview, area, edit);
+            let layout = reader(&preview).layout(bounds(area));
+            assert_eq!(layout.panel.x, edit.x);
+            assert_eq!(layout.panel.bottom(), edit.y);
+            assert!(layout.panel.right() < area.width);
+
+            let item = control(&preview, area, Action::Choice(index));
+            let point = Rect::new(item.x + 3, item.y, 1, 1);
+            assert!(matches!(
+                layout.hit(point.x, point.y),
+                Some((Action::Choice(hit), _)) if hit == index
+            ));
+            let painted = paint(&preview, area, &Palette::catppuccin());
+            assert_eq!(painted[(point.x, point.y)].symbol(), initial);
+            click(&mut preview, area, point);
+            assert!(matches!(reader(&preview).popup, Popup::None));
+            assert_eq!(reader(&preview).doc.editing, editing);
+            assert_eq!(preview.note_live_preview(), live);
+            assert_eq!(preview.note_text(), "original");
+        }
+    }
+}
+
+#[test]
+fn note_mode_menu_repositions_and_remains_clickable_after_resize() {
+    let wide = Rect::new(9, 4, 70, 12);
+    let mut preview = FilePreview::note("Global".into(), "original".into());
+    preview.set_panel_view(true, false);
+    let edit = control(&preview, wide, Action::Edit);
+    click(&mut preview, wide, edit);
+
+    for area in [wide, Rect::new(9, 4, 28, 8), Rect::new(9, 4, 10, 3)] {
+        let edit = control(&preview, area, Action::Edit);
+        let layout = reader(&preview).layout(bounds(area));
+        assert_eq!(layout.panel.x, edit.x);
+        assert_eq!(layout.panel.bottom(), edit.y);
+        assert!(layout.panel.right() < area.width);
+    }
+
+    let compact = Rect::new(9, 4, 10, 3);
+    let _ = preview.key(&TerminalKey::new(KeyCode::Down, KeyModifiers::NONE));
+    let item = control(&preview, compact, Action::Choice(2));
+    let point = Rect::new(item.x + 3, item.y, 1, 1);
+    assert_eq!(
+        paint(&preview, compact, &Palette::catppuccin())[(point.x, point.y)].symbol(),
+        "L"
+    );
+    click(&mut preview, compact, point);
+    assert!(preview.note_live_preview());
+    assert_eq!(preview.note_text(), "original");
+}
+
+#[test]
 fn panel_edit_hover_repaints_and_restores_without_changing_the_draft() {
     for width in [28, 70] {
         for palette in [Palette::catppuccin(), Palette::catppuccin_latte()] {

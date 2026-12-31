@@ -52,6 +52,15 @@ fn paint_popup(shell: &mut ClientShellState, width: u16, height: u16) {
     .hits;
 }
 
+fn menu_mouse(kind: MouseEventKind, point: (u16, u16)) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column: point.0,
+        row: point.1,
+        modifiers: crossterm::event::KeyModifiers::empty(),
+    }
+}
+
 #[test]
 fn grouping_counts_rules_not_connections_and_retains_collapsed_total() {
     let mut ports = Ports {
@@ -568,7 +577,7 @@ fn a_stale_menu_never_edits_or_deletes_the_new_revision() {
         .as_deref()
         .is_some_and(|message| message.contains("changed")));
     let mut outcome = ClientShellInput::default();
-    shell.ports_rule_click(5, 15, false, &mut outcome);
+    shell.ports_rule_click(5, 15, false, None, &mut outcome);
     assert!(outcome.actions.is_empty());
     assert!(shell.ports.selected.is_none());
 }
@@ -637,9 +646,9 @@ fn temporary_rule_can_be_kept_and_double_click_opens_the_local_url() {
     };
     assert!(matches!(actions.as_slice(), [Action::Keep(9, 19)]));
     let mut outcome = ClientShellInput::default();
-    shell.ports_rule_click(9, 19, false, &mut outcome);
+    shell.ports_rule_click(9, 19, false, None, &mut outcome);
     assert!(outcome.actions.is_empty());
-    shell.ports_rule_click(9, 19, false, &mut outcome);
+    shell.ports_rule_click(9, 19, false, None, &mut outcome);
     assert!(
         matches!(&outcome.actions[..], [ClientShellAction::OpenSafeWebUrl(url)] if url == "http://127.0.0.1:9123")
     );
@@ -1786,4 +1795,235 @@ fn forwarding_preview_redacts_mistyped_credentials() {
         shell.ports.form_message = None;
         shell.ports.form_error_field = None;
     }
+}
+
+#[test]
+fn ports_context_menu_anchors_to_right_click_and_targets_that_rule() {
+    let mut shell = shell();
+    shell.ports.rules = vec![rule(1, "lab", 3001, true), rule(2, "lab", 3002, true)];
+    shell.ports.selected = Some(1);
+    let palette = crate::app::client_palette_from_config(&Config::default());
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 90, 30));
+    shell.hits.ports_sidebar =
+        render_sidebar(&mut buffer, Rect::new(3, 2, 28, 12), &shell.ports, &palette);
+    let row = shell
+        .hits
+        .ports_sidebar
+        .entries
+        .iter()
+        .find_map(|(rect, hit)| matches!(hit, SidebarHit::Rule(2, 12)).then_some(*rect))
+        .expect("second rule");
+    let point = (row.x + 2, row.y);
+    let mut outcome = ClientShellInput::default();
+    shell.ports_sidebar_mouse(
+        menu_mouse(MouseEventKind::Down(MouseButton::Right), point),
+        &mut outcome,
+    );
+    assert!(matches!(
+        &shell.ports.popup,
+        Some(Popup::Menu { target: MenuTarget::Rule(2, 12), anchor, .. }) if *anchor == point
+    ));
+    assert!(shell.ports_mouse_release(menu_mouse(MouseEventKind::Up(MouseButton::Right), point)));
+    assert!(outcome.actions.is_empty());
+    assert!(shell.ports.jobs.is_empty());
+
+    let screen = buffer.area;
+    shell.hits.ports = render(&mut buffer, &shell.ports, &palette, screen)
+        .expect("menu")
+        .hits;
+    assert_eq!((shell.hits.ports.area.x, shell.hits.ports.area.y), point);
+    let copy = match &shell.ports.popup {
+        Some(Popup::Menu { items, .. }) => items
+            .iter()
+            .position(|item| *item == MenuAction::CopyAddress)
+            .expect("copy"),
+        _ => panic!("expected menu"),
+    };
+    let first = shell.hits.ports.choices[0].0;
+    let copy_row = shell
+        .hits
+        .ports
+        .choices
+        .iter()
+        .find_map(|(rect, index)| (*index == copy).then_some(*rect))
+        .expect("copy row");
+    assert_eq!(copy_row.y, first.y + 2, "groups are separated");
+    let copy_point = (copy_row.x, copy_row.y);
+    shell.ports_mouse(menu_mouse(MouseEventKind::Moved, copy_point), &mut outcome);
+    assert!(matches!(&shell.ports.popup, Some(Popup::Menu { selected, .. }) if *selected == copy));
+    let mut hovered = Buffer::empty(screen);
+    shell.hits.ports = render(&mut hovered, &shell.ports, &palette, screen)
+        .expect("hovered menu")
+        .hits;
+    assert_eq!(hovered[(copy_point.0, copy_point.1)].bg, palette.accent);
+    shell.ports_mouse(
+        menu_mouse(MouseEventKind::Down(MouseButton::Left), copy_point),
+        &mut outcome,
+    );
+    assert!(
+        matches!(&outcome.actions[..], [ClientShellAction::ClipboardWrite(text)] if text.as_slice() == b"127.0.0.1:3002")
+    );
+    assert!(shell.ports.popup.is_none());
+}
+
+#[test]
+fn ports_context_menu_scrolls_clamps_and_consumes_outside_release() {
+    let mut shell = shell();
+    shell.ports.rules.push(rule(1, "lab", 3000, true));
+    shell.ports_menu_at(MenuTarget::Rule(1, 11), (39, 7));
+    paint_popup(&mut shell, 40, 8);
+    let area = shell.hits.ports.area;
+    assert_eq!(area.right(), 40);
+    assert_eq!(area.bottom(), 8);
+    let key = |code| crate::input::TerminalKey::new(code, crossterm::event::KeyModifiers::empty());
+    let mut outcome = ClientShellInput::default();
+    shell.ports_key(&key(KeyCode::End), &mut outcome);
+    let last = match &shell.ports.popup {
+        Some(Popup::Menu {
+            selected, items, ..
+        }) => {
+            assert_eq!(*selected, items.len() - 1);
+            *selected
+        }
+        _ => panic!("expected menu"),
+    };
+    paint_popup(&mut shell, 40, 8);
+    assert!(shell
+        .hits
+        .ports
+        .choices
+        .iter()
+        .any(|(_, index)| *index == last));
+    shell.ports_key(&key(KeyCode::Home), &mut outcome);
+    assert!(matches!(
+        &shell.ports.popup,
+        Some(Popup::Menu { selected: 0, .. })
+    ));
+    paint_popup(&mut shell, 40, 8);
+    let inside = (area.x + 1, area.y + 1);
+    shell.ports_mouse(menu_mouse(MouseEventKind::ScrollDown, inside), &mut outcome);
+    assert!(matches!(
+        &shell.ports.popup,
+        Some(Popup::Menu {
+            selected: 2,
+            first: 3,
+            ..
+        })
+    ));
+    paint_popup(&mut shell, 40, 8);
+    assert!(shell
+        .hits
+        .ports
+        .choices
+        .iter()
+        .any(|(_, index)| *index == 2));
+    let outside = (0, 0);
+    assert!(!contains(shell.hits.ports.area, outside));
+    shell.ports_mouse(
+        menu_mouse(MouseEventKind::Down(MouseButton::Right), outside),
+        &mut outcome,
+    );
+    assert!(shell.ports.popup.is_none());
+    assert!(shell.ports_mouse_release(menu_mouse(MouseEventKind::Up(MouseButton::Right), outside)));
+    assert!(outcome.actions.is_empty());
+}
+
+#[test]
+fn ports_context_menu_keeps_the_painted_action_and_rejects_changed_targets() {
+    let mut shell = shell();
+    shell.ports.rules.push(rule(1, "lab", 3000, false));
+    shell.ports_menu_at(MenuTarget::Rule(1, 11), (0, 0));
+    paint_popup(&mut shell, 80, 24);
+    let start = match &shell.ports.popup {
+        Some(Popup::Menu { items, .. }) => items
+            .iter()
+            .position(|item| *item == MenuAction::Start)
+            .expect("start"),
+        _ => panic!("expected menu"),
+    };
+    let start_row = shell
+        .hits
+        .ports
+        .choices
+        .iter()
+        .find_map(|(rect, index)| (*index == start).then_some(*rect))
+        .expect("start row");
+    shell.ports.rules[0].listening = true;
+    let mut outcome = ClientShellInput::default();
+    shell.ports_mouse(
+        menu_mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            (start_row.x, start_row.y),
+        ),
+        &mut outcome,
+    );
+    assert!(shell.ports.popup.is_none());
+    assert!(shell.ports.jobs.is_empty());
+    assert!(outcome.actions.is_empty());
+    assert!(shell
+        .ports
+        .message
+        .as_deref()
+        .is_some_and(|message| message.contains("changed")));
+
+    shell.ports.rules[0].listening = false;
+    shell.ports_menu_at(MenuTarget::Rule(1, 11), (0, 0));
+    paint_popup(&mut shell, 80, 24);
+    let copy = match &shell.ports.popup {
+        Some(Popup::Menu { items, .. }) => items
+            .iter()
+            .position(|item| *item == MenuAction::CopyAddress)
+            .expect("copy"),
+        _ => panic!("expected menu"),
+    };
+    let copy_row = shell
+        .hits
+        .ports
+        .choices
+        .iter()
+        .find_map(|(rect, index)| (*index == copy).then_some(*rect))
+        .expect("copy row");
+    shell.ports.rules[0].error = Some("new error".into());
+    shell.ports_mouse(
+        menu_mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            (copy_row.x, copy_row.y),
+        ),
+        &mut outcome,
+    );
+    assert!(
+        matches!(&outcome.actions[..], [ClientShellAction::ClipboardWrite(text)] if text.as_slice() == b"127.0.0.1:3000")
+    );
+
+    shell.ports_menu_at(MenuTarget::Group("lab".into()), (0, 0));
+    paint_popup(&mut shell, 80, 24);
+    let start_all = match &shell.ports.popup {
+        Some(Popup::Menu { items, .. }) => items
+            .iter()
+            .position(|item| *item == MenuAction::StartAll)
+            .expect("start all"),
+        _ => panic!("expected menu"),
+    };
+    let start_row = shell
+        .hits
+        .ports
+        .choices
+        .iter()
+        .find_map(|(rect, index)| (*index == start_all).then_some(*rect))
+        .expect("batch row");
+    shell.ports.rules.push(rule(2, "lab", 3001, false));
+    shell.ports_mouse(
+        menu_mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            (start_row.x, start_row.y),
+        ),
+        &mut ClientShellInput::default(),
+    );
+    assert!(shell.ports.popup.is_none());
+    assert!(shell.ports.jobs.is_empty());
+    assert!(shell
+        .ports
+        .message
+        .as_deref()
+        .is_some_and(|message| message.contains("changed")));
 }

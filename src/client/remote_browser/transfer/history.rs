@@ -156,6 +156,32 @@ impl Transfers {
                 return None;
             }
             Event::Key {
+                code: code @ (Key::PageUp | Key::PageDown),
+                ..
+            } => {
+                let page = popup.page_size();
+                popup.move_by(if code == Key::PageUp { -page } else { page });
+                return None;
+            }
+            Event::Key {
+                code: code @ (Key::Home | Key::End),
+                ..
+            } => {
+                popup.select(if code == Key::Home { 0 } else { usize::MAX });
+                return None;
+            }
+            Event::Mouse {
+                kind: kind @ (ClientMouseKind::ScrollUp | ClientMouseKind::ScrollDown),
+                ..
+            } => {
+                popup.move_by(if kind == ClientMouseKind::ScrollUp {
+                    -3
+                } else {
+                    3
+                });
+                return None;
+            }
+            Event::Key {
                 code: Key::Enter,
                 kind: ClientKeyKind::Press,
                 ..
@@ -168,7 +194,11 @@ impl Transfers {
                 let (ClientMousePosition::Cell { column, row }
                 | ClientMousePosition::Pixels { column, row, .. }) = position;
                 if button == ClientMouseButton::Left {
-                    popup.hit(column, row)
+                    let index = popup.hit(column, row);
+                    if index.is_none() && popup.contains(column, row) {
+                        return None;
+                    }
+                    index
                 } else {
                     None
                 }
@@ -704,7 +734,16 @@ impl RemoteBrowser {
                             {
                                 let labels = t.history_actions(self.paths);
                                 if !labels.is_empty() {
-                                    t.popup = Popup::new(column, row, labels, size);
+                                    let separators_before: Vec<_> = labels
+                                        .windows(2)
+                                        .enumerate()
+                                        .filter_map(|(index, pair)| {
+                                            (matches!(pair[1], COPY | INSERT) && pair[0] != pair[1])
+                                                .then_some(index + 1)
+                                        })
+                                        .collect();
+                                    t.popup =
+                                        Popup::new(column, row, labels, size, &separators_before);
                                 } else {
                                     self.path_notice("No actions available");
                                 }

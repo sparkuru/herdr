@@ -258,6 +258,28 @@ mod tests {
         // Freeze these additive methods independently of the generation-one fixture.
         let schema =
             serde_json::to_value(schemars::schema_for!(crate::api::schema::Request)).unwrap();
+        assert!(actual.remove("surface.layout.v1").is_some());
+        for (name, keys) in [
+            (
+                "SurfaceLayoutParams",
+                ["tab_id", "revision", "cols", "rows", "panes"],
+            ),
+            (
+                "SurfaceLayoutPane",
+                ["pane_id", "x", "y", "width", "height"],
+            ),
+        ] {
+            let definition = &schema["$defs"][name];
+            let required = definition["required"].as_array().unwrap();
+            assert_eq!(required.len(), keys.len());
+            assert_eq!(
+                definition["properties"].as_object().unwrap().len(),
+                keys.len()
+            );
+            assert!(keys
+                .iter()
+                .all(|key| required.iter().any(|field| field == *key)));
+        }
         for (method, params, fields) in [
             ("pane.get", "PaneTarget", &["pane_id"][..]),
             ("agent.background.v1", "PaneTarget", &["pane_id"][..]),

@@ -8,6 +8,15 @@ struct PanelSaveTarget {
     id: u64,
 }
 
+pub(in crate::client::shell) struct CopiedFilePaths {
+    pub(in crate::client::shell) endpoint: ClientEndpointId,
+    pub(in crate::client::shell) generation: u64,
+    pub(in crate::client::shell) boot: String,
+    pub(in crate::client::shell) clipboard_generation: u64,
+    pub(in crate::client::shell) stale_clipboard: Option<u64>,
+    pub(in crate::client::shell) text: String,
+}
+
 #[derive(Default)]
 pub(in crate::client::shell) struct ReaderRoute {
     focused: bool,
@@ -18,8 +27,151 @@ pub(in crate::client::shell) struct ReaderRoute {
     dispatched: bool,
     pub(in crate::client::shell) link_edit: crate::client::shell::terminal_link::edit::State,
     exit_draft: Option<std::path::PathBuf>,
+    pub(in crate::client::shell) copied_file_paths: Option<CopiedFilePaths>,
     #[cfg(test)]
     pub(in crate::client::shell) clipboard: Option<String>,
+}
+
+/// Bind a context menu to the exact reader and selection captured on right down.
+#[derive(Debug)]
+pub(in crate::client::shell) struct MenuTarget {
+    endpoint: ClientEndpointId,
+    generation: Option<u64>,
+    boot: String,
+    workspace: Option<String>,
+    tab: Option<String>,
+    reader_generation: u64,
+    reader_id: Option<live::ViewId>,
+    baseline: Option<Baseline>,
+    text: bool,
+    editable: bool,
+    selection: Range<usize>,
+    selected_text: String,
+}
+
+impl MenuTarget {
+    pub(in crate::client::shell) fn groups(&self) -> Vec<Vec<ClientContextMenuItem<'static>>> {
+        use ClientContextMenuAction as Action;
+        let item = |label, action| ClientContextMenuItem { label, action };
+        let mut groups = vec![vec![item("Split", Action::ReaderSplit)]];
+        groups.extend(document_menu_groups(
+            self.text,
+            self.editable,
+            !self.selection.is_empty(),
+        ));
+        groups.push(vec![item("Close", Action::EditorClose)]);
+        groups
+    }
+
+    pub(in crate::client::shell) fn activate(
+        self,
+        shell: &mut ClientShellState,
+        action: ClientContextMenuAction,
+        outcome: &mut ClientShellInput,
+    ) {
+        use ClientContextMenuAction as Action;
+        let current_scope = shell.snapshot.as_deref().is_some_and(|snapshot| {
+            self.endpoint == shell.active_endpoint_id
+                && self.generation == shell.active_snapshot_generation
+                && self.boot == snapshot.boot_id
+                && self.workspace == snapshot.focused_workspace_id
+                && self.tab == snapshot.focused_tab_id
+        });
+        if !current_scope
+            || self.reader_generation != shell.reader_route.generation
+            || shell.mode != ClientShellMode::Terminal
+            || shell.pane_surface.is_none()
+            || shell.popup_pending
+            || shell.popup_terminal_id.is_some()
+        {
+            return;
+        }
+        let Some(preview) = shell.file_preview.as_ref() else {
+            return;
+        };
+        let (reader_id, baseline, popup_open) = match &preview.body {
+            Body::Text(reader) => (
+                Some(reader.live_id),
+                reader.doc.baseline(),
+                reader.popup != Popup::None,
+            ),
+            _ => (None, None, false),
+        };
+        if self.reader_id != reader_id || self.baseline.as_ref() != baseline || popup_open {
+            return;
+        }
+        if matches!(
+            action,
+            Action::DocumentFind
+                | Action::EditorUndo
+                | Action::EditorRedo
+                | Action::EditorCut
+                | Action::EditorCopy
+                | Action::EditorPaste
+                | Action::EditorSelectAll
+        ) {
+            if !self.text || !preview.document_text_actions_available() {
+                return;
+            }
+            if matches!(
+                action,
+                Action::EditorUndo | Action::EditorRedo | Action::EditorCut | Action::EditorPaste
+            ) && (!self.editable || !preview.document_text_mutations_available())
+            {
+                return;
+            }
+            if matches!(
+                action,
+                Action::EditorCut | Action::EditorCopy | Action::EditorPaste
+            ) {
+                let selection = preview.note_selection();
+                if selection != self.selection
+                    || preview.note_text().get(selection) != Some(self.selected_text.as_str())
+                    || (matches!(action, Action::EditorCut | Action::EditorCopy)
+                        && self.selection.is_empty())
+                {
+                    return;
+                }
+            }
+        }
+        match action {
+            Action::ReaderSplit => {
+                shell.move_preview_to_panel(outcome);
+            }
+            Action::EditorClose => {
+                shell.notes.focused = false;
+                shell.ports.focused = false;
+                shell.reader_route.focused = true;
+                if let Some(preview) = &mut shell.file_preview {
+                    let intent = preview.request_close();
+                    shell.apply_preview_intent(intent, outcome);
+                }
+            }
+            Action::DocumentFind
+            | Action::EditorUndo
+            | Action::EditorRedo
+            | Action::EditorCut
+            | Action::EditorCopy
+            | Action::EditorPaste
+            | Action::EditorSelectAll => {
+                let Some(key) = document_menu_key(action) else {
+                    return;
+                };
+                shell.notes.focused = false;
+                shell.ports.focused = false;
+                shell.reader_route.focused = true;
+                shell.preview_key(
+                    &crate::input::TerminalKey::new(
+                        KeyCode::Char(key),
+                        crossterm::event::KeyModifiers::CONTROL,
+                    ),
+                    outcome,
+                );
+            }
+            _ => return,
+        }
+        outcome.repaint = true;
+    }
 }
 
 impl FilePreview {
@@ -29,7 +181,7 @@ impl FilePreview {
         matches!(&self.body, Body::Text(r) if r.popup == Popup::Confirm && !r.confirm_visible)
     }
 
-    fn confirming(&self) -> bool {
+    pub(in crate::client::shell) fn confirming(&self) -> bool {
         matches!(&self.body, Body::Text(r) if r.popup == Popup::Confirm)
     }
 
@@ -208,21 +360,12 @@ impl ClientShellState {
         };
         let mut preview = FilePreview::complete(title.key, bytes, baseline, None)?;
         preview.title = title.display;
+        preview.origin = title.origin;
         if let Some(reader) = preview.reader_mut() {
             reader.doc.recovery_scope = Some(self.document_scope(&reader.path));
         }
         if line != 0 {
             preview.locate(line, column.max(1));
-        }
-        let endpoint = self.active_endpoint_id.clone();
-        if self.panel_files_take_pending(&endpoint) {
-            if let Some(reader) = preview.reader_mut() {
-                reader.embedded = true;
-            }
-            let title = preview.file_title().to_owned();
-            let index = self.panel_files_insert(&endpoint, title, preview, true);
-            self.note_select_file(index);
-            return Ok(());
         }
         if !self.replace_preview(preview) {
             return Err("Finish the current save or confirmation first".into());
@@ -247,17 +390,15 @@ impl ClientShellState {
             standalone: false,
             body: Body::Text(Box::new(reader)),
             title: title.display,
+            origin: title.origin,
             cached: None,
         };
         if line > 1 {
             preview.locate(line, 1);
         }
         let endpoint = self.active_endpoint_id.clone();
-        let panel_title = preview.file_title().to_owned();
-        let index = self.panel_files_insert(&endpoint, panel_title, preview, true);
         self.panel_files_take_pending(&endpoint);
-        self.panel_files_set_active(&endpoint, index);
-        self.note_select_file(index);
+        self.open_editor(preview, true);
         outcome.repaint = true;
     }
 
@@ -270,16 +411,31 @@ impl ClientShellState {
             return false;
         }
         let endpoint = self.active_endpoint_id.clone();
+        if !self.editor_active()
+            && !self.can_split_editor(&self.focused_pane_id().unwrap_or_default())
+        {
+            self.set_endpoint_error("Not enough room to split. Enlarge the terminal first.");
+            outcome.repaint = true;
+            return false;
+        }
         let Some(mut preview) = self.file_preview.take() else {
             return false;
         };
-        preview.standalone = false;
+        let link = preview.standalone;
         if let Some(reader) = preview.reader_mut() {
             reader.embedded = true;
         }
-        let title = preview.file_title().to_owned();
-        let dedupe = self.reader_route.save.is_none();
-        let index = self.panel_files_insert(&endpoint, title, preview, dedupe);
+        let decoding = !preview.is_text();
+        let index = self.open_editor(preview, true);
+        if link {
+            if let Some(id) = self.panel_files_id_at(&endpoint, index) {
+                self.notes.files.set_link_origin(
+                    &endpoint,
+                    id,
+                    std::mem::take(&mut self.reader_route.link_edit),
+                );
+            }
+        }
         self.panel_files_take_pending(&endpoint);
         if self.reader_route.save.is_some() && self.reader_route.panel_save.is_none() {
             if let Some(id) = self.panel_files_id_at(&endpoint, index) {
@@ -292,10 +448,15 @@ impl ClientShellState {
         self.panel_files_set_active(&endpoint, index);
         self.reader_route.next = None;
         self.reader_route.focused = false;
-        self.preview_worker.cancel();
+        if decoding && self.preview_worker.loading() {
+            self.editors.image = self
+                .panel_files_id_at(&endpoint, index)
+                .map(|id| (endpoint.clone(), id));
+        }
         self.terminal_link = None;
         self.reader_route.link_edit = Default::default();
-        self.note_select_file(index);
+        self.focus_editor();
+        outcome.resize = true;
         outcome.repaint = true;
         true
     }
@@ -538,9 +699,55 @@ impl ClientShellState {
         true
     }
 
+    // The single linked editing protocol owns a standalone reader. Move the
+    // selected preview with its original authorization, then request fresh bytes.
+    pub(in crate::client::shell) fn edit_link_from_editor(
+        &mut self,
+        index: usize,
+        outcome: &mut ClientShellInput,
+    ) {
+        if self.file_preview.is_some()
+            || self.reader_route.save.is_some()
+            || self.reader_route.next.is_some()
+        {
+            self.set_panel_file_message(index, "Finish the current save or confirmation first");
+            return;
+        }
+        let endpoint = self.active_endpoint_id.clone();
+        let Some((id, mut preview, link)) = self.notes.files.take_link(&endpoint, index) else {
+            self.set_panel_file_message(index, "Reopen the link to authorize editing");
+            return;
+        };
+        self.forget_editor(&endpoint, id);
+        if let Some(reader) = preview.reader_mut() {
+            reader.embedded = false;
+            reader.panel_split = false;
+        }
+        self.reader_route.next = Some(preview);
+        self.install_next_preview();
+        self.reader_route.link_edit = link;
+        self.apply_preview_intent(Intent::EditSource, outcome);
+    }
+
     // Keep the original reader, including its undo history, until Close.
     // A decoder started for a queued image belongs to that image alone.
     pub(super) fn replace_preview(&mut self, next: FilePreview) -> bool {
+        let endpoint = self.active_endpoint_id.clone();
+        let pinned = self.panel_files_take_pending(&endpoint);
+        if (pinned || self.editor_active())
+            && self.file_preview.is_none()
+            && self.editor_scope_available()
+        {
+            self.terminal_link = None;
+            let decoding = !next.is_text();
+            let index = self.open_editor(next, pinned);
+            if decoding {
+                self.editors.image = self
+                    .panel_files_id_at(&endpoint, index)
+                    .map(|id| (endpoint, id));
+            }
+            return true;
+        }
         if self.reader_route.save.is_some() || self.reader_route.next.is_some() {
             return false;
         }
@@ -792,6 +999,52 @@ impl ClientShellState {
             return false;
         };
         let inside = contains(area, (mouse.column, mouse.row));
+        if inside && mouse.kind == MouseEventKind::Down(MouseButton::Right) {
+            // Existing reader popups and in-progress selection gestures own
+            // input until dismissed; right-click must never replace them.
+            if preview.captured()
+                || matches!(&preview.body, Body::Text(reader) if reader.popup != Popup::None)
+            {
+                self.preview_release = Some(MouseButton::Right);
+                return true;
+            }
+            let Some(snapshot) = self.snapshot.as_deref() else {
+                return true;
+            };
+            let (reader_id, baseline) = match &preview.body {
+                Body::Text(reader) => (Some(reader.live_id), reader.doc.baseline().cloned()),
+                _ => (None, None),
+            };
+            let selection = preview.note_selection();
+            let selected_text = preview
+                .note_text()
+                .get(selection.clone())
+                .unwrap_or_default()
+                .to_owned();
+            let target = MenuTarget {
+                endpoint: self.active_endpoint_id.clone(),
+                generation: self.active_snapshot_generation,
+                boot: snapshot.boot_id.clone(),
+                workspace: snapshot.focused_workspace_id.clone(),
+                tab: snapshot.focused_tab_id.clone(),
+                reader_generation: self.reader_route.generation,
+                reader_id,
+                baseline,
+                text: preview.document_text_actions_available(),
+                editable: preview.document_text_mutations_available(),
+                selection,
+                selected_text,
+            };
+            self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+                target: ClientContextMenuTarget::Reader(target),
+                x: mouse.column,
+                y: mouse.row,
+                highlighted: 0,
+            }));
+            self.preview_release = Some(MouseButton::Right);
+            outcome.repaint = true;
+            return true;
+        }
         if mouse.kind == MouseEventKind::Moved {
             // Keep cached document pixels across motion within a single target.
             if let Body::Text(reader) = &mut preview.body {
@@ -821,6 +1074,13 @@ impl ClientShellState {
                 return true;
             }
             if !preview.is_text() {
+                if button == MouseButton::Left
+                    && mouse.row == area.y
+                    && mouse.column >= area.right().saturating_sub(10)
+                {
+                    self.move_preview_to_panel(outcome);
+                    return true;
+                }
                 let intent = preview.request_close();
                 self.apply_preview_intent(intent, outcome);
                 return true;
@@ -840,9 +1100,239 @@ impl ClientShellState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::shell::{tests::snapshot, ClientShellConfig};
+    use crate::client::shell::{
+        tests::{snapshot, surface},
+        ClientShellConfig,
+    };
     use crate::input::TerminalKey;
     use crossterm::event::KeyModifiers;
+
+    fn reader_menu_shell() -> ClientShellState {
+        let mut shell = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        shell.config.mouse_capture = true;
+        shell.set_snapshot(Box::new(snapshot()));
+        shell.set_pane_surface(surface());
+        shell.overlay = None;
+        shell
+            .open_document(
+                "first".into(),
+                b"alpha\nbeta".to_vec(),
+                "first-source".into(),
+                "v1".into(),
+                1,
+                1,
+            )
+            .unwrap();
+        shell.compose(106, 30).expect("reader frame");
+        shell
+    }
+
+    fn reader_menu_point(shell: &ClientShellState) -> (u16, u16) {
+        let area = shell.layout(106, 30).pane_surface;
+        (area.x + 4, area.y + 2)
+    }
+
+    fn reader_menu_open(shell: &mut ClientShellState, outcome: &mut ClientShellInput) {
+        let (column, row) = reader_menu_point(shell);
+        for kind in [
+            MouseEventKind::Down(MouseButton::Right),
+            MouseEventKind::Up(MouseButton::Right),
+        ] {
+            shell.handle_mouse(
+                MouseEvent {
+                    kind,
+                    column,
+                    row,
+                    modifiers: KeyModifiers::NONE,
+                },
+                outcome,
+            );
+        }
+        assert!(matches!(
+            shell.overlay,
+            Some(ClientShellOverlay::ContextMenu(_))
+        ));
+    }
+
+    fn reader_menu_index(shell: &ClientShellState, action: ClientContextMenuAction) -> usize {
+        let Some(ClientShellOverlay::ContextMenu(menu)) = &shell.overlay else {
+            panic!("reader menu missing");
+        };
+        menu.items()
+            .iter()
+            .position(|item| item.action == action)
+            .expect("reader action")
+    }
+
+    fn reader_menu_choose(
+        shell: &mut ClientShellState,
+        action: ClientContextMenuAction,
+        outcome: &mut ClientShellInput,
+    ) {
+        reader_menu_open(shell, outcome);
+        let index = reader_menu_index(shell, action);
+        shell.activate_context_menu_item(index, outcome);
+    }
+
+    #[test]
+    fn reader_context_menu_is_above_reader_and_uses_existing_selection() {
+        use ClientContextMenuAction as Action;
+
+        let mut shell = reader_menu_shell();
+        let mut outcome = ClientShellInput::default();
+        reader_menu_open(&mut shell, &mut outcome);
+        let Some(ClientShellOverlay::ContextMenu(menu)) = &shell.overlay else {
+            panic!("reader menu missing");
+        };
+        let actions: Vec<_> = menu.items().iter().map(|item| item.action).collect();
+        assert!(actions.contains(&Action::ReaderSplit));
+        assert!(actions.contains(&Action::DocumentFind));
+        assert!(actions.contains(&Action::EditorSelectAll));
+        assert!(!actions.contains(&Action::EditorPaste));
+        assert!(!actions.contains(&Action::EditorCut));
+        assert_eq!(actions.last(), Some(&Action::EditorClose));
+        shell.compose(106, 30).expect("menu frame");
+        assert!(!shell.hits.context_menu_rows.is_empty());
+        let paste = shell.handle_raw_events(vec![RawInputEvent::Paste("leak".into())]);
+        assert!(paste.requests.is_empty());
+        assert_eq!(
+            shell.file_preview.as_ref().unwrap().file_text(),
+            Some("alpha\nbeta")
+        );
+        let area = shell.layout(106, 30).pane_surface;
+        let outside = (area.right() - 2, area.bottom() - 2);
+        let dismiss = shell.handle_raw_events(
+            [
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left),
+            ]
+            .into_iter()
+            .map(|kind| {
+                RawInputEvent::Mouse(MouseEvent {
+                    kind,
+                    column: outside.0,
+                    row: outside.1,
+                    modifiers: KeyModifiers::NONE,
+                })
+            })
+            .collect(),
+        );
+        assert!(dismiss.requests.is_empty());
+        assert!(shell.overlay.is_none());
+        assert!(shell
+            .file_preview
+            .as_ref()
+            .unwrap()
+            .note_selection()
+            .is_empty());
+        reader_menu_open(&mut shell, &mut outcome);
+        let index = reader_menu_index(&shell, Action::EditorSelectAll);
+        shell.activate_context_menu_item(index, &mut outcome);
+        reader_menu_choose(&mut shell, Action::EditorCopy, &mut outcome);
+        assert_eq!(shell.reader_route.clipboard.as_deref(), Some("alpha\nbeta"));
+        assert!(outcome.requests.is_empty());
+    }
+
+    #[test]
+    fn reader_context_menu_editing_guards_stale_selection_and_confirmation() {
+        use ClientContextMenuAction as Action;
+
+        let mut shell = reader_menu_shell();
+        shell
+            .file_preview
+            .as_mut()
+            .unwrap()
+            .reader_mut()
+            .unwrap()
+            .doc
+            .editing = true;
+        let mut outcome = ClientShellInput::default();
+        reader_menu_choose(&mut shell, Action::EditorSelectAll, &mut outcome);
+        reader_menu_choose(&mut shell, Action::EditorCut, &mut outcome);
+        assert_eq!(shell.file_preview.as_ref().unwrap().file_text(), Some(""));
+        reader_menu_choose(&mut shell, Action::EditorUndo, &mut outcome);
+        assert_eq!(
+            shell.file_preview.as_ref().unwrap().file_text(),
+            Some("alpha\nbeta")
+        );
+        reader_menu_choose(&mut shell, Action::EditorRedo, &mut outcome);
+        assert_eq!(shell.file_preview.as_ref().unwrap().file_text(), Some(""));
+        reader_menu_choose(&mut shell, Action::EditorPaste, &mut outcome);
+        assert_eq!(
+            shell.file_preview.as_ref().unwrap().file_text(),
+            Some("alpha\nbeta")
+        );
+        reader_menu_choose(&mut shell, Action::EditorSelectAll, &mut outcome);
+        reader_menu_open(&mut shell, &mut outcome);
+        let cut = reader_menu_index(&shell, Action::EditorCut);
+        let _ = shell
+            .file_preview
+            .as_mut()
+            .unwrap()
+            .key(&TerminalKey::new(KeyCode::Home, KeyModifiers::NONE));
+        shell.activate_context_menu_item(cut, &mut outcome);
+        assert_eq!(
+            shell.file_preview.as_ref().unwrap().file_text(),
+            Some("alpha\nbeta")
+        );
+
+        shell.file_preview.as_mut().unwrap().paste("!");
+        reader_menu_choose(&mut shell, Action::EditorClose, &mut outcome);
+        assert!(shell.file_preview.as_ref().unwrap().confirming());
+        let (column, row) = reader_menu_point(&shell);
+        shell.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Right),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut outcome,
+        );
+        assert!(shell.overlay.is_none());
+        assert!(shell.file_preview.as_ref().unwrap().confirming());
+        assert!(outcome.requests.is_empty());
+    }
+
+    #[test]
+    fn reader_context_menu_find_split_and_replacement_keep_targets_separate() {
+        use ClientContextMenuAction as Action;
+
+        let mut shell = reader_menu_shell();
+        let mut outcome = ClientShellInput::default();
+        reader_menu_choose(&mut shell, Action::DocumentFind, &mut outcome);
+        assert!(matches!(
+            &shell.file_preview.as_ref().unwrap().body,
+            Body::Text(reader) if reader.popup == Popup::Find
+        ));
+        let _ = shell
+            .file_preview
+            .as_mut()
+            .unwrap()
+            .key(&TerminalKey::new(KeyCode::Esc, KeyModifiers::NONE));
+        reader_menu_open(&mut shell, &mut outcome);
+        let close = reader_menu_index(&shell, Action::EditorClose);
+        shell
+            .open_document(
+                "second".into(),
+                b"replacement".to_vec(),
+                "second-source".into(),
+                "v2".into(),
+                1,
+                1,
+            )
+            .unwrap();
+        shell.activate_context_menu_item(close, &mut outcome);
+        assert_eq!(
+            shell.file_preview.as_ref().unwrap().file_text(),
+            Some("replacement")
+        );
+        reader_menu_choose(&mut shell, Action::ReaderSplit, &mut outcome);
+        assert!(shell.file_preview.is_none());
+        assert!(shell.editor_active());
+        assert!(outcome.resize);
+        assert!(outcome.requests.is_empty());
+    }
 
     #[test]
     fn linked_edit_installs_original_bytes_and_preserves_logical_position() {

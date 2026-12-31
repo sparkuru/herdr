@@ -55,6 +55,7 @@ pub(super) struct Hits {
     form_snapshot: Option<FormSnapshot>,
     entries: Vec<(Rect, SidebarHit)>,
     choices: Vec<(Rect, usize)>,
+    menu_first: usize,
     confirm_review: Option<(u64, usize)>,
     advanced: Rect,
     host_picker: Rect,
@@ -96,6 +97,11 @@ enum Popup {
     Menu {
         target: MenuTarget,
         selected: usize,
+        first: usize,
+        anchor: (u16, u16),
+        items: Vec<MenuAction>,
+        scope: Vec<(u64, u64, bool)>,
+        failed: bool,
     },
     Confirm {
         title: String,
@@ -434,12 +440,106 @@ impl Ports {
         self.focus = field;
     }
 
-    fn begin_menu(&mut self, target: MenuTarget) {
+    fn begin_menu(&mut self, target: MenuTarget, anchor: (u16, u16)) {
+        let items = self.menu_items(&target);
+        let scope = self.menu_scope(&target);
+        let failed = match &target {
+            MenuTarget::Rule(id, revision) => self
+                .rule(*id, *revision)
+                .is_some_and(|rule| rule.error.is_some()),
+            _ => false,
+        };
         self.popup = Some(Popup::Menu {
             target,
             selected: 0,
+            first: 0,
+            anchor,
+            items,
+            scope,
+            failed,
         });
         self.message = None;
+    }
+
+    fn menu_scope(&self, target: &MenuTarget) -> Vec<(u64, u64, bool)> {
+        let mut scope: Vec<_> = self
+            .rules
+            .iter()
+            .filter(|rule| match target {
+                MenuTarget::All => true,
+                MenuTarget::Group(group) => rule.target == *group,
+                MenuTarget::Rule(id, revision) => rule.id == *id && rule.revision == *revision,
+            })
+            .map(|rule| (rule.id, rule.revision, rule.listening))
+            .collect();
+        scope.sort_unstable();
+        scope
+    }
+
+    fn move_menu_selection(&mut self, delta: isize, visible: usize) {
+        if let Some(Popup::Menu {
+            selected,
+            first,
+            items,
+            ..
+        }) = self.popup.as_mut()
+        {
+            *selected = selected
+                .saturating_add_signed(delta)
+                .min(items.len().saturating_sub(1));
+            let lines = view::menu_lines(items);
+            let row = lines
+                .iter()
+                .position(|line| line.is_some_and(|(index, _)| index == *selected))
+                .unwrap_or(0);
+            let visible = visible.max(1);
+            *first = (*first).min(lines.len().saturating_sub(visible));
+            if row < *first {
+                *first = row;
+            } else if row >= first.saturating_add(visible) {
+                *first = row + 1 - visible;
+            }
+        }
+    }
+
+    fn scroll_menu(&mut self, down: bool, visible_first: usize, visible: usize) {
+        if let Some(Popup::Menu {
+            selected,
+            first,
+            items,
+            ..
+        }) = self.popup.as_mut()
+        {
+            let lines = view::menu_lines(items);
+            if visible == 0 || lines.len() <= visible {
+                return;
+            }
+            let current = lines
+                .iter()
+                .position(|line| line.is_some_and(|(index, _)| index == *selected))
+                .unwrap_or(0);
+            let old_first = visible_first.min(lines.len() - visible);
+            let next = if down {
+                old_first.saturating_add(3).min(lines.len() - visible)
+            } else {
+                old_first.saturating_sub(3)
+            };
+            let offset = current
+                .saturating_sub(old_first)
+                .min(visible.saturating_sub(1));
+            let desired = next + offset;
+            if let Some((_, index)) = lines
+                .iter()
+                .enumerate()
+                .skip(next)
+                .take(visible)
+                .filter_map(|(row, line)| line.map(|(index, _)| (row, index)))
+                .min_by_key(|(row, _)| (row.abs_diff(desired), *row))
+            {
+                *selected = index;
+                *first = next;
+            }
+        }
     }
 
     fn begin_confirmation(&mut self, title: String, actions: Vec<Action>) {
@@ -949,9 +1049,38 @@ impl ClientShellState {
     }
 
     fn ports_menu(&mut self, target: MenuTarget) {
-        self.ports.begin_menu(target);
+        let anchor = self
+            .hits
+            .ports_sidebar
+            .entries
+            .iter()
+            .find_map(|(rect, hit)| {
+                let matches_target = match (&target, hit) {
+                    (MenuTarget::All, SidebarHit::Menu) => true,
+                    (MenuTarget::Group(group), SidebarHit::Group(name)) => group == name,
+                    (MenuTarget::Rule(id, revision), SidebarHit::Rule(row_id, row_revision)) => {
+                        id == row_id && revision == row_revision
+                    }
+                    _ => false,
+                };
+                matches_target.then_some((rect.x, rect.y))
+            })
+            .unwrap_or((
+                self.hits.ports_sidebar.area.x,
+                self.hits.ports_sidebar.area.y,
+            ));
+        self.ports_menu_at(target, anchor);
+    }
+
+    fn ports_menu_at(&mut self, target: MenuTarget, anchor: (u16, u16)) {
+        self.ports.begin_menu(target, anchor);
         self.hits.ports = Hits::default();
         self.show_ports_popup();
+    }
+
+    fn move_ports_menu_selection(&mut self, delta: isize) {
+        let visible = usize::from(self.hits.ports.area.height.saturating_sub(2));
+        self.ports.move_menu_selection(delta, visible);
     }
 
     fn ports_load_details(&mut self) {
@@ -1320,16 +1449,35 @@ impl ClientShellState {
 
     fn ports_activate_choice(&mut self, choice: usize, outcome: &mut ClientShellInput) {
         match self.ports.popup.clone() {
-            Some(Popup::Menu { target, .. }) => {
-                if self
-                    .hits
-                    .ports
-                    .choices
-                    .iter()
-                    .any(|(_, visible)| *visible == choice)
-                {
-                    if let Some(action) = self.ports.menu_items(&target).get(choice).copied() {
+            Some(Popup::Menu {
+                target,
+                items,
+                scope,
+                ..
+            }) => {
+                if let Some(action) = items.get(choice).copied() {
+                    if !self
+                        .hits
+                        .ports
+                        .choices
+                        .iter()
+                        .any(|(_, visible)| *visible == choice)
+                    {
+                        return;
+                    }
+                    let group_exists = !matches!(&target, MenuTarget::Group(_))
+                        || !self.ports.menu_scope(&target).is_empty();
+                    let same_batch = !matches!(action, MenuAction::StartAll | MenuAction::StopAll)
+                        || self.ports.menu_scope(&target) == scope;
+                    if group_exists
+                        && same_batch
+                        && self.ports.menu_items(&target).contains(&action)
+                    {
                         self.ports_activate_menu(target, action, outcome);
+                    } else {
+                        self.ports.message = Some("Forwards changed; reopen the menu.".into());
+                        self.close_ports_popup();
+                        outcome.repaint = true;
                     }
                 }
             }
@@ -1560,17 +1708,20 @@ impl ClientShellState {
                     }
                 }
             },
-            Some(Popup::Menu { target, selected }) => match key.code {
+            Some(Popup::Menu { selected, .. }) => match key.code {
                 KeyCode::Esc => self.ports_cancel_popup(),
-                KeyCode::Up | KeyCode::BackTab => {
-                    let selected = selected.saturating_sub(1);
-                    self.ports.popup = Some(Popup::Menu { target, selected });
+                KeyCode::Up | KeyCode::BackTab => self.move_ports_menu_selection(-1),
+                KeyCode::Down | KeyCode::Tab => self.move_ports_menu_selection(1),
+                KeyCode::PageUp | KeyCode::PageDown => {
+                    let page = self.hits.ports.area.height.saturating_sub(3).max(1) as isize;
+                    self.move_ports_menu_selection(if key.code == KeyCode::PageUp {
+                        -page
+                    } else {
+                        page
+                    });
                 }
-                KeyCode::Down | KeyCode::Tab => {
-                    let selected =
-                        (selected + 1).min(self.ports.menu_items(&target).len().saturating_sub(1));
-                    self.ports.popup = Some(Popup::Menu { target, selected });
-                }
+                KeyCode::Home => self.move_ports_menu_selection(isize::MIN),
+                KeyCode::End => self.move_ports_menu_selection(isize::MAX),
                 KeyCode::Enter => self.ports_activate_choice(selected, outcome),
                 _ => {}
             },
@@ -1689,15 +1840,13 @@ impl ClientShellState {
                     });
                     outcome.repaint = true;
                 }
-                Some(Popup::Menu { target, selected }) => {
-                    let selected = if mouse.kind == MouseEventKind::ScrollDown {
-                        selected
-                            .saturating_add(3)
-                            .min(self.ports.menu_items(&target).len().saturating_sub(1))
-                    } else {
-                        selected.saturating_sub(3)
-                    };
-                    self.ports.popup = Some(Popup::Menu { target, selected });
+                Some(Popup::Menu { .. }) => {
+                    let visible = usize::from(self.hits.ports.area.height.saturating_sub(2));
+                    self.ports.scroll_menu(
+                        mouse.kind == MouseEventKind::ScrollDown,
+                        self.hits.ports.menu_first,
+                        visible,
+                    );
                     outcome.repaint = true;
                 }
                 Some(Popup::Details {
@@ -1727,12 +1876,35 @@ impl ClientShellState {
                 self.ports.pointer = pointer;
                 outcome.repaint = true;
             }
+            let Some(index) = self
+                .hits
+                .ports
+                .choices
+                .iter()
+                .find_map(|(rect, index)| contains(*rect, point).then_some(*index))
+            else {
+                return;
+            };
+            let Some(Popup::Menu {
+                selected, first, ..
+            }) = self.ports.popup.as_mut()
+            else {
+                return;
+            };
+            if *selected != index || *first != self.hits.ports.menu_first {
+                *selected = index;
+                *first = self.hits.ports.menu_first;
+                outcome.repaint = true;
+            }
             return;
         }
-        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+        let MouseEventKind::Down(button) = mouse.kind else {
+            return;
+        };
+        if button != MouseButton::Left && contains(self.hits.ports.area, point) {
             return;
         }
-        self.ports.capture_release = Some(MouseButton::Left);
+        self.ports.capture_release = Some(button);
         if !contains(self.hits.ports.area, point) {
             self.ports_cancel_popup();
         } else if self.ports.form_active()
@@ -1839,21 +2011,39 @@ impl ClientShellState {
                     .iter()
                     .find(|(rect, _)| contains(*rect, point))
                     .map(|(_, hit)| hit.clone());
+                if button == MouseButton::Right {
+                    match hit {
+                        Some(SidebarHit::Group(group))
+                        | Some(SidebarHit::GroupMenu(group))
+                        | Some(SidebarHit::GroupAdd(group)) => {
+                            self.ports.selected = None;
+                            self.ports.selected_group = Some(group.clone());
+                            self.ports_menu_at(MenuTarget::Group(group), point);
+                        }
+                        Some(SidebarHit::Rule(id, revision))
+                        | Some(SidebarHit::RuleMenu(id, revision)) => {
+                            self.ports_rule_click(id, revision, true, Some(point), outcome);
+                        }
+                        _ => self.ports_menu_at(MenuTarget::All, point),
+                    }
+                    outcome.repaint = true;
+                    return;
+                }
                 match hit {
                     Some(SidebarHit::Add) => self.ports_form(FormMode::Add, None),
-                    Some(SidebarHit::Menu) => self.ports_menu(MenuTarget::All),
+                    Some(SidebarHit::Menu) => self.ports_menu_at(MenuTarget::All, point),
                     Some(SidebarHit::Close) => self.open_ports(outcome),
-                    Some(SidebarHit::Group(group)) if button == MouseButton::Left => {
+                    Some(SidebarHit::Group(group)) => {
                         self.ports.selected = None;
                         self.ports.selected_group = Some(group.clone());
                         if !self.ports.collapsed.remove(&group) {
                             self.ports.collapsed.insert(group);
                         }
                     }
-                    Some(SidebarHit::Group(group)) | Some(SidebarHit::GroupMenu(group)) => {
+                    Some(SidebarHit::GroupMenu(group)) => {
                         self.ports.selected = None;
                         self.ports.selected_group = Some(group.clone());
-                        self.ports_menu(MenuTarget::Group(group));
+                        self.ports_menu_at(MenuTarget::Group(group), point);
                     }
                     Some(SidebarHit::GroupAdd(group)) => {
                         self.ports.selected = None;
@@ -1861,10 +2051,10 @@ impl ClientShellState {
                         self.ports_form(FormMode::Add, Some(&group));
                     }
                     Some(SidebarHit::Rule(id, revision)) => {
-                        self.ports_rule_click(id, revision, button == MouseButton::Right, outcome)
+                        self.ports_rule_click(id, revision, false, None, outcome)
                     }
                     Some(SidebarHit::RuleMenu(id, revision)) => {
-                        self.ports_rule_click(id, revision, true, outcome)
+                        self.ports_rule_click(id, revision, true, Some(point), outcome)
                     }
                     Some(SidebarHit::LoadError) => {
                         self.ports_load_details();
@@ -1882,6 +2072,7 @@ impl ClientShellState {
         id: u64,
         revision: u64,
         menu: bool,
+        anchor: Option<(u16, u16)>,
         outcome: &mut ClientShellInput,
     ) {
         let Some(rule) = self.ports.rule(id, revision).cloned() else {
@@ -1893,7 +2084,12 @@ impl ClientShellState {
         self.ports.message = None;
         if menu {
             self.ports.last_click = None;
-            self.ports_menu(MenuTarget::Rule(rule.id, rule.revision));
+            let target = MenuTarget::Rule(rule.id, rule.revision);
+            if let Some(anchor) = anchor {
+                self.ports_menu_at(target, anchor);
+            } else {
+                self.ports_menu(target);
+            }
         } else {
             let now = Instant::now();
             let double = self

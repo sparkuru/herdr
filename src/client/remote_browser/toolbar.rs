@@ -105,38 +105,40 @@ impl RemoteBrowser {
 
     pub(super) fn draw_toolbar(&self, buffer: &mut Buffer, palette: &Palette, normal: Style) {
         let accent = normal.fg(palette.accent).add_modifier(Modifier::BOLD);
-        let hover = normal
+        let control_bg = if palette.surface0 == ratatui::style::Color::Reset {
+            palette.surface1
+        } else {
+            palette.surface0
+        };
+        let resting = normal.fg(palette.text).bg(control_bg);
+        let mut hover = normal
+            .fg(palette.text)
             .bg(palette.active_row_bg)
             .add_modifier(Modifier::BOLD);
+        if palette.active_row_bg == control_bg {
+            hover = hover.add_modifier(Modifier::UNDERLINED);
+        }
         for (button, x, label) in self.visible_toolbar(buffer.area.width) {
-            if matches!(button, Button::Pin | Button::Refresh) {
-                buffer.set_string(
-                    x,
-                    0,
-                    label,
-                    if self.hover == Some(button) {
-                        hover.fg(palette.accent)
-                    } else {
-                        accent
-                    },
-                );
-                continue;
-            }
             let active = matches!(
                 (button, self.mode),
                 (Button::Files, Mode::Files)
                     | (Button::Search, Mode::Search)
                     | (Button::Git, Mode::Git)
-            );
+            ) || button == Button::Pin && self.pinned;
             let style = if active {
-                normal
+                let selected = normal
                     .bg(palette.accent)
                     .fg(palette.accent_foreground())
-                    .add_modifier(Modifier::BOLD)
+                    .add_modifier(Modifier::BOLD);
+                if self.hover == Some(button) {
+                    selected.add_modifier(Modifier::UNDERLINED)
+                } else {
+                    selected
+                }
             } else if self.hover == Some(button) {
                 hover
             } else {
-                normal
+                resting
             };
             buffer.set_string(x, 0, label, style);
         }
@@ -181,7 +183,7 @@ impl RemoteBrowser {
                     if self.hover == Some(Button::Menu) {
                         hover
                     } else {
-                        accent
+                        resting
                     },
                 );
             } else {
@@ -252,8 +254,37 @@ mod tests {
                 end = start + label.chars().count() as u16;
                 assert!(end <= width);
                 for x in start..end {
+                    b.hover = None;
+                    let active = matches!(
+                        (button, b.mode),
+                        (Button::Files, Mode::Files)
+                            | (Button::Search, Mode::Search)
+                            | (Button::Git, Mode::Git)
+                    ) || button == Button::Pin && b.pinned;
+                    let mut buf = Buffer::empty(Rect::new(0, 0, width, 12));
+                    b.draw_toolbar(&mut buf, &palette, Style::default());
+                    assert_eq!(
+                        buf[(x, 0)].bg,
+                        if active {
+                            palette.accent
+                        } else {
+                            palette.surface0
+                        }
+                    );
                     b.toolbar_hover(x, 0);
                     assert_eq!(b.hover, Some(button));
+                    b.draw_toolbar(&mut buf, &palette, Style::default());
+                    assert_eq!(
+                        buf[(x, 0)].bg,
+                        if active {
+                            palette.accent
+                        } else {
+                            palette.active_row_bg
+                        }
+                    );
+                    if active {
+                        assert!(buf[(x, 0)].modifier.contains(Modifier::UNDERLINED));
+                    }
                     let mode = match button {
                         Button::Files => Mode::Files,
                         Button::Search => Mode::Search,
@@ -275,6 +306,29 @@ mod tests {
             assert_eq!(b.hover, None);
             b.limited = true;
             assert_eq!(b.visible_toolbar(width).nth(1), Some(search));
+        }
+        let mut b = RemoteBrowser {
+            tools: Some((true, true)),
+            hover: Some(Button::Search),
+            ..Default::default()
+        };
+        for palette in [Palette::solarized_light(), Palette::terminal()] {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 32, 12));
+            b.draw_toolbar(&mut buf, &palette, Style::default());
+            let (_, search_x, _) = toolbar(32, false)[1];
+            assert_eq!(buf[(search_x, 0)].bg, palette.active_row_bg);
+            assert!(buf[(search_x, 0)].modifier.contains(Modifier::UNDERLINED));
+            b.hover = None;
+            b.draw_toolbar(&mut buf, &palette, Style::default());
+            assert_eq!(
+                buf[(search_x, 0)].bg,
+                if palette.surface0 == ratatui::style::Color::Reset {
+                    palette.surface1
+                } else {
+                    palette.surface0
+                }
+            );
+            b.hover = Some(Button::Search);
         }
     }
 }

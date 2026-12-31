@@ -589,18 +589,35 @@ impl HeadlessServer {
                     }) {
                         continue;
                     }
-                    crate::ui::resize_tab_surface(
-                        &self.app.state,
-                        &self.app.terminal_runtimes,
-                        target.workspace_index,
-                        target.tab_index,
-                        area,
-                        if cell_size.is_known() {
-                            *cell_size
-                        } else {
-                            crate::kitty_graphics::HostCellSize::default()
-                        },
-                    );
+                    let cell_size = if cell_size.is_known() {
+                        *cell_size
+                    } else {
+                        crate::kitty_graphics::HostCellSize::default()
+                    };
+                    if let Some(projection) = client
+                        .surface_projection
+                        .as_ref()
+                        .filter(|p| p.tab_id == tab_id)
+                    {
+                        crate::ui::compute_projected_tab_surface(
+                            &self.app.state,
+                            &self.app.terminal_runtimes,
+                            Some(target),
+                            area,
+                            true,
+                            cell_size,
+                            Some(projection),
+                        );
+                    } else {
+                        crate::ui::resize_tab_surface(
+                            &self.app.state,
+                            &self.app.terminal_runtimes,
+                            target.workspace_index,
+                            target.tab_index,
+                            area,
+                            cell_size,
+                        );
+                    }
                 }
             }
         }
@@ -620,6 +637,15 @@ impl HeadlessServer {
             let area = Rect::new(0, 0, cols, rows);
             let shell_target = self.shell_target_for_client(client_id);
             let shell_tab_id = self.shell_tab_id_for_client(client_id);
+            if let Some(client) = self.clients.get_mut(&client_id) {
+                if client
+                    .surface_projection
+                    .as_ref()
+                    .is_some_and(|p| Some(&p.tab_id) != shell_tab_id.as_ref())
+                {
+                    client.surface_projection = None;
+                }
+            }
             let shell_shows_popup = shell_tab_id.as_deref() == self.popup_owner_tab_id.as_deref();
             let shell_graphics_delivery = self
                 .clients
@@ -647,6 +673,10 @@ impl HeadlessServer {
                     render_cell_size,
                     &shell_graphics_delivery,
                     client_id,
+                    self.clients
+                        .get(&client_id)
+                        .and_then(|client| client.surface_projection.as_ref())
+                        .filter(|p| Some(&p.tab_id) == shell_tab_id.as_ref()),
                 );
                 crate::render_prof::duration_since(
                     "full_render.render_tab_surface_virtual",

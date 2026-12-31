@@ -204,6 +204,10 @@ impl Document {
                 .len()
     }
 
+    pub(super) fn baseline(&self) -> Option<&Baseline> {
+        self.original.as_ref().map(|original| &original.baseline)
+    }
+
     pub fn saving(&self) -> bool {
         self.pending.is_some()
     }

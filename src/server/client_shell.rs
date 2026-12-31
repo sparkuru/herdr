@@ -303,14 +303,16 @@ pub(super) fn render_pane_surface(
     cell_size: crate::kitty_graphics::HostCellSize,
     graphics_delivery: &crate::kitty_graphics::surface::DeliveryCache,
     client_id: u64,
+    projection: Option<&crate::ui::SurfaceProjection>,
 ) -> Result<RenderedPaneSurface, SurfaceRenderDeferred> {
-    let layout = crate::ui::compute_tab_surface_for(
+    let layout = crate::ui::compute_projected_tab_surface(
         &app.state,
         &app.terminal_runtimes,
         target,
         area,
         resize_panes,
         cell_size,
+        projection,
     );
     let mut content_revisions_before = std::collections::HashMap::new();
     if let Some(target) = target {

@@ -20,6 +20,7 @@ mod endpoint_notices;
 mod endpoint_sidebar;
 mod endpoints;
 pub(super) use endpoints::*;
+mod editor;
 mod file_preview;
 mod global_menu;
 mod graphics;
@@ -38,11 +39,14 @@ mod overlay_input;
 mod ports;
 mod ports_layout;
 mod preferences;
+mod projection;
 pub(crate) use preferences::{SidebarMigration, WorkgroupSidebar};
 pub(super) mod preview;
 mod preview_worker;
 mod render;
-pub(crate) use render::draw_menu_panel;
+pub(crate) use render::{
+    draw_menu_panel, native_menu_rect, render_native_context_menu, NativeContextMenuRow,
+};
 mod scroll;
 mod sections;
 mod settings;

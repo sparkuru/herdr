@@ -460,18 +460,25 @@ def controls(p, narrow=False):
 
     def visible():
         row = p.line(y)
-        return (p.hits(title("agents"), "side") == [resting]
+        suffix = rf" +{order}"
+        if narrow:
+            suffix = rf"(?:{suffix})?"
+        return (p.heading("agents", 1, hovered=True)
                 and not re.search(r"[▸▾⇩⇅]", row)
-                and re.search(rf"\bagents(?: \(1\))? +{order}$", row) is not None
-                and p.rows[y - 1][p.right - 1:p.right].isalpha()
-                and ("(" not in row if narrow else p.heading("agents", 1, hovered=True)))
+                and re.search(rf"\bagents \(1\){suffix}$", row) is not None)
 
     p.expect("agent-controls", visible)
+    if narrow and p.line(y).endswith("(1)"):
+        return None, None
     return p.point(rf"\b{order}\b", "side"), p.line(y).split()[-1]
 
 
 def sort_roundtrip(p, away, narrow=False):
     point, initial = controls(p, narrow)
+    if point is None:
+        p.motion(away)
+        p.expect("leave-count", lambda: not p.has(r"agents \(1\)", "side"))
+        return
     for changed in (True, False):
         p.click(point)
         p.motion(away)
@@ -495,9 +502,9 @@ def fold(p):
         resting = p.point(title(name), "side")
         entry = p.point(marker, name)
         p.motion(resting)
-        p.expect("hover-" + name, lambda: p.hits(title(name), "side") == [resting]
+        p.expect("hover-" + name, lambda: p.point(title(name), "side")[1] == resting[1]
                  and p.heading(name, count, hovered=True))
-        p.click(resting)
+        p.click(p.point(title(name), "side"))
         p.motion(away)
         p.expect("still-open-" + name, lambda: p.normal() and p.add_after(2)
                  and p.hits(marker, name) == [entry] and p.has("JOB-READY", "body")

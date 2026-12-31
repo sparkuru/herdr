@@ -60,8 +60,11 @@ fn fast_path_blocker(
 ) -> Option<&'static str> {
     if state.mode != ClientShellMode::Terminal {
         Some("client_surface_patch.fallback.mode")
-    } else if state.overlay.is_some() || state.file_preview.is_some() {
+    } else if state.overlay.is_some() || state.file_preview.is_some() || state.editor_blocks_patch()
+    {
         Some("client_surface_patch.fallback.overlay")
+    } else if state.file_drop_cue().is_some() {
+        Some("client_surface_patch.fallback.editor_drop")
     } else if state.compact_ports_visible() {
         Some("client_surface_patch.fallback.ports_overlay")
     } else if state.endpoint_error.is_some() {
@@ -215,7 +218,7 @@ impl ClientShellState {
                         cells: map_patch_cells(&row.cells, terminal_defaults),
                     })
                     .collect(),
-                cursor: if self.ports_sidebar_input_focused() {
+                cursor: if self.ports_sidebar_input_focused() || self.editor_focused() {
                     None
                 } else if self.dock_is_focused() {
                     let (cols, rows) = self.last_composed_size.unwrap_or_default();

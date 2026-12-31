@@ -138,16 +138,8 @@ impl Layout {
 }
 
 impl Reader {
-    pub(super) fn layout(&self, bounds: Rect) -> Layout {
+    fn reader_header(&self, layout: &mut Layout, header: &mut Rect, narrow: bool) {
         use Action::*;
-        let mut layout = Layout::default();
-        let mut body = bounds.inner(ratatui::layout::Margin::new(1, 1));
-        if body.is_empty() {
-            return layout;
-        }
-        let mut header = Rect::new(body.x, bounds.y, body.width, 1);
-        let mut footer = Rect::new(body.x, bounds.bottom() - 1, body.width, 1);
-        let narrow = body.width < 48;
         let mut button = |header: &mut Rect, label: &str, action, active| {
             layout.right(header, label, action, active);
             if !narrow {
@@ -156,12 +148,17 @@ impl Reader {
         };
         let close = if narrow { "×" } else { " × " };
         if self.doc.note && !self.embedded {
-            take(&mut header, close.width() as u16, true);
+            take(header, close.width() as u16, true);
             if !narrow {
-                take(&mut header, 1, true);
+                take(header, 1, true);
             }
-        } else {
-            button(&mut header, close, Close, false);
+        } else if !self.editor_tab {
+            button(header, close, Close, false);
+        }
+        let preserve_warning = self.path.starts_with("[truncated] ")
+            && usize::from(header.width) <= "[truncated]".width();
+        if !self.embedded && !self.doc.note && !preserve_warning {
+            button(header, if narrow { "◫" } else { " ◫ Split " }, Panel, false);
         }
         // Keep the truncation marker visible before allocating space for Find.
         let find = if narrow && self.doc.note && self.embedded {
@@ -195,37 +192,88 @@ impl Reader {
         let overflow =
             self.embedded && narrow && usize::from(header.width) < inline_width + history_width;
         if overflow {
-            button(&mut header, "⋯", More, self.popup == Popup::More);
+            button(header, "⋯", More, self.popup == Popup::More);
         } else {
             if !self.path.starts_with("[truncated] ")
                 || usize::from(header.width) >= "[truncated]".width() + find.width()
             {
-                button(&mut header, find, Find, self.popup.search());
+                button(header, find, Find, self.popup.search());
             } else if usize::from(header.width) > "[truncated]".width() {
                 button(
-                    &mut header,
+                    header,
                     if self.embedded { "⌕ " } else { "⌕" },
                     Find,
                     self.popup.search(),
                 );
             }
             if has_save {
-                button(&mut header, save, Save, self.doc.dirty);
+                button(header, save, Save, self.doc.dirty);
                 let history_fits = if narrow_note {
                     usize::from(header.width) >= reserve + 6
                 } else {
                     header.width >= 16
                 };
                 if history_fits {
-                    button(&mut header, " ↷ ", Redo, false);
-                    button(&mut header, " ↶ ", Undo, false);
+                    button(header, " ↷ ", Redo, false);
+                    button(header, " ↶ ", Undo, false);
                 }
             }
         }
         if narrow_note && header.width > 1 {
-            take(&mut header, 1, true);
+            take(header, 1, true);
         }
-        layout.title = header;
+        layout.title = *header;
+    }
+
+    pub(super) fn layout(&self, bounds: Rect) -> Layout {
+        use Action::*;
+        let mut layout = Layout::default();
+        let mut body = bounds.inner(ratatui::layout::Margin::new(1, 1));
+        if body.is_empty() {
+            return layout;
+        }
+        let mut header = Rect::new(body.x, bounds.y, body.width, 1);
+        let mut footer = Rect::new(body.x, bounds.bottom() - 1, body.width, 1);
+        let narrow = body.width < 48;
+        let line = self.doc.line(self.doc.current.cursor) + 1;
+        let col = self.column + 1;
+        let note_position = self.note_toolbar.map(|_| format!(" Ln{line} Col{col}"));
+        if let Some(save) = self.note_toolbar {
+            let tabs = FilePreview::note_tabs_width(bounds.width);
+            let mut tools = Rect::new(bounds.x + tabs, bounds.y, bounds.width - tabs, 1);
+            let compact = bounds.width <= 44;
+            let spaced = (7..=24).contains(&bounds.width) || bounds.width >= 29;
+            let close = if bounds.width < 6 { "× " } else { " × " };
+            layout.right(&mut tools, close, Close, false);
+            if spaced {
+                take(&mut tools, 1, true);
+            }
+            if bounds.width <= 24 {
+                layout.right(&mut tools, " ⋯ ", More, self.popup == Popup::More);
+            } else {
+                layout.right(&mut tools, " ⌕ ", Find, self.popup.search());
+                if spaced {
+                    take(&mut tools, 1, true);
+                }
+                let width = if compact { 8 } else { 9 };
+                layout.add(
+                    take(&mut tools, width, true),
+                    format!("{save:^width$}", width = usize::from(width)),
+                    Save,
+                    self.doc.dirty,
+                );
+                if spaced {
+                    take(&mut tools, 1, true);
+                }
+                layout.right(&mut tools, " ↷ ", Redo, false);
+                if spaced {
+                    take(&mut tools, 1, true);
+                }
+                layout.right(&mut tools, " ↶ ", Undo, false);
+            }
+        } else {
+            self.reader_header(&mut layout, &mut header, narrow);
+        }
         if self.diff.is_some() {
             if let Some(x) = footer_start(bounds) {
                 footer.width = x.saturating_sub(footer.x);
@@ -265,12 +313,18 @@ impl Reader {
                 self.syntax().map_or("Plain Text", |s| s.name)
             };
             let encoding = self.doc.current.encoding.name();
-            layout.right(
-                &mut footer,
-                &format!(" {language} ▾"),
-                Language,
-                self.popup == Popup::Language || self.live_preview,
-            );
+            let language = format!(" {language} ▾");
+            let reserved = note_position
+                .as_ref()
+                .map_or(0, |position| position.width());
+            if usize::from(footer.width) >= language.width() + reserved {
+                layout.right(
+                    &mut footer,
+                    &language,
+                    Language,
+                    self.popup == Popup::Language || self.live_preview,
+                );
+            }
             if !self.doc.note {
                 layout.right(
                     &mut footer,
@@ -279,16 +333,15 @@ impl Reader {
                     self.popup == Popup::Encoding,
                 );
             }
-            if !self.doc.note && self.diff.is_none() {
-                let label = if narrow { "Panel" } else { " Show in Panel " };
-                if usize::from(footer.width) >= label.width() + 12 {
-                    layout.right(&mut footer, label, Panel, false);
-                }
-            }
         }
-        let line = self.doc.line(self.doc.current.cursor) + 1;
-        let col = self.column + 1;
-        let position = if narrow {
+        let position = if let Some(compact) = note_position {
+            let full = format!(" Ln {line}, Col {col} ");
+            if full.width() <= usize::from(footer.width) {
+                full
+            } else {
+                compact
+            }
+        } else if narrow {
             format!(" {line}:{col} ")
         } else {
             format!(" Ln {line}, Col {col} ")
@@ -371,25 +424,39 @@ impl Reader {
         if self.popup.menu() {
             let items = self.options();
             let width = (bounds.width - 2).min(30);
-            let height = (items.len() as u16 + 1).max(2).min(body.height);
-            let x = bounds.right() - 1 - width;
+            // A one-row pane still needs a visible, selectable menu item.
+            let prompt_rows = u16::from(self.popup != Popup::Editing && body.height > 1);
+            let height = (items.len() as u16 + prompt_rows).max(1).min(body.height);
+            let right_x = bounds.right() - 1 - width;
+            let x = if self.popup == Popup::Editing {
+                layout
+                    .controls
+                    .iter()
+                    .find(|control| control.action == Edit)
+                    .map_or(right_x, |control| {
+                        control.area.x.clamp(bounds.x + 1, right_x)
+                    })
+            } else {
+                right_x
+            };
             let y = body.bottom() - height;
             layout.panel = Rect::new(x, y, width, height);
-            layout.add(
-                Rect::new(x, y, width, 1),
-                match self.popup {
-                    Popup::Language => "⌕ Select Language…",
-                    Popup::Editing => "⌕ Editing mode…",
-                    Popup::More => "⋯ More…",
-                    _ => "⌕ Encoding…",
-                },
-                Prompt,
-                true,
-            );
-            let visible = usize::from(height - 1);
+            if prompt_rows != 0 {
+                layout.add(
+                    Rect::new(x, y, width, 1),
+                    match self.popup {
+                        Popup::Language => "⌕ Select Language…",
+                        Popup::More => "⋯ More…",
+                        _ => "⌕ Encoding…",
+                    },
+                    Prompt,
+                    true,
+                );
+            }
+            let visible = usize::from(height - prompt_rows);
             let first = (self.choice + 1).saturating_sub(visible);
             for (i, (_, name, checked)) in items.iter().enumerate().skip(first).take(visible) {
-                let row = Rect::new(x, y + 1 + (i - first) as u16, width, 1);
+                let row = Rect::new(x, y + prompt_rows + (i - first) as u16, width, 1);
                 let mark = if *checked { "✓" } else { " " };
                 layout.add(row, format!(" {mark} {name}"), Choice(i), i == self.choice);
             }
@@ -421,7 +488,7 @@ impl Reader {
         layout
     }
 
-    fn preview_line(&self, start: usize) -> Option<markdown::DisplayLine> {
+    pub(super) fn preview_line(&self, start: usize) -> Option<markdown::DisplayLine> {
         if !self.live_preview || self.popup.search() {
             return None;
         }
@@ -607,7 +674,11 @@ impl Reader {
         };
         // Details owns the full diagnostic. A long reason must not replace
         // the warning or the filename of an incomplete preview.
-        if !truncated && inline_message && status.width() > usize::from(layout.status.width) {
+        if !truncated
+            && inline_message
+            && !layout.title.is_empty()
+            && status.width() > usize::from(layout.status.width)
+        {
             put(
                 buf,
                 layout.title,
@@ -683,6 +754,7 @@ impl Reader {
         } else {
             p.surface0
         };
+        let control_bg = if tint == p.panel_bg { p.surface1 } else { tint };
         for (y, row) in (body.y..body.bottom()).zip(self.top..self.starts.len()) {
             let start = self.starts[row];
             let line = self.doc.line(start);
@@ -757,7 +829,9 @@ impl Reader {
             };
             let hovered_active_mode =
                 quiet_active_mode && control.active && area.y == bounds.bottom() - 1 && hovered;
-            let style = if (area.y == bounds.y && hovered) || hovered_active_mode {
+            let style = if area.y == bounds.y && hovered && control.active {
+                active.add_modifier(Modifier::UNDERLINED)
+            } else if (area.y == bounds.y && hovered) || hovered_active_mode {
                 active
             } else if control.active && field.is_none() {
                 active_style
@@ -765,8 +839,8 @@ impl Reader {
                 base.bg(p.active_row_bg).add_modifier(Modifier::BOLD)
             } else if field.is_some() || contains(layout.panel, (area.x, area.y)) {
                 base.bg(p.surface1)
-            } else if area.y == bounds.y && !self.embedded {
-                base.bg(tint).add_modifier(Modifier::BOLD)
+            } else if area.y == bounds.y && control.action != Action::Passive {
+                base.bg(control_bg).add_modifier(Modifier::BOLD)
             } else {
                 base
             };

@@ -454,13 +454,24 @@ impl ClientShellState {
                 } else {
                     self.show_link_text_with_display_title(&file.path, title, text, line, column);
                 }
-                if self.link_preview_visible()
-                    && self
+                if self.link_preview_visible() {
+                    if self
                         .file_preview
                         .as_ref()
                         .is_some_and(|preview| preview.is_text())
-                {
-                    self.remember_link_origin(&p, preview_missing_target);
+                    {
+                        self.remember_link_origin(&p, preview_missing_target);
+                    } else if let Some(id) = self.last_editor_id().filter(|id| {
+                        self.panel_files_preview_by_id(&self.active_endpoint_id, *id)
+                            .is_some_and(|p| p.is_text())
+                    }) {
+                        self.remember_link_origin(&p, preview_missing_target);
+                        self.notes.files.set_link_origin(
+                            &self.active_endpoint_id,
+                            id,
+                            std::mem::take(&mut self.reader_route.link_edit),
+                        );
+                    }
                 }
             }
             Err(error) => {

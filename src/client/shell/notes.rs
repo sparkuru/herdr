@@ -4,6 +4,8 @@ mod files;
 mod sync;
 mod view;
 
+pub(in crate::client::shell) use view::NotePathDrop;
+
 #[cfg(test)]
 pub(crate) use view::{ScopeKind, Slot, SplitAxis};
 
@@ -16,7 +18,7 @@ use super::file_preview::FilePreview;
 use super::*;
 use crate::protocol::files::notes as wire;
 
-pub(crate) const SAVE_DEBOUNCE: Duration = Duration::from_millis(750);
+pub(crate) const SAVE_DEBOUNCE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(crate) struct Panel {
@@ -602,7 +604,15 @@ impl Panel {
         }
     }
 
+    pub(super) fn flush_scheduled_notes(&mut self) {
+        self.collect_scheduled_writes(None);
+    }
+
     pub(super) fn collect_due_writes(&mut self, now: Instant) -> bool {
+        self.collect_scheduled_writes(Some(now))
+    }
+
+    fn collect_scheduled_writes(&mut self, cutoff: Option<Instant>) -> bool {
         let scopes: Vec<wire::Scope> = self.session.docs.keys().cloned().collect();
         let mut writes = Vec::new();
         let mut status = None;
@@ -613,7 +623,7 @@ impl Panel {
             let Some(deadline) = document.save_deadline else {
                 continue;
             };
-            if now < deadline {
+            if cutoff.is_some_and(|now| now < deadline) {
                 continue;
             }
             document.save_deadline = None;
@@ -1132,8 +1142,8 @@ mod tests {
         assert!(document.dirty);
         let deadline = document.save_deadline.expect("autosave deadline");
         assert!(deadline > now);
-
-        assert!(panel.collect_due_writes(deadline));
+        assert!(!panel.collect_due_writes(now + Duration::from_secs(1)));
+        panel.flush_scheduled_notes();
         assert_eq!(
             panel.session.sync.queued_write_text(&scope).as_deref(),
             Some("head tail")

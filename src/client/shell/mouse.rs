@@ -734,6 +734,7 @@ impl ClientShellState {
             return;
         }
         self.blur_ports_on_outside_mouse(mouse, outcome);
+        self.update_editor_hover(mouse, outcome);
         // Keep the press owner through release even outside the reader. A
         // canceled drag or a close still consumes the unmatched tail.
         if let Some(button) = self.preview_release {
@@ -776,6 +777,7 @@ impl ClientShellState {
         let point = (mouse.column, mouse.row);
         if self.config.mouse_capture
             && self.compact_ports_visible()
+            && self.overlay.is_none()
             && super::contains(self.hits.ports_sidebar.area, point)
             && self.chrome_drag.is_none()
             && self.pane_mouse_gesture.is_none()
@@ -2118,12 +2120,19 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         }
-        if super::contains(self.hits.notes_launcher, point)
-            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
-        {
-            self.open_notes_menu(mouse.column, mouse.row);
-            outcome.repaint = true;
-            return;
+        if super::contains(self.hits.notes_launcher, point) && !self.note_modal_active() {
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    self.toggle_notes_panel(outcome);
+                    return;
+                }
+                MouseEventKind::Down(MouseButton::Right) => {
+                    self.open_notes_menu(mouse.column, mouse.row);
+                    outcome.repaint = true;
+                    return;
+                }
+                _ => {}
+            }
         }
         let inside_notes = self.last_composed_size.is_some_and(|(cols, rows)| {
             let layout = self.layout(cols, rows);
@@ -2157,7 +2166,9 @@ impl ClientShellState {
         }
 
         if self.mode == ClientShellMode::Terminal
-            && (self.preview_mouse(mouse, outcome) || self.handle_dock_mouse(mouse, outcome))
+            && (self.preview_mouse(mouse, outcome)
+                || self.editor_mouse(mouse, outcome)
+                || self.handle_dock_mouse(mouse, outcome))
         {
             return;
         }

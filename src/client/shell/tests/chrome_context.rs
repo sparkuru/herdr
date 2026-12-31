@@ -16,10 +16,29 @@ fn tab_overflow_controls_scroll_the_client_owned_tab_bar() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot));
     state.set_pane_surface(surface());
-    state.compose(80, 20).expect("overflow tab bar");
+    let initial = state
+        .compose(80, 20)
+        .expect("overflow tab bar")
+        .to_ratatui_buffer()
+        .unwrap();
 
     assert!(state.hits.tab_scroll_right.width > 0);
     let scroll_right = state.hits.tab_scroll_right;
+    assert_eq!(
+        initial[(scroll_right.x, scroll_right.y)].bg,
+        state.config.palette.surface0
+    );
+    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: scroll_right.x,
+        row: scroll_right.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    let hover = state.compose(80, 20).unwrap().to_ratatui_buffer().unwrap();
+    assert_eq!(
+        hover[(scroll_right.right() - 1, scroll_right.y)].bg,
+        state.config.palette.active_row_bg
+    );
     let outcome =
         state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -128,7 +147,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
         enabled_fg,
         crate::protocol::color_to_u32(crate::client::shell::space_colors::protect_foreground(
             state.config.palette.overlay1,
-            Some(state.config.palette.panel_bg),
+            Some(state.config.palette.surface0),
             4.5,
         )),
         "right arrow stays enabled while the final tab is clipped"
@@ -139,6 +158,12 @@ fn focused_last_overflow_tab_shows_its_full_label() {
         row: right.y,
         modifiers: KeyModifiers::empty(),
     })]);
+    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::empty(),
+    })]);
     let frame = state.compose(133, 20).expect("manual scroll right");
     assert_eq!(state.tab_scroll, end_scroll);
     assert!(frame_rows(&frame)[0].contains("nvim test"));
@@ -147,7 +172,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
         disabled_fg,
         crate::protocol::color_to_u32(crate::client::shell::space_colors::protect_foreground(
             state.config.palette.overlay0,
-            Some(state.config.palette.panel_bg),
+            Some(state.config.palette.surface0),
             4.5,
         )),
         "right arrow dims at the useful scroll limit"
@@ -607,6 +632,7 @@ fn tab_bar_background_respects_mode_without_leaking_custom_sidebar() {
             _ => config.palette.panel_bg,
         };
         let accent = config.palette.accent;
+        let control_bg = config.palette.surface0;
 
         let mut state = ClientShellState::new(config);
         let mut snap = snapshot();
@@ -634,7 +660,8 @@ fn tab_bar_background_respects_mode_without_leaking_custom_sidebar() {
             .find(|(_, id)| id == "tab_2")
             .expect("inactive tab")
             .0;
-        assert_eq!(frame[(inactive.x, inactive.y)].bg, expected_bg);
+        assert_eq!(frame[(inactive.x, inactive.y)].bg, control_bg);
+        assert_eq!(frame[(inactive.right(), inactive.y)].bg, expected_bg);
         assert_eq!(frame[(focused.x, focused.y)].bg, accent);
     }
 }

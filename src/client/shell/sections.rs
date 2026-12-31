@@ -2,6 +2,7 @@
 use super::*;
 use crate::api::schema::{AgentStatus, PoolMember};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod drag;
@@ -122,6 +123,7 @@ pub(super) struct Hits {
     background_anchor: Rect,
     totals: [usize; 3],
     title_bounds: [Rect; 3],
+    title_labels: [Cow<'static, str>; 3],
     pub(super) headings: [Rect; 3],
     pub(super) background_dividers: [Rect; 2],
     pub(super) hidden: [Rect; 2],

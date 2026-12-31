@@ -75,6 +75,25 @@ impl RemoteBrowser {
             .map(|w| w.query.clone())
     }
 
+    pub(in crate::client) fn live_diff_status(
+        &mut self,
+        path: &str,
+        staged: bool,
+        changes: Vec<(String, String)>,
+    ) -> bool {
+        if changes.len() != self.git_marks.len()
+            || changes
+                .iter()
+                .any(|(p, xy)| self.git_marks.get(p) != Some(xy))
+        {
+            self.update_git(changes);
+            self.dirty = true;
+        }
+        self.git_marks
+            .get(path)
+            .is_some_and(|xy| comparison(xy, usize::from(!staged)) == Some(staged))
+    }
+
     pub(super) fn update_git(&mut self, changes: Vec<(String, String)>) {
         self.git_marks = changes.iter().cloned().collect();
         if self.mode != Mode::Git {

@@ -32,6 +32,7 @@ struct OpenFile {
     id: u64,
     title: String,
     preview: FilePreview,
+    link: Option<crate::client::shell::terminal_link::edit::State>,
 }
 
 enum Outcome {
@@ -94,7 +95,12 @@ impl Files {
         }
         let id = state.next_id;
         state.next_id = state.next_id.wrapping_add(1);
-        state.tabs.push(OpenFile { id, title, preview });
+        state.tabs.push(OpenFile {
+            id,
+            title,
+            preview,
+            link: None,
+        });
         let index = state.tabs.len() - 1;
         state.active = index;
         state.area = None;
@@ -137,6 +143,20 @@ impl Files {
             .map(|tab| &mut tab.preview)
     }
 
+    pub(crate) fn index_of(&self, endpoint: &ClientEndpointId, id: u64) -> Option<usize> {
+        self.endpoints
+            .get(endpoint)?
+            .tabs
+            .iter()
+            .position(|tab| tab.id == id)
+    }
+
+    pub(crate) fn set_editor_area(&mut self, endpoint: &ClientEndpointId, area: Rect) {
+        if let Some(state) = self.endpoints.get_mut(endpoint) {
+            state.area = Some(area)
+        }
+    }
+
     pub(crate) fn id_at(&self, endpoint: &ClientEndpointId, index: usize) -> Option<u64> {
         self.endpoints
             .get(endpoint)?
@@ -175,6 +195,43 @@ impl Files {
             .iter_mut()
             .find(|tab| tab.id == id)
             .map(|tab| &mut tab.preview)
+    }
+
+    pub(in crate::client::shell) fn set_link_origin(
+        &mut self,
+        endpoint: &ClientEndpointId,
+        id: u64,
+        link: crate::client::shell::terminal_link::edit::State,
+    ) {
+        if let Some(tab) = self
+            .endpoints
+            .get_mut(endpoint)
+            .and_then(|s| s.tabs.iter_mut().find(|t| t.id == id))
+        {
+            tab.link = Some(link);
+        }
+    }
+
+    pub(in crate::client::shell) fn take_link(
+        &mut self,
+        endpoint: &ClientEndpointId,
+        index: usize,
+    ) -> Option<(
+        u64,
+        FilePreview,
+        crate::client::shell::terminal_link::edit::State,
+    )> {
+        let state = self.endpoints.get_mut(endpoint)?;
+        let tab = state.tabs.get_mut(index)?;
+        if tab.preview.dirty() {
+            return None;
+        }
+        let link = tab.link.take()?;
+        let tab = state.tabs.remove(index);
+        state.release = None;
+        state.area = None;
+        state.active = state.active.min(state.tabs.len().saturating_sub(1));
+        Some((tab.id, tab.preview, link))
     }
 
     pub(crate) fn close_index(&mut self, endpoint: &ClientEndpointId, index: usize) -> bool {
@@ -419,6 +476,7 @@ impl ClientShellState {
         endpoint: &ClientEndpointId,
         id: u64,
     ) -> bool {
+        self.forget_editor(endpoint, id);
         if let Some(index) = self.notes.files.close_by_id(endpoint, id) {
             let remaining = self.notes.files.titles(endpoint).len();
             let remaining_ids = (0..remaining)
@@ -468,6 +526,9 @@ impl ClientShellState {
     }
 
     pub(crate) fn note_file_titles(&self) -> Vec<String> {
+        if self.editors_have_files() {
+            return Vec::new();
+        }
         self.notes.files.titles(&self.active_endpoint_id)
     }
 
@@ -581,6 +642,20 @@ impl ClientShellState {
             Intent::Handled => {}
             Intent::Close => {
                 let closed_id = self.notes.files.id_at(&endpoint, index);
+                if let Some(id) = closed_id.filter(|id| self.is_editor_file(*id)) {
+                    // Embedded split close used to hide a note slot. A real
+                    // editor close must obtain a decision before losing a draft.
+                    if self
+                        .panel_files_preview_by_id_mut(&endpoint, id)
+                        .is_some_and(|p| {
+                            p.dirty() && !matches!(p.request_panel_file_tab_close(), Intent::Close)
+                        })
+                    {
+                        return;
+                    }
+                    self.panel_files_close_by_id(&endpoint, id);
+                    return;
+                }
                 let close_tab = self
                     .notes
                     .files
@@ -630,8 +705,7 @@ impl ClientShellState {
                 // The file is already shown in the Panel.
             }
             Intent::EditSource => {
-                // Panel files cannot use the standalone terminal link's authority.
-                self.set_panel_file_message(index, "Edit source unavailable in Panel");
+                self.edit_link_from_editor(index, outcome);
             }
         }
     }

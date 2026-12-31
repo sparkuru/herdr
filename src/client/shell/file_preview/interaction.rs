@@ -36,7 +36,7 @@ impl Popup {
     }
 }
 
-fn clamp_char(text: &str, mut position: usize) -> usize {
+pub(super) fn clamp_char(text: &str, mut position: usize) -> usize {
     position = position.min(text.len());
     while position > 0 && !text.is_char_boundary(position) {
         position -= 1;
@@ -300,7 +300,7 @@ impl Reader {
         }
     }
 
-    fn at_cell(&self, row: usize, column: usize) -> usize {
+    pub(super) fn at_cell(&self, row: usize, column: usize) -> usize {
         let start = self.starts[row];
         let mut result = start;
         self.visit_row(start, |pos, col, g| {
@@ -398,7 +398,6 @@ impl Reader {
                     (usize::MAX, "Live Preview", self.live_preview),
                 ]
                 .into_iter()
-                .filter(|(_, name, _)| name.to_lowercase().contains(&query))
                 .map(|(id, name, checked)| (id, name.to_owned(), checked))
                 .collect()
             } else {
@@ -730,9 +729,7 @@ impl Reader {
         match self.popup {
             Popup::Find | Popup::Replace => Some(&mut self.find.query),
             Popup::Replacement => Some(&mut self.find.replacement),
-            Popup::Language | Popup::Editing | Popup::Encoding | Popup::Goto => {
-                Some(&mut self.prompt)
-            }
+            Popup::Language | Popup::Encoding | Popup::Goto => Some(&mut self.prompt),
             _ => None,
         }
     }

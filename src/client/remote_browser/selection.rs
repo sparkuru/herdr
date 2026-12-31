@@ -26,6 +26,25 @@ pub(super) struct Selection {
     deferred: Remembered,
     press: Option<Press>,
     batch: Option<Vec<PathSelection>>,
+    copied_paths: Option<CopiedPaths>,
+    text_drop: Option<TextDrop>,
+}
+
+struct CopiedPaths {
+    connection: (u64, String),
+    owner: Owner,
+    root: String,
+    text: String,
+}
+
+struct TextDrop {
+    connection: (u64, String),
+    owner: Owner,
+    token: u64,
+    root: String,
+    local: bool,
+    items: Vec<Item>,
+    text: String,
 }
 
 struct Press {
@@ -35,7 +54,65 @@ struct Press {
     moved: bool,
 }
 
+fn source_paths(root: &str, items: &[Item]) -> Result<String, &'static str> {
+    let bytes = root.as_bytes();
+    let windows = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+        || root.starts_with("\\\\");
+    if (!root.starts_with('/') && !windows) || root.chars().any(char::is_control) {
+        return Err("File source path unavailable");
+    }
+    if items.is_empty()
+        || items.len() > 128
+        || items
+            .iter()
+            .any(|item| !crate::remote_files::valid(&item.path))
+    {
+        return Err("Select up to 128 valid files or folders");
+    }
+    let separator = if windows && root.contains('\\') {
+        '\\'
+    } else {
+        '/'
+    };
+    let mut text = String::new();
+    for item in items {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(root);
+        if !root.ends_with(['/', '\\']) {
+            text.push(separator);
+        }
+        if separator == '\\' {
+            text.push_str(&item.path.replace('/', "\\"));
+        } else {
+            text.push_str(&item.path);
+        }
+        if text.len() > 64 * 1024 {
+            return Err("Selected paths are too long");
+        }
+    }
+    Ok(text)
+}
+
 impl RemoteBrowser {
+    pub(super) fn document_origin(&self, path: &str) -> Option<BrowserOrigin> {
+        let (generation, boot) = self.selection.connection.as_ref()?;
+        let owner = self.selection.owner.as_ref()?;
+        Some(BrowserOrigin {
+            generation: *generation,
+            boot: boot.clone(),
+            workspace: owner.workspace.clone(),
+            pane: owner.pane.clone(),
+            local: self.local,
+            root: self.root.clone(),
+            path: path.to_owned(),
+        })
+    }
+
     pub(super) fn selection_context(&mut self, shell: &ClientShellState, files: bool) {
         let Some((generation, snapshot)) =
             shell.files_generation().zip(shell.remote_dock_snapshot())
@@ -51,6 +128,7 @@ impl RemoteBrowser {
         if !files {
             self.cancel_tree_press();
             self.discard_path_batch();
+            self.discard_text_drop();
         }
     }
 
@@ -99,6 +177,8 @@ impl RemoteBrowser {
     pub(super) fn save_selection(&mut self) {
         self.cancel_tree_press();
         self.selection.batch = None;
+        self.discard_text_drop();
+        self.editor_batch = None;
         self.defer_marks();
         let state = std::mem::take(&mut self.selection.deferred);
         // A transient empty root (cwd probe before focus reset) must
@@ -158,7 +238,14 @@ impl RemoteBrowser {
     // A complete listing proves absence only for its direct children. A
     // missing directory or a replacement file also invalidates its subtree.
     pub(super) fn restore_marks(&mut self, parent: &str, more: bool) {
-        self.cancel_tree_press();
+        // A background listing can arrive while a file is held. Keep the
+        // gesture only when its source still occupies the same row. Release
+        // also checks the scroll origin, selection and active connection.
+        if self.selection.press.as_ref().is_some_and(|press| {
+            !matches!(self.rows.get(press.index), Some(Row::File(item)) if item == &press.item)
+        }) {
+            self.cancel_tree_press();
+        }
         if !self.has_selection() && self.selection.deferred.anchor.is_none() {
             return;
         }
@@ -255,6 +342,144 @@ impl RemoteBrowser {
             .collect()
     }
 
+    pub(super) fn copy_selection_paths(&mut self) {
+        self.selection.copied_paths = None;
+        let Some((connection, owner)) = self
+            .selection
+            .connection
+            .clone()
+            .zip(self.selection.owner.clone())
+            .filter(|_| self.copy_token.is_some())
+        else {
+            return self.path_notice("File source unavailable");
+        };
+        let items = if self.download_marks.is_empty() {
+            match self.rows.get(self.selected) {
+                Some(Row::File(item)) => vec![item.clone()],
+                _ => Vec::new(),
+            }
+        } else {
+            self.marked_items()
+        };
+        let text = match source_paths(&self.root, &items) {
+            Ok(text) => text,
+            Err(notice) => return self.path_notice(notice),
+        };
+        self.selection.copied_paths = Some(CopiedPaths {
+            connection,
+            owner,
+            root: self.root.clone(),
+            text,
+        });
+    }
+
+    fn queue_text_drop(&mut self, item: Item) {
+        self.discard_text_drop();
+        let Some(((connection, owner), token)) = self
+            .selection
+            .connection
+            .clone()
+            .zip(self.selection.owner.clone())
+            .zip(self.copy_token)
+        else {
+            return self.path_notice("File source unavailable");
+        };
+        let items = if self.download_marks.get(&item.path) == Some(&item.dir) {
+            self.marked_items()
+        } else {
+            vec![item]
+        };
+        let text = match source_paths(&self.root, &items) {
+            Ok(text) => text,
+            Err(notice) => return self.path_notice(notice),
+        };
+        self.selection.text_drop = Some(TextDrop {
+            connection,
+            owner,
+            token,
+            root: self.root.clone(),
+            local: self.local,
+            items,
+            text,
+        });
+    }
+
+    pub(super) fn discard_text_drop(&mut self) {
+        self.selection.text_drop = None;
+    }
+
+    pub(super) fn send_text_drop(
+        &mut self,
+        shell: &mut ClientShellState,
+        outcome: &mut ClientShellInput,
+    ) {
+        let Some(drop) = self.selection.text_drop.take() else {
+            return;
+        };
+        let valid = self.visible()
+            && self.mode == Mode::Files
+            && shell.dock_is_focused()
+            && self.copy_token == Some(drop.token)
+            && self.root == drop.root
+            && self.local == drop.local
+            && self.selection.connection.as_ref() == Some(&drop.connection)
+            && self.selection.owner.as_ref() == Some(&drop.owner)
+            && shell.files_generation() == Some(drop.connection.0)
+            && shell.remote_dock_snapshot().is_some_and(|snapshot| {
+                snapshot.boot_id == drop.connection.1
+                    && snapshot.focused_workspace_id.as_deref()
+                        == Some(drop.owner.workspace.as_str())
+                    && snapshot.focused_pane_id.as_deref() == Some(drop.owner.pane.as_str())
+                    && snapshot.panes.iter().any(|pane| {
+                        pane.workspace_id == drop.owner.workspace && pane.pane_id == drop.owner.pane
+                    })
+            })
+            && drop.items.iter().all(|item| {
+                self.rows
+                    .iter()
+                    .any(|row| matches!(row, Row::File(current) if current == item))
+            });
+        if !valid {
+            self.path_notice("File source changed");
+        } else if shell.accept_text_drop(&drop.text) {
+            shell.set_dock_focused(false, outcome);
+            outcome.repaint = true;
+        } else {
+            self.path_notice("Text target unavailable");
+        }
+    }
+
+    pub(super) fn send_copied_paths(&mut self, shell: &mut ClientShellState) {
+        let Some(copied) = self.selection.copied_paths.take() else {
+            return;
+        };
+        let valid = self.copy_token.is_some()
+            && self.root == copied.root
+            && self.selection.connection.as_ref() == Some(&copied.connection)
+            && shell.files_generation() == Some(copied.connection.0)
+            && shell.remote_dock_snapshot().is_some_and(|snapshot| {
+                snapshot.boot_id == copied.connection.1
+                    && snapshot.panes.iter().any(|pane| {
+                        pane.workspace_id == copied.owner.workspace
+                            && pane.pane_id == copied.owner.pane
+                    })
+            });
+        if valid {
+            #[cfg(not(test))]
+            let sent = crate::selection::write_osc52_bytes(copied.text.as_bytes());
+            #[cfg(test)]
+            let sent = true;
+            shell.remember_copied_file_paths(copied.text, copied.connection.0, copied.connection.1);
+            self.path_notice(if sent {
+                "Path copy sent"
+            } else {
+                "Clipboard unavailable · Ctrl+V in Notes"
+            });
+        } else {
+            self.path_notice("File source changed");
+        }
+    }
+
     pub(super) fn cancel_tree_press(&mut self) {
         self.selection.press = None;
         self.dirty |= self.file_drag.take().is_some();
@@ -327,7 +552,7 @@ impl RemoteBrowser {
                     moved: false,
                 };
                 let transfer = self.file_gesture(event);
-                if transfer || self.paths {
+                if transfer || self.files {
                     self.selection.press = Some(press);
                     self.split.focus_files();
                     self.selected = index;
@@ -359,9 +584,33 @@ impl RemoteBrowser {
                     && matches!(self.rows.get(press.index), Some(Row::File(i)) if i == &press.item);
                 if !valid || (!press.moved && press.origin != (x, y)) {
                     self.cancel_tree_press();
+                } else if *position == ClientShellState::FILES_EDITOR_DROP {
+                    self.cancel_tree_press();
+                    if press.moved {
+                        self.queue_editor_files(press.item);
+                    }
+                } else if *position == ClientShellState::FILES_TEXT_DROP {
+                    self.cancel_tree_press();
+                    if press.moved {
+                        self.queue_text_drop(press.item);
+                    }
                 } else if *position == ClientShellState::FILES_PANE_DROP {
                     self.cancel_tree_press();
                     self.insert_dragged(press.item);
+                } else if !press.moved && !press.item.dir {
+                    self.cancel_tree_press();
+                    let now = std::time::Instant::now();
+                    let double = self.last_file_click.as_ref().is_some_and(|(path, time)| {
+                        *path == press.item.path
+                            && now.duration_since(*time) < std::time::Duration::from_millis(400)
+                    });
+                    if double {
+                        self.pin_clicked = true;
+                        self.last_file_click = None;
+                    } else {
+                        self.activate();
+                        self.last_file_click = Some((press.item.path, now));
+                    }
                 } else if self.file_drag.is_some() {
                     self.file_gesture(event);
                 } else if !press.moved {
@@ -374,6 +623,17 @@ impl RemoteBrowser {
                 self.selection.press = None;
                 self.file_gesture(event)
             }
+        }
+    }
+
+    pub(super) fn dragged_file_count(&self) -> usize {
+        let Some(press) = self.selection.press.as_ref().filter(|p| p.moved) else {
+            return 0;
+        };
+        if self.download_marks.get(&press.item.path) == Some(&press.item.dir) {
+            self.download_marks.values().filter(|dir| !**dir).count()
+        } else {
+            usize::from(!press.item.dir)
         }
     }
 
@@ -482,6 +742,148 @@ mod tests {
         ]);
     }
 
+    fn drag_to_text(b: &mut RemoteBrowser, row: u16) {
+        b.input(vec![
+            mouse(Down(Left), row, KeyModifiers::empty()),
+            mouse(Drag(Left), 10, KeyModifiers::empty()),
+            (
+                INSTANCE.into(),
+                Event::Mouse {
+                    kind: Up(Left),
+                    position: ClientShellState::FILES_TEXT_DROP,
+                    geometry: None,
+                    modifiers: 0,
+                    lines: 1,
+                },
+            ),
+        ]);
+    }
+
+    #[test]
+    fn files_text_drop_preserves_source_paths_and_selection_order() {
+        let mut b = browser();
+        b.selection.connection = Some((7, "boot".into()));
+        b.copy_token = Some(42);
+        b.insert_page(
+            String::new(),
+            0,
+            vec![
+                item("中 文 '$(x)'", false),
+                item("folder/name.md", false),
+                item("alone", false),
+            ],
+            false,
+        );
+        b.toggle_download_mark(1);
+        b.toggle_download_mark(0);
+        drag_to_text(&mut b, 3);
+        assert_eq!(
+            b.selection.text_drop.take().map(|drop| drop.text),
+            Some("/repo/中 文 '$(x)'\n/repo/folder/name.md".into())
+        );
+        drag_to_text(&mut b, 4);
+        assert_eq!(
+            b.selection.text_drop.take().map(|drop| drop.text),
+            Some("/repo/alone".into())
+        );
+        b.root = "C:\\work".into();
+        drag_to_text(&mut b, 3);
+        assert_eq!(
+            b.selection.text_drop.take().map(|drop| drop.text),
+            Some("C:\\work\\中 文 '$(x)'\nC:\\work\\folder\\name.md".into())
+        );
+        assert!(b.pending.is_none());
+        assert!(b.take_path_action().is_none() && b.take_path_batch().is_none());
+        assert!(b.take_transfer_action().is_none() && b.transfers.pending_downloads.is_empty());
+    }
+
+    #[test]
+    fn files_text_drop_rejects_invalid_source_and_cannot_replay_after_context_change() {
+        let mut b = browser();
+        b.selection.connection = Some((7, "boot".into()));
+        b.copy_token = Some(42);
+        b.insert_page(String::new(), 0, vec![item("good", false)], false);
+        drag_to_text(&mut b, 2);
+        assert!(b.selection.text_drop.is_some());
+        b.set_root("/other".into());
+        assert!(b.selection.text_drop.is_none());
+
+        b.root = "/repo".into();
+        drag_to_text(&mut b, 2);
+        assert!(b.selection.text_drop.is_some());
+        b.input(vec![mouse(
+            ClientMouseKind::Moved,
+            6,
+            KeyModifiers::empty(),
+        )]);
+        assert!(b.selection.text_drop.is_some());
+        b.input(vec![mouse(Down(Left), 2, KeyModifiers::empty())]);
+        assert!(b.selection.text_drop.is_none());
+        b.cancel_tree_press();
+
+        b.copy_token = None;
+        drag_to_text(&mut b, 2);
+        assert!(b.selection.text_drop.is_none());
+        b.copy_token = Some(42);
+        b.root = "relative".into();
+        drag_to_text(&mut b, 2);
+        assert!(b.selection.text_drop.is_none());
+        b.root = "/repo".into();
+        b.rows[0] = Row::File(item("bad\nname", false));
+        drag_to_text(&mut b, 2);
+        assert!(b.selection.text_drop.is_none());
+        assert!(b.take_path_action().is_none() && b.take_path_batch().is_none());
+        assert!(b.take_transfer_action().is_none());
+    }
+
+    #[test]
+    fn files_copy_key_uses_ordered_source_paths_and_rejects_invalid_selection() {
+        let mut b = browser();
+        b.copy_token = Some(42);
+        b.selection.connection = Some((7, "boot".into()));
+        b.insert_page(
+            String::new(),
+            0,
+            vec![item("a b", false), item("folder", true)],
+            false,
+        );
+        b.toggle_download_mark(0);
+        b.toggle_download_mark(1);
+        let copy = || {
+            (
+                INSTANCE.into(),
+                Event::from_terminal_key(crate::input::TerminalKey::new(
+                    crossterm::event::KeyCode::Char('c'),
+                    KeyModifiers::CONTROL,
+                ))
+                .unwrap(),
+            )
+        };
+        b.input(vec![copy()]);
+        assert_eq!(
+            b.selection
+                .copied_paths
+                .as_ref()
+                .map(|copy| copy.text.as_str()),
+            Some("/repo/a b\n/repo/folder")
+        );
+        assert!(b.take_transfer_action().is_none() && b.take_path_action().is_none());
+
+        b.root = "C:\\work".into();
+        b.input(vec![copy()]);
+        assert_eq!(
+            b.selection
+                .copied_paths
+                .as_ref()
+                .map(|copy| copy.text.as_str()),
+            Some("C:\\work\\a b\nC:\\work\\folder")
+        );
+        b.root = "relative".into();
+        b.input(vec![copy()]);
+        assert!(b.selection.copied_paths.is_none());
+        assert!(b.take_transfer_action().is_none());
+    }
+
     #[test]
     fn workspace_files_selection_local_reverse_range_skips_more_and_uses_scrolled_anchor() {
         let mut b = browser();
@@ -578,6 +980,27 @@ mod tests {
             mouse(Up(Left), 2, KeyModifiers::empty()),
         ]);
         assert_eq!(b.next_query(), Some(Query::Read { path: first.into() }));
+    }
+
+    #[test]
+    fn held_tree_drag_survives_refresh_only_for_the_same_source() {
+        for path in ["original", "replacement"] {
+            let mut b = browser();
+            b.insert_page(String::new(), 0, vec![item("original", false)], false);
+            b.input(vec![
+                mouse(Down(Left), 2, KeyModifiers::empty()),
+                mouse(Drag(Left), 8, KeyModifiers::empty()),
+            ]);
+            assert_eq!(b.dragged_file_count(), 1);
+            b.rows[0] = Row::File(item(path, false));
+            b.restore_marks("", false);
+            assert!(b.take_path_action().is_none());
+            b.input(vec![mouse(Up(Left), u16::MAX, KeyModifiers::empty())]);
+            assert_eq!(
+                b.take_path_action().map(|a| a.path),
+                (path == "original").then(|| path.to_owned())
+            );
+        }
     }
 
     #[test]

@@ -1245,11 +1245,18 @@ fn remote_file_preview_uses_endpoint_text_and_clears_on_root_change() {
     state.set_pane_surface(surface());
     state.compose(106, 30).unwrap();
     let rect = state.hits.dock_surface;
-    let clicked = state.handle_raw_events(vec![click(
-        MouseEventKind::Down(MouseButton::Left),
-        rect.x + 2,
-        rect.y + 2,
-    )]);
+    let clicked = state.handle_raw_events(vec![
+        click(
+            MouseEventKind::Down(MouseButton::Left),
+            rect.x + 2,
+            rect.y + 2,
+        ),
+        click(
+            MouseEventKind::Up(MouseButton::Left),
+            rect.x + 2,
+            rect.y + 2,
+        ),
+    ]);
     assert!(clicked.requests.is_empty());
     browser.input(clicked.dock_events);
     let read = browser.next_query().unwrap();
@@ -1333,9 +1340,22 @@ fn desktop_hover_preserves_active_tab_and_clears_on_leave() {
         |state: &mut ClientShellState| state.compose(106, 30).unwrap().to_ratatui_buffer().unwrap();
     let before = frame(&mut state);
     let active = state.hits.tabs[0].0;
+    assert_eq!(before[(active.x, active.y)].bg, state.config.palette.accent);
     for rect in [
         state.hits.tabs[1].0,
         state.hits.new_tab,
+        state.hits.notes_launcher,
+    ] {
+        assert_eq!(before[(rect.x, rect.y)].bg, state.config.palette.surface0);
+        assert_eq!(
+            before[(rect.right() - 1, rect.y)].bg,
+            state.config.palette.surface0
+        );
+    }
+    for rect in [
+        state.hits.tabs[1].0,
+        state.hits.new_tab,
+        state.hits.notes_launcher,
         state.hits.new_workspace,
     ] {
         assert_eq!(rect.height, 1);
@@ -1351,6 +1371,22 @@ fn desktop_hover_preserves_active_tab_and_clears_on_leave() {
         let left = frame(&mut state);
         assert_eq!(left[(rect.x, rect.y)], before[(rect.x, rect.y)]);
     }
+    state.notes.visible = true;
+    let shown = frame(&mut state);
+    let launcher = state.hits.notes_launcher;
+    assert_eq!(
+        shown[(launcher.x, launcher.y)].bg,
+        state.config.palette.accent
+    );
+    state.handle_raw_events(vec![click(MouseEventKind::Moved, launcher.x, launcher.y)]);
+    let hover = frame(&mut state);
+    assert_eq!(
+        hover[(launcher.x, launcher.y)].bg,
+        state.config.palette.accent
+    );
+    assert!(hover[(launcher.x, launcher.y)]
+        .modifier
+        .contains(Modifier::UNDERLINED));
 }
 
 #[test]
@@ -1360,6 +1396,7 @@ fn native_files_tree_drag_requires_real_release_on_original_focused_pane() {
     for case in [
         "ok",
         "no motion",
+        "lost release",
         "focus lost",
         "generation",
         "resize",
@@ -1400,6 +1437,12 @@ fn native_files_tree_drag_requires_real_release_on_original_focused_pane() {
             }
             _ => {}
         }
+        if case == "lost release" {
+            let motion =
+                state.handle_raw_events(vec![click(MouseEventKind::Moved, pane.x, pane.y)]);
+            assert!(motion.dock_events.is_empty() && motion.requests.is_empty());
+            assert!(state.file_drop_cue().is_none());
+        }
         let end = state.handle_raw_events(vec![if case == "focus lost" {
             RawInputEvent::OuterFocusLost
         } else {
@@ -1407,6 +1450,7 @@ fn native_files_tree_drag_requires_real_release_on_original_focused_pane() {
         }]);
         // Focus loss notifies the shell. Its synthetic mouse-up belongs only to the dock.
         if case == "focus lost" {
+            assert!(end.repaint, "focus loss must clear the drag cue");
             assert_eq!(
                 end.requests.as_slice(),
                 &[ClientMessage::ClientShellFocus { focused: false }],
@@ -1811,4 +1855,294 @@ fn workspace_local_copy_paste_follows_focus_without_stealing_terminal_input() {
         input.dock_events.as_slice(),
         [(_, ClientPaneInputEvent::Paste(text))] if text == "'/tmp/中文 file' "
     ));
+}
+
+#[test]
+fn editor_drop_central_release_opens_checked_files_in_order_without_terminal_input() {
+    use crate::client::remote_browser::RemoteBrowser;
+    use crate::protocol::files::{Data, Item, Query};
+    let mut state = open_dock();
+    state.active_snapshot_generation = Some(7);
+    state.pane_surface_generation = Some(7);
+    let size = state.surface_size(106, 30);
+    let mut frame = surface();
+    let bounds = Rect::new(0, 0, size.cols, size.rows);
+    frame.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&Buffer::empty(bounds), None, &[]);
+    frame.panes[0].rect = bounds.into();
+    frame.panes[0].inner_rect = bounds.into();
+    frame.surface_revision += 1;
+    state.set_pane_surface(frame);
+    state.pane_surface_generation = Some(7);
+    state.compose(106, 30).expect("full terminal bounds");
+    let mut browser = RemoteBrowser::default();
+    let reconcile = |b: &mut RemoteBrowser, s: &mut ClientShellState| {
+        b.reconcile(
+            s,
+            (106, 30),
+            [true, true, false, false],
+            &mut ClientShellInput::default(),
+        );
+    };
+    browser.reset(false);
+    reconcile(&mut browser, &mut state);
+    browser.resume_root(false, "/repo".into(), true);
+    let list = browser.next_query().unwrap();
+    browser.receive(
+        list,
+        Ok(Data::List {
+            items: ["a.rs", "b.rs", "c.rs"]
+                .into_iter()
+                .map(|path| Item {
+                    path: path.into(),
+                    dir: false,
+                })
+                .collect(),
+            more: false,
+        }),
+    );
+    reconcile(&mut browser, &mut state);
+    let area = state.hits.dock_surface;
+    let pane = state.hits.panes[0].inner_rect;
+    let left = MouseButton::Left;
+    let x = pane.x + pane.width / 2;
+    let y = pane.y + pane.height / 2;
+
+    // The cue follows the drag, including cancellation without a mouse-up.
+    // Reconcile after each event, as the native browser owns the selection.
+    let drag = state.handle_raw_events(vec![
+        click(MouseEventKind::Down(left), area.x + 3, area.y + 2),
+        click(MouseEventKind::Drag(left), x, y),
+    ]);
+    assert!(drag.repaint);
+    browser.input(drag.dock_events);
+    let mut drag_reconcile = ClientShellInput::default();
+    browser.reconcile(
+        &mut state,
+        (106, 30),
+        [true, true, false, false],
+        &mut drag_reconcile,
+    );
+    assert!(drag_reconcile.repaint);
+    assert!(state.file_drop_cue().is_some());
+    assert!(frame_rows(&state.compose(106, 30).unwrap().frame)
+        .join("\n")
+        .contains("Open beside"));
+    let away = state.handle_raw_events(vec![click(
+        MouseEventKind::Drag(left),
+        area.x + 3,
+        area.y + 2,
+    )]);
+    assert!(away.repaint);
+    browser.input(away.dock_events);
+    reconcile(&mut browser, &mut state);
+    assert!(state.file_drop_cue().is_none());
+    assert!(!frame_rows(&state.compose(106, 30).unwrap().frame)
+        .join("\n")
+        .contains("Open beside"));
+    let back = state.handle_raw_events(vec![click(MouseEventKind::Drag(left), x, y)]);
+    browser.input(back.dock_events);
+    reconcile(&mut browser, &mut state);
+    assert!(state.file_drop_cue().is_some());
+    let lost_release = state.handle_raw_events(vec![click(MouseEventKind::Moved, x, y)]);
+    assert!(lost_release.repaint);
+    browser.input(lost_release.dock_events);
+    reconcile(&mut browser, &mut state);
+    assert!(state.file_drop_cue().is_none());
+    assert!(state.file_drop_target.is_none());
+    assert!(!browser.editor_batch_due(std::time::Instant::now()));
+    assert!(browser.take_path_action().is_none() && browser.take_path_batch().is_none());
+
+    // A motion report with missing button bits must not synthesize a release.
+    let resumed = state.handle_raw_events(vec![click(MouseEventKind::Drag(left), x, y)]);
+    browser.input(resumed.dock_events);
+    reconcile(&mut browser, &mut state);
+    assert!(state.file_drop_cue().is_some());
+    let nearby = state.handle_raw_events(vec![click(MouseEventKind::Drag(left), x + 1, y)]);
+    assert!(nearby.dock_events.is_empty());
+    let edge = state.handle_raw_events(vec![click(MouseEventKind::Drag(left), pane.x, y)]);
+    assert!(edge.repaint);
+    let ambiguous = state.handle_raw_events(vec![
+        click(MouseEventKind::Moved, x, y),
+        click(MouseEventKind::Up(left), x, y),
+    ]);
+    browser.input(ambiguous.dock_events);
+    reconcile(&mut browser, &mut state);
+    assert!(state.dock_mouse_gesture.is_none() && state.file_drop_target.is_none());
+    assert!(!browser.editor_batch_due(std::time::Instant::now()));
+    assert!(browser.take_path_action().is_none() && browser.take_path_batch().is_none());
+
+    // Esc cancels the browser selection even when no release follows.
+    let drag = state.handle_raw_events(vec![
+        click(MouseEventKind::Down(left), area.x + 3, area.y + 2),
+        click(MouseEventKind::Drag(left), x, y),
+    ]);
+    browser.input(drag.dock_events);
+    reconcile(&mut browser, &mut state);
+    assert!(state.file_drop_cue().is_some());
+    let escape = state.handle_raw_events(vec![reader_key(KeyCode::Esc)]);
+    browser.input(escape.dock_events);
+    let mut cancelled = ClientShellInput::default();
+    browser.reconcile(
+        &mut state,
+        (106, 30),
+        [true, true, false, false],
+        &mut cancelled,
+    );
+    assert!(cancelled.repaint);
+    assert!(state.file_drop_cue().is_none());
+    assert!(state.dock_mouse_gesture.is_none());
+
+    let result = state.handle_raw_events(vec![
+        click(MouseEventKind::Down(left), area.x, area.y + 4),
+        click(MouseEventKind::Up(left), area.x, area.y + 4),
+        click(MouseEventKind::Down(left), area.x, area.y + 2),
+        click(MouseEventKind::Up(left), area.x, area.y + 2),
+        click(MouseEventKind::Down(left), area.x + 3, area.y + 4),
+        click(MouseEventKind::Drag(left), x, y),
+        click(MouseEventKind::Up(left), x, y),
+    ]);
+    assert!(result.requests.is_empty());
+    assert!(
+        state.file_drop_target.is_some(),
+        "expected editor hit with pane {pane:?}"
+    );
+    browser.input(result.dock_events);
+    reconcile(&mut browser, &mut state);
+    for path in ["a.rs", "c.rs"] {
+        assert!(browser.take_path_action().is_none() && browser.take_path_batch().is_none());
+        let query = browser.next_query().unwrap();
+        assert_eq!(query, Query::Read { path: path.into() });
+        browser.receive(
+            query,
+            Ok(Data::Text {
+                lines: vec![path.into()],
+                truncated: false,
+            }),
+        );
+        reconcile(&mut browser, &mut state);
+        reconcile(&mut browser, &mut state);
+    }
+    assert_eq!(state.notes.files.titles(&ClientEndpointId::Local).len(), 2);
+    assert!(!browser.editor_batch_due(std::time::Instant::now()));
+
+    // After the split, drop the first file onto the second tab's editor.
+    // It must activate the existing view without waiting for another read.
+    let size = state.surface_size(106, 30);
+    let bounds = Rect::new(0, 0, size.cols, size.rows);
+    let mut frame = surface();
+    frame.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&Buffer::empty(bounds), None, &[]);
+    frame.panes[0].rect = bounds.into();
+    frame.panes[0].inner_rect = bounds.into();
+    frame.surface_revision += 2;
+    state.set_pane_surface(frame);
+    state.compose(106, 30).unwrap();
+    let endpoint = ClientEndpointId::Local;
+    let first = state.panel_files_id_at(&endpoint, 0).unwrap();
+    assert_ne!(state.last_editor_id(), Some(first));
+    let (editor, _) = state.editor_drop_region((pane.right() - 2, y)).unwrap();
+    let dest = editor.x + editor.width / 2;
+    let outside = editor.x;
+    let cancel = state.handle_raw_events(vec![
+        click(MouseEventKind::Down(left), area.x + 3, area.y + 2),
+        click(MouseEventKind::Drag(left), outside, y),
+    ]);
+    browser.input(cancel.dock_events);
+    reconcile(&mut browser, &mut state);
+    let text = frame_rows(&state.compose(106, 30).unwrap().frame).join("\n");
+    assert!(text.contains("Outside: cancel"), "{text}");
+    let release = state.handle_raw_events(vec![click(MouseEventKind::Up(left), outside, y)]);
+    assert!(release.requests.is_empty());
+    browser.input(release.dock_events);
+    reconcile(&mut browser, &mut state);
+    assert_ne!(state.last_editor_id(), Some(first));
+    assert!(browser.take_path_action().is_none() && browser.take_path_batch().is_none());
+    let start = state.handle_raw_events(vec![click(
+        MouseEventKind::Down(left),
+        area.x + 3,
+        area.y + 2,
+    )]);
+    browser.input(start.dock_events);
+    reconcile(&mut browser, &mut state);
+    // Hold the same press while crossing the divider repeatedly. A frame may
+    // change its cue but must not activate the tab or insert anything yet.
+    let terminal = state.hits.panes[0].inner_rect;
+    let middle = terminal.x + terminal.width / 2;
+    for (column, expected, absent) in [
+        (dest, "Open here", "Open beside"),
+        (outside, "Outside: cancel", "Open beside"),
+        (middle, "Open beside", "Open here"),
+        (dest, "Open here", "Open beside"),
+    ] {
+        let motion = state.handle_raw_events(vec![click(MouseEventKind::Drag(left), column, y)]);
+        assert!(motion.requests.is_empty() && motion.repaint);
+        browser.input(motion.dock_events);
+        reconcile(&mut browser, &mut state);
+        let text = frame_rows(&state.compose(106, 30).unwrap().frame).join("\n");
+        assert!(text.contains(expected) && !text.contains(absent), "{text}");
+        assert_ne!(state.last_editor_id(), Some(first));
+        assert!(state.file_drop_target.is_none());
+        assert!(browser.take_path_action().is_none() && browser.take_path_batch().is_none());
+    }
+    let result = state.handle_raw_events(vec![click(MouseEventKind::Up(left), dest, y)]);
+    assert!(result.requests.is_empty());
+    browser.input(result.dock_events);
+    reconcile(&mut browser, &mut state);
+    assert_eq!(state.last_editor_id(), Some(first));
+    assert_eq!(state.notes.files.titles(&endpoint).len(), 2);
+    assert!(!browser.editor_batch_due(std::time::Instant::now()));
+    // The same browser drag outside the center inserts only path text in
+    // a writable reader. No read request or terminal paste is needed.
+    state
+        .open_document(
+            "draft".into(),
+            b"hello".to_vec(),
+            "draft".into(),
+            "v1".into(),
+            1,
+            1,
+        )
+        .unwrap();
+    let draft = state.last_editor_id().unwrap();
+    let preview = state
+        .panel_files_preview_by_id_mut(&endpoint, draft)
+        .unwrap();
+    let mode = Rect::new(0, 0, 96, 12);
+    for kind in [MouseEventKind::Down(left), MouseEventKind::Up(left)] {
+        let RawInputEvent::Mouse(event) = click(kind, 2, mode.bottom() - 1) else {
+            unreachable!()
+        };
+        let _ = preview.mouse(mode, event, 3);
+    }
+    assert!(preview.document_text_mutations_available());
+    state.compose(106, 30).unwrap();
+    let row = editor.y + 2;
+    browser.copy_token = Some(42);
+    let drag_to_document = |state: &mut ClientShellState| {
+        state.handle_raw_events(vec![
+            click(MouseEventKind::Down(left), area.x + 3, area.y + 3),
+            click(MouseEventKind::Drag(left), dest, row),
+            click(MouseEventKind::Up(left), dest, row),
+        ])
+    };
+    let stale = drag_to_document(&mut state);
+    assert!(state.file_drop_target.is_some());
+    browser.input(stale.dock_events);
+    state.active_snapshot_generation = Some(8);
+    assert!(!state.accept_text_drop("stale"));
+    state.active_snapshot_generation = Some(7);
+    let result = drag_to_document(&mut state);
+    assert!(result.requests.is_empty());
+    assert!(state.file_drop_target.is_some());
+    browser.input(result.dock_events);
+    reconcile(&mut browser, &mut state);
+    assert_eq!(
+        state
+            .panel_files_preview_by_id(&endpoint, draft)
+            .unwrap()
+            .file_text(),
+        Some("hello/repo/b.rs")
+    );
+    assert!(state.editor_focused() && !state.dock_is_focused());
+    assert!(browser.take_path_action().is_none() && browser.take_path_batch().is_none());
+    assert!(!browser.editor_batch_due(std::time::Instant::now()));
 }

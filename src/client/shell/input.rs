@@ -280,6 +280,13 @@ impl ClientShellState {
             if !compact_ports_hit && self.handle_machine_badge_event(&event, &mut outcome) {
                 continue;
             }
+            if matches!(&event, RawInputEvent::Text(_) | RawInputEvent::Paste(_))
+                && self.mode == ClientShellMode::Terminal
+                && self.editor_input(&event, &mut outcome)
+            {
+                self.reconcile_input_source();
+                continue;
+            }
             if let Some(update) = host_theme_update(&event) {
                 push_host_theme_update(&mut outcome.requests, update);
             }
@@ -414,6 +421,7 @@ impl ClientShellState {
                         outcome.repaint = true;
                     }
                     outcome.repaint |= self.clear_link_hover();
+                    outcome.repaint |= self.clear_editor_hover();
                     outcome.repaint |= self.ports.clear_pointer();
                     outcome.repaint |= self.sidebar_pointer.take().is_some_and(|point| {
                         super::render::sidebar_hover_rect(&self.hits, point).is_some()
@@ -619,6 +627,7 @@ impl ClientShellState {
                     || self.popup_terminal_id.is_some());
                 if !(pane_blocked_by_popup
                     || self.preview_focus().is_some()
+                    || self.editor_focused()
                     || self.ports_sidebar_input_focused()
                     || self.notes.focused && self.notes_panel_present())
                 {
@@ -771,6 +780,18 @@ impl ClientShellState {
         if self.preview_focus().is_some() {
             self.preview_key(key, outcome);
             return None;
+        }
+        if self.mode == ClientShellMode::Terminal
+            && self.editor_focused()
+            && self.editor_input(&RawInputEvent::Key(key.clone()), outcome)
+        {
+            return None;
+        }
+        if self.mode == ClientShellMode::Terminal
+            && self.dock_is_focused()
+            && is_retained_selection_copy_key(key)
+        {
+            return self.focused_terminal_target();
         }
         self.word_selection_gesture = None;
         if self.mode != ClientShellMode::Copy
@@ -1249,6 +1270,10 @@ impl ClientShellState {
             },
             ports_focused: self.ports_sidebar_input_focused(),
             preview_generation: self.preview_focus(),
+            editor_id: self
+                .editor_focused()
+                .then(|| self.last_editor_id())
+                .flatten(),
             retained_selection: self
                 .selection
                 .as_ref()
@@ -1291,6 +1316,8 @@ impl ClientShellState {
             return None;
         }
         if self.file_preview.is_some()
+            || self.editor_focused()
+            || (self.notes.focused && self.notes_panel_present())
             || self.dock_is_focused()
             || self.ports_sidebar_input_focused()
             || self.search_opening()

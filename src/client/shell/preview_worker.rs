@@ -20,6 +20,10 @@ pub(super) struct PreviewWorker {
 }
 
 impl PreviewWorker {
+    pub(super) fn loading(&self) -> bool {
+        self.reply.is_some()
+    }
+
     pub(super) fn cancel(&mut self) {
         self.cancelled.store(true, Ordering::Release);
         // Discard both queued work and any reply from a running decoder.

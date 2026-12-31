@@ -98,7 +98,24 @@ fn context_menu_agent_keeps_hide_and_moves_only_the_terminal() {
             .iter()
             .any(|item| item.action == action));
     }
-    choose(&mut state, Action::LocalMove);
+    state.compose(110, 36).unwrap();
+    let separator = state.hits.context_menu_separators[0];
+    let out = state.handle_raw_events(vec![
+        mouse(MouseEventKind::Down(MouseButton::Left), separator),
+        mouse(MouseEventKind::Up(MouseButton::Left), separator),
+    ]);
+    assert!(out.requests.is_empty() && out.actions.is_empty());
+    let (rect, _) = state
+        .hits
+        .context_menu_rows
+        .iter()
+        .find(|(_, index)| menu(&state).action_at(*index) == Some(Action::LocalMove))
+        .copied()
+        .unwrap();
+    state.handle_raw_events(vec![
+        mouse(MouseEventKind::Down(MouseButton::Left), rect),
+        mouse(MouseEventKind::Up(MouseButton::Left), rect),
+    ]);
     let out = choose(&mut state, Action::Choose(0));
     assert!(
         matches!(out.actions.as_slice(), [ClientShellAction::Endpoint { request, .. }]

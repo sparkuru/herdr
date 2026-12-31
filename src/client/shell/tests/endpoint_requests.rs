@@ -1148,3 +1148,67 @@ fn terminal_link_relative_old_endpoint_and_offline_source_report_feedback() {
     assert!(offline.contains("current pane cwd"));
     assert!(offline.contains("earlier output"));
 }
+
+#[test]
+fn surface_layout_waits_for_matching_frame_and_resets_on_last_close() {
+    let mut shell = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut meta = snapshot();
+    shell.set_snapshot(Box::new(meta.clone()));
+    let mut frame = surface();
+    frame.frame = FrameData::from_ratatui_buffer_with_hyperlinks(
+        &Buffer::empty(Rect::new(0, 0, 120, 30)),
+        None,
+        &[],
+    );
+    frame.panes[0].rect = Rect::new(0, 0, 120, 30).into();
+    frame.panes[0].inner_rect = frame.panes[0].rect;
+    shell.set_pane_surface(frame.clone());
+    shell.open_editor(
+        file_preview::FilePreview::note("test.md".into(), "text".into()),
+        true,
+    );
+    let mut output = ClientShellInput::default();
+    shell.pump_projection(&mut output);
+    assert!(
+        output.actions.is_empty(),
+        "old endpoint has no layout method"
+    );
+    shell.set_endpoint_methods(Some(vec!["surface.layout.v1".into()]));
+    shell.pump_projection(&mut output);
+    let id = request_id(&output.actions);
+    shell.handle_endpoint_result(
+        &meta.boot_id,
+        id,
+        Ok(crate::api::schema::ResponseResult::Ok {}),
+    );
+    assert!(!shell.projection_ready());
+    let mut projected = frame.clone();
+    projected.panes[0].rect = shell.editor_projection()[0].1.into();
+    projected.panes[0].inner_rect = projected.panes[0].rect;
+    projected.projection_revision = 2;
+    projected.surface_revision = 2;
+    shell.set_pane_surface(projected);
+    assert!(
+        !shell.projection_ready(),
+        "future surface is not yet visible"
+    );
+    meta.revision = 2;
+    shell.set_snapshot(Box::new(meta.clone()));
+    assert!(shell.projection_ready());
+    assert_eq!(shell.editor_baseline()[0].1.width, 120);
+    shell.forget_editor(&ClientEndpointId::Local, shell.last_editor_id().unwrap());
+    let mut reset = ClientShellInput::default();
+    shell.pump_projection(&mut reset);
+    let [ClientShellAction::Endpoint { request, .. }] = &reset.actions[..] else {
+        panic!("expected one reset");
+    };
+    assert!(
+        matches!(&request.method, crate::api::schema::Method::SurfaceLayoutV1(p) if p.panes.is_empty())
+    );
+    meta.revision = 3;
+    shell.set_snapshot(Box::new(meta));
+    frame.projection_revision = 3;
+    frame.surface_revision = 3;
+    shell.set_pane_surface(frame);
+    assert!(shell.projection_ready());
+}

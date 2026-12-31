@@ -500,7 +500,7 @@ fn panel_note_is_unframed_keeps_padding_and_owns_live_preview_in_editing_menu() 
     assert!((layout.body.y..layout.body.bottom()).all(|y| {
         (layout.body.x..layout.body.right()).all(|x| painted[(x, y)].symbol() != "│")
     }));
-    assert_eq!(painted[(find_x, AREA.y)].bg, palette.panel_bg);
+    assert_eq!(painted[(find_x, AREA.y)].bg, palette.surface0);
     assert_eq!(painted[(mode_x, AREA.bottom() - 1)].bg, palette.panel_bg);
     let title: String = (0..AREA.width)
         .map(|x| painted[(x, AREA.y)].symbol())
@@ -508,7 +508,7 @@ fn panel_note_is_unframed_keeps_padding_and_owns_live_preview_in_editing_menu() 
     assert!(title.contains("Global"));
     assert!(!title.contains(['[', ']']));
 
-    let frame = note.render(AREA, &palette, Ok(()));
+    let frame = note.render(AREA, &palette, Ok(()), false);
     assert_eq!(frame.cells[0].symbol, " ");
 
     let mut host = FrameData::from_ratatui_buffer(&Buffer::empty(AREA), None);
@@ -606,12 +606,15 @@ fn embedded_file_keeps_close_and_standalone_reader_keeps_its_frame() {
     let layout = reader(&embedded).layout(AREA);
     assert!((0..AREA.width).any(|x| matches!(layout.hit(x, AREA.y), Some((Action::Close, _)))));
     assert!((0..AREA.width).any(|x| matches!(layout.hit(x, AREA.y), Some((Action::Find, _)))));
-    assert_eq!(embedded.render(AREA, &palette, Ok(())).cells[0].symbol, " ");
+    assert_eq!(
+        embedded.render(AREA, &palette, Ok(()), false).cells[0].symbol,
+        " "
+    );
 
     let standalone =
         FilePreview::complete("demo.md".into(), bytes.to_vec(), base("1", bytes), None).unwrap();
     assert_eq!(
-        standalone.render(AREA, &palette, Ok(())).cells[0].symbol,
+        standalone.render(AREA, &palette, Ok(()), false).cells[0].symbol,
         "┌"
     );
     let layout = reader(&standalone).layout(AREA);
@@ -664,11 +667,11 @@ fn markdown_note_continues_lists_and_toggles_checkboxes_only_when_editable() {
 }
 
 #[test]
-fn full_screen_show_in_panel_emits_panel_intent() {
+fn full_screen_split_button_emits_panel_intent() {
     let mut p = editing("text");
     let area = Rect::new(0, 0, 96, 12);
     let layout = reader(&p).layout(area);
-    let y = area.bottom() - 1;
+    let y = area.y;
     let x = (0..area.width)
         .find(|&x| matches!(layout.hit(x, y), Some((Action::Panel, _))))
         .expect("panel button");
@@ -1306,4 +1309,135 @@ fn reader_hides_scroll_track_when_all_rows_fit() {
     let mut painted = Buffer::empty(AREA);
     reader(&standalone).paint(&mut painted, AREA, &Palette::catppuccin(), "demo");
     assert!((layout.bar.y..layout.bar.bottom()).any(|y| painted[(layout.bar.x, y)].symbol() == "│"));
+}
+
+#[test]
+fn path_drop_uses_scrolled_wrapped_body_coordinates_and_rejects_controls() {
+    let mut note = FilePreview::note(
+        "Global".into(),
+        "a界\tbcdefghijZ\nlast e\u{301}x\nthird\nfourth\nfifth".into(),
+    );
+    let area = Rect::new(10, 20, 16, 5);
+    let layout = {
+        let r = note.reader_mut().unwrap();
+        r.note_line_numbers = true;
+        let layout = r.layout(Rect::new(0, 0, area.width, area.height));
+        r.scroll(layout.body, 0);
+        layout
+    };
+    let body_point = |column: u16, row: u16| {
+        (
+            area.x + layout.body.x + column,
+            area.y + layout.body.y + row,
+        )
+    };
+    assert_eq!(layout.body.width, 11);
+    assert_eq!(note.path_drop_offset(area, body_point(0, 0)), Some(0));
+    assert_eq!(note.path_drop_offset(area, body_point(1, 0)), Some(1));
+    assert_eq!(note.path_drop_offset(area, body_point(2, 0)), Some(1));
+    assert_eq!(note.path_drop_offset(area, body_point(3, 0)), Some(4));
+    assert_eq!(note.path_drop_offset(area, body_point(4, 0)), Some(5));
+    assert_eq!(note.path_drop_offset(area, body_point(1, 1)), Some(13));
+    assert_eq!(note.path_drop_offset(area, body_point(4, 1)), Some(15));
+    assert_eq!(note.path_drop_offset(area, body_point(5, 2)), Some(21));
+    assert_eq!(note.path_drop_offset(area, body_point(6, 2)), Some(24));
+    assert_eq!(note.path_drop_offset(area, (area.x, area.y)), None);
+    assert_eq!(
+        note.path_drop_offset(area, (area.x + layout.gutter.x, area.y + layout.gutter.y)),
+        None
+    );
+    let resized = Rect::new(area.x, area.y, area.width + 3, area.height);
+    assert_eq!(note.path_drop_offset(resized, body_point(0, 0)), None);
+
+    note.reader_mut().unwrap().scroll(layout.body, 2);
+    assert_eq!(note.path_drop_offset(area, body_point(5, 0)), Some(21));
+    note.reader_mut().unwrap().popup = Popup::Find;
+    assert_eq!(note.path_drop_offset(area, body_point(0, 0)), None);
+    assert!(!note.insert_paths_at(0, "x"));
+    let r = note.reader_mut().unwrap();
+    r.popup = Popup::None;
+    r.doc.editing = false;
+    assert_eq!(note.path_drop_offset(area, body_point(0, 0)), None);
+    assert!(!note.insert_paths_at(0, "x"));
+
+    let mut short = FilePreview::note("Global".into(), "x".into());
+    let layout = {
+        let r = short.reader_mut().unwrap();
+        let layout = r.layout(Rect::new(0, 0, area.width, area.height));
+        r.scroll(layout.body, 0);
+        layout
+    };
+    assert_eq!(
+        short.path_drop_offset(area, (area.x + layout.body.x, area.y + layout.body.y + 2)),
+        Some(1)
+    );
+}
+
+#[test]
+fn path_drop_inserts_one_undoable_edit_without_replacing_selection() {
+    let mut note = FilePreview::note("Global".into(), "alpha 界 beta".into());
+    {
+        let r = note.reader_mut().unwrap();
+        r.doc.current.anchor = 0;
+        r.doc.current.cursor = 5;
+        r.measure();
+    }
+    let offset = "alpha 界 ".len();
+    let paths = "'/one path' '/two'";
+    assert!(note.insert_paths_at(offset, paths));
+    assert_eq!(note.note_text(), "alpha 界 '/one path' '/two'beta");
+    assert!(note.dirty());
+    let _ = ctrl(&mut note, 'z');
+    assert_eq!(note.note_text(), "alpha 界 beta");
+    assert_eq!(note.note_selection(), 0..5);
+    assert!(!note.dirty());
+    let _ = note.key(&TerminalKey::new(
+        KeyCode::Char('z'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    ));
+    assert_eq!(note.note_text(), "alpha 界 '/one path' '/two'beta");
+
+    let mut file = editing("a界e\u{301}");
+    assert!(!file.insert_paths_at(2, "x"));
+    assert!(!file.insert_paths_at("a界e".len(), "x"));
+    assert!(!file.insert_paths_at(0, "\u{1b}"));
+    assert_eq!(reader(&file).doc.current.text, "a界e\u{301}");
+    assert!(file.insert_paths_at("a界".len(), "/remote/path"));
+    assert_eq!(reader(&file).doc.current.text, "a界/remote/pathe\u{301}");
+    assert!(file.dirty());
+    assert!(file.reader_mut().unwrap().doc.save().is_some());
+    assert!(!file.insert_paths_at(0, "x"));
+}
+
+#[test]
+fn path_drop_rejects_transformed_markdown_and_accepts_visible_source() {
+    let mut note = FilePreview::note(
+        "Global".into(),
+        "first\n# heading\nplain\n**bold**\n```\ncode\n```".into(),
+    );
+    note.toggle_live_preview();
+    let area = Rect::new(8, 5, 30, 12);
+    let body = {
+        let r = note.reader_mut().unwrap();
+        let layout = r.layout(Rect::new(0, 0, area.width, area.height));
+        r.scroll(layout.body, 0);
+        layout.body
+    };
+    let point = |column: u16, row: u16| (area.x + body.x + column, area.y + body.y + row);
+    assert_eq!(note.path_drop_offset(area, point(1, 0)), Some(1));
+    assert_eq!(note.path_drop_offset(area, point(1, 1)), None);
+    assert_eq!(
+        note.path_drop_offset(area, point(1, 2)),
+        Some("first\n# heading\np".len())
+    );
+    assert_eq!(note.path_drop_offset(area, point(1, 3)), None);
+    assert_eq!(
+        note.path_drop_offset(area, point(1, 5)),
+        Some("first\n# heading\nplain\n**bold**\n```\nc".len())
+    );
+    note.toggle_live_preview();
+    assert_eq!(
+        note.path_drop_offset(area, point(1, 1)),
+        Some("first\n#".len())
+    );
 }

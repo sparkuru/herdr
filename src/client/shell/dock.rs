@@ -1,5 +1,7 @@
 use super::*;
+mod file_drop;
 use crossterm::event::{KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
+pub(super) use file_drop::FileDrop;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum WorkspaceSearch {
@@ -41,6 +43,58 @@ impl ClientShellState {
             .filter(|_| self.active_endpoint_id.is_local())
     }
 
+    pub(super) fn clipboard_fingerprint(text: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        text.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    pub(super) fn host_clipboard_text(&self) -> Option<String> {
+        #[cfg(test)]
+        {
+            self.reader_route.clipboard.clone()
+        }
+        #[cfg(not(test))]
+        {
+            crate::platform::read_clipboard_text()
+        }
+    }
+
+    pub(crate) fn remember_copied_file_paths(
+        &mut self,
+        paths: String,
+        generation: u64,
+        boot: String,
+    ) {
+        self.reader_route.copied_file_paths = Some(super::file_preview::CopiedFilePaths {
+            endpoint: self.active_endpoint_id.clone(),
+            generation,
+            boot,
+            clipboard_generation: crate::selection::clipboard_generation(),
+            // OSC 52 may reach a different clipboard than the one this host can read.
+            // Remember only a fingerprint of an unchanged, unrelated host value.
+            stale_clipboard: self
+                .host_clipboard_text()
+                .filter(|text| text != &paths)
+                .as_deref()
+                .map(Self::clipboard_fingerprint),
+            text: paths,
+        });
+    }
+
+    pub(super) fn copied_file_paths(&self) -> Option<&str> {
+        let copied = self.reader_route.copied_file_paths.as_ref()?;
+        (copied.endpoint == self.active_endpoint_id
+            && self.active_snapshot_generation == Some(copied.generation)
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.boot_id == copied.boot)
+            && copied.clipboard_generation == crate::selection::clipboard_generation())
+        .then_some(copied.text.as_str())
+    }
+
     pub(crate) fn set_dock_file_rows(&mut self, rows: std::ops::Range<u16>) {
         self.dock_file_rows = rows;
     }
@@ -58,6 +112,7 @@ impl ClientShellState {
             || surface.boot_id != snapshot.boot_id
             || surface.projection_revision != snapshot.revision
             || surface.popup.is_some()
+            || self.outer_focused == Some(false)
             || self.overlay.is_some()
             || self.file_preview.is_some()
             || self.dock_menu_open
@@ -68,12 +123,16 @@ impl ClientShellState {
             return None;
         }
         let pane = snapshot.focused_pane_id.as_deref()?;
-        let hit = self
+        // A maximized document can hide the terminal. Keep its source
+        // identity for Files, but never give a hidden PTY a drop area.
+        let area = self
             .hits
             .panes
             .iter()
-            .find(|hit| !hit.popup && hit.pane_id == pane)?;
-        Some((pane, hit.inner_rect))
+            .find(|hit| !hit.popup && hit.pane_id == pane)
+            .map(|hit| hit.inner_rect)
+            .or_else(|| (self.notes.zoom || self.editor_blocks_patch()).then(Rect::default))?;
+        Some((pane, area))
     }
 
     pub(crate) fn set_remote_dock_frame(
@@ -509,6 +568,10 @@ impl ClientShellState {
             .is_some_and(|gesture| gesture.instance_id == instance_id)
         {
             if let Some(gesture) = self.dock_mouse_gesture.take() {
+                outcome.repaint |= gesture.native_tree;
+                if gesture.native_tree {
+                    self.file_drop_target = None;
+                }
                 let mut event = gesture.last_event;
                 event.kind = MouseEventKind::Up(gesture.button);
                 self.push_dock_mouse_event(
@@ -602,37 +665,80 @@ impl ClientShellState {
         let Some(gesture) = self.dock_mouse_gesture.as_ref() else {
             return false;
         };
-        let matches_button = matches!(
-            mouse.kind,
-            MouseEventKind::Drag(button) | MouseEventKind::Up(button) if button == gesture.button
-        );
+        // Motion reports can lose their button bits while crossing surfaces.
+        // Hide the cue, but allow a subsequent left drag to resume this press.
+        // A bare up after ambiguous motion must never commit a drop.
+        let suspended = gesture.last_event.kind == MouseEventKind::Moved;
+        if gesture.native_tree
+            && mouse.kind == MouseEventKind::Moved
+            && (suspended || matches!(gesture.last_event.kind, MouseEventKind::Drag(_)))
+        {
+            outcome.repaint |= !suspended;
+            if let Some(gesture) = self.dock_mouse_gesture.as_mut() {
+                gesture.last_event = mouse;
+            }
+            return true;
+        }
+        let matches_button = match mouse.kind {
+            MouseEventKind::Drag(button) => button == gesture.button,
+            MouseEventKind::Up(button) => button == gesture.button && !suspended,
+            _ => false,
+        };
         if matches_button {
             let id = gesture.instance_id.clone();
             let rect = gesture.rect;
             let geometry = gesture.pixel_geometry;
-            let pane_drop = gesture.native_tree
+            let valid_release = gesture.native_tree
                 && self.hits.dock_surface == rect
                 && mouse.kind == MouseEventKind::Up(MouseButton::Left)
                 && mouse.modifiers.is_empty()
                 && gesture.last_event.kind == MouseEventKind::Drag(MouseButton::Left)
                 && gesture.tree_target.as_ref().is_some_and(|(pane, area)| {
                     self.files_pane_target() == Some((pane.as_str(), *area))
-                        && super::contains(*area, (mouse.column, mouse.row))
                 });
-            let (position, geometry) = if pane_drop {
-                (Self::FILES_PANE_DROP, None)
-            } else if gesture.native_tree
-                && (self.hits.dock_surface != rect
-                    || !super::contains(rect, (mouse.column, mouse.row)))
-            {
-                (OUTSIDE_DOCK, None)
-            } else {
-                self.dock_mouse_position(rect, mouse, geometry)
-            };
+            let point = (mouse.column, mouse.row);
+            let drop = valid_release.then(|| self.file_drop_at(point)).flatten();
+            let pane_drop = gesture.tree_target.as_ref().is_some_and(|(id, area)| {
+                drop.as_ref().and_then(FileDrop::terminal) == Some(id.as_str())
+                    && super::contains(*area, point)
+            });
+            // Outside the dock the browser sees just one sentinel. Only a
+            // change of destination or action needs another composed frame.
+            let repeated_outside = gesture.native_tree
+                && gesture.last_position == OUTSIDE_DOCK
+                && mouse.kind == MouseEventKind::Drag(MouseButton::Left)
+                && gesture.last_event.kind == mouse.kind
+                && gesture.last_event.modifiers == mouse.modifiers
+                && !super::contains(rect, point);
+            let previous_cue = repeated_outside.then(|| self.file_drop_cue());
+            outcome.repaint |= gesture.native_tree && !repeated_outside;
+            let (position, geometry) =
+                if let Some(target) = drop.filter(|d| d.opens() || d.inserts_text()) {
+                    let marker = if target.inserts_text() {
+                        Self::FILES_TEXT_DROP
+                    } else {
+                        Self::FILES_EDITOR_DROP
+                    };
+                    self.file_drop_target = Some(target);
+                    (marker, None)
+                } else if pane_drop {
+                    (Self::FILES_PANE_DROP, None)
+                } else if gesture.native_tree
+                    && (self.hits.dock_surface != rect
+                        || !super::contains(rect, (mouse.column, mouse.row)))
+                {
+                    (OUTSIDE_DOCK, None)
+                } else {
+                    self.dock_mouse_position(rect, mouse, geometry)
+                };
             if let Some(gesture) = self.dock_mouse_gesture.as_mut() {
                 gesture.last_event = mouse;
                 gesture.last_position = position;
                 gesture.geometry = geometry;
+            }
+            if let Some(previous) = previous_cue {
+                outcome.repaint |= previous != self.file_drop_cue();
+                return true;
             }
             self.push_dock_mouse_event(&id, mouse, position, geometry, outcome);
             if matches!(mouse.kind, MouseEventKind::Up(_)) {
@@ -645,11 +751,15 @@ impl ClientShellState {
             MouseEventKind::Down(_) | MouseEventKind::Drag(_) | MouseEventKind::Up(_)
         );
         if gesture.native_tree && conflicting {
+            outcome.repaint = true;
+            self.file_drop_target = None;
             let id = gesture.instance_id.clone();
             let mut release = gesture.last_event;
             release.kind = MouseEventKind::Up(gesture.button);
             self.dock_mouse_gesture = None;
             self.push_dock_mouse_event(&id, release, OUTSIDE_DOCK, None, outcome);
+            // A fresh press has its own target even if the last up was lost.
+            return !matches!(mouse.kind, MouseEventKind::Down(_));
         }
         conflicting
     }
@@ -664,6 +774,19 @@ impl ClientShellState {
         if self.remote_dock.is_none()
             || super::contains(self.hits.dock_surface, (mouse.column, mouse.row))
         {
+            return false;
+        }
+        if mouse.kind == MouseEventKind::Moved
+            && self.dock_mouse_gesture.as_ref().is_some_and(|gesture| {
+                gesture.native_tree
+                    && matches!(
+                        gesture.last_event.kind,
+                        MouseEventKind::Drag(_) | MouseEventKind::Moved
+                    )
+            })
+        {
+            // Leave handling belongs to the captured gesture.
+            self.native_dock_pointer = false;
             return false;
         }
         let close = (self.dock_menu_open || outcome.native_menu_press)
@@ -744,6 +867,7 @@ impl ClientShellState {
                     && !outcome.native_menu_press
                     && (divider || tree)
                 {
+                    self.file_drop_target = None;
                     self.dock_mouse_gesture = Some(ClientDockMouseGesture {
                         tree_target: self
                             .files_pane_target()

@@ -199,7 +199,7 @@ When framing a local desktop, use `ClientShellLayout.content` for menu and toast
 
 ### 1. Scope and trigger
 
-Selecting a file in the native browser opens the central reader while the dock retains keyboard focus. Keep the terminal PTY, Pane graph and modal priority intact.
+Selecting a file in the native browser opens the active Editor Pane or the central reader while the dock retains keyboard focus. Keep the terminal PTY, Pane graph and modal priority intact.
 
 ### 2. Signatures
 
@@ -437,3 +437,13 @@ On Unix, pair the focus appearance query (CSI ?996n) with a default background q
 5. Cases. One cell goes directly to the target. A multi-cell jump within a stable pane may show intermediate cells for about 40 ms. Changing endpoints with a matching pane ID cancels interpolation.
 6. Tests. Exercise `real_composed_pane_selects_motion_and_focus_loss_revokes_it`, `missing_cursor_after_motion_parks_at_logical_target_for_frame_and_patch` and `resize_hides_and_clamps_cursor_while_waiting_for_a_new_frame`. Check emitted coordinates, retained cursor and absence of idle ticks.
 7. Avoid sleeping or repainting the terminal for each step. Send only the new host position when a motion deadline expires.
+
+## Connection-local terminal geometry
+
+1. **Scope.** A client placing an editor within a terminal split reserves space without adding a PTY or changing the shared Tab tree. Keep editor contents, tabs and focus client-local.
+2. **Signature.** Negotiate the JSON endpoint method `surface.layout.v1` with `{tab_id, revision, cols, rows, panes: [{pane_id, x, y, width, height}]}`. Target the originating connection. Retain generation 1 wire codecs.
+3. **Contract.** Use terminal-surface cell coordinates. Supply each visible terminal once or an empty list to restore natural geometry. Only the current controller can change the shared PTY size. Wait for a matching surface and snapshot before enabling the new editor bounds.
+4. **Validation.** Reject changed tab, projection revision, surface size or pane set. Reject overlap, terminal rectangles smaller than 4 by 3 and rectangles crossing their natural boundaries. Return `invalid_surface_layout` without changing accepted geometry. When the method is absent reserve space alongside the entire surface and decline unsupported nested targets.
+5. **Cases.** For A above B, splitting A leaves B at full width. Closing the last editor restores A. A stale drag after a divider move must never resize the replacement pane.
+6. **Tests.** `surface_layout_resizes_one_terminal_and_restores_the_original_tree` exercises server resize and restoration. `surface_layout_waits_for_matching_frame_and_resets_on_last_close` distinguishes a command receipt from accepted geometry. Use `editor_live_` for scoped document reads, staged versus working changes and dirty draft protection.
+7. **Wrong vs correct.** Cropping a composed terminal hides cells without resizing its PTY. Apply validated bounds before PTY layout and rendering. Match refresh replies to visible reader identity, document version and source authority, never a display title. Pause when the focused source changes.

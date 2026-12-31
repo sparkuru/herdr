@@ -31,6 +31,20 @@ If you want to end the session and stop its panes, stop the server:
 herdr server stop
 ```
 
+## Review a file beside an agent
+
+In this fork, open a file from **Files** or a change from **Git**, then choose **Split**. The terminal keeps running beside the editor. Other files open in the most recently used editor in this tab. Double-click an editor tab to keep it, or edit the text. Close the last editor to go back to full-screen previews.
+
+Use **Layout** to change split direction, move the editor to the other side, or maximize it. Right-click a tab or the editor body for the available actions.
+
+Right-click in the full-screen reader or a split editor to see actions for the current file. Select text to make Copy available. Editing commands appear only in writable text. Use the arrow keys to select an action, Enter to run it and Esc to dismiss the menu.
+
+To open several files, check them in **Files** and drag one checked name onto the **Editor** target in a terminal. The files open as tabs in tree order. Drop inside **Open here** to reuse an existing editor. Drop outside that box in editable text, or into an editable note, to insert source paths at the pointer. Multiple paths appear one per line and undo together. Read-only text stays unchanged. On a supported Unix shell, dropping outside the target in the original terminal inserts the absolute paths without submitting the command.
+
+Visible Git diffs follow changes while you type in the terminal. Unsaved edits stay in the editor if the file changes on disk. Review any conflict before saving. Notes stay in their own Global, Workspace and Tab panel. On an older server, use **Split** to place the editor beside the whole terminal area.
+
+Click the Notes button to reopen the last scope or hide the panel. Select **Global**, **Workspace** or **Tab** in the header. Notes save after two seconds of inactivity. Press **Ctrl+S** to save immediately. In native **Files**, copy a selection with **Ctrl+C** and paste into Notes with **Ctrl+V** to insert the original paths without transferring files.
+
 ## Remote work through normal SSH
 
 SSH to the machine that has the code and credentials, then run Herdr there:

@@ -119,7 +119,16 @@ impl ClientShellState {
             HoverControl::NewWorkspace => self.hits.new_workspace,
             HoverControl::EmptyWorkspaceAction => self.hits.empty_workspace_action,
             HoverControl::NewTab => self.hits.new_tab,
-            HoverControl::NotesLauncher => self.hits.notes_launcher,
+            HoverControl::TabScrollLeft => self.hits.tab_scroll_left,
+            HoverControl::TabScrollRight => self.hits.tab_scroll_right,
+            HoverControl::NotesLauncher => {
+                let rect = self.hits.notes_launcher;
+                if self.notes.visible && contains(rect, point) {
+                    buffer.set_style(rect, Style::default().add_modifier(Modifier::UNDERLINED));
+                    return;
+                }
+                rect
+            }
             HoverControl::Tab(index) => {
                 let Some((rect, id)) = self.hits.tabs.get(index) else {
                     return;
@@ -130,6 +139,10 @@ impl ClientShellState {
                     .and_then(|s| s.focused_tab_id.as_ref())
                     == Some(id)
                 {
+                    if contains(*rect, point) {
+                        buffer
+                            .set_style(*rect, Style::default().add_modifier(Modifier::UNDERLINED));
+                    }
                     return;
                 }
                 *rect
@@ -137,13 +150,17 @@ impl ClientShellState {
         };
         let palette = &self.config.palette;
         if super::contains(rect, point) {
-            buffer.set_style(
-                rect,
-                Style::default()
-                    .bg(palette.active_row_bg)
-                    .fg(palette.text)
-                    .add_modifier(Modifier::BOLD),
-            );
+            let mut style = Style::default()
+                .bg(palette.active_row_bg)
+                .fg(palette.text)
+                .add_modifier(Modifier::BOLD);
+            if buffer
+                .cell((rect.x, rect.y))
+                .is_some_and(|cell| cell.bg == palette.active_row_bg)
+            {
+                style = style.add_modifier(Modifier::UNDERLINED);
+            }
+            buffer.set_style(rect, style);
         }
     }
 
@@ -441,23 +458,7 @@ impl ClientShellState {
                 }
             }
         }
-        let notes_tab_separator = if layout.notes.is_empty() || layout.tab_bar.is_empty() {
-            None
-        } else {
-            match self.config.tab_bar_position {
-                TabBarPositionConfig::Top
-                    if layout.notes.y == layout.tab_bar.bottom().saturating_add(1) =>
-                {
-                    Some(layout.tab_bar.bottom())
-                }
-                TabBarPositionConfig::Bottom
-                    if layout.notes.bottom().saturating_add(1) == layout.tab_bar.y =>
-                {
-                    Some(layout.notes.bottom())
-                }
-                _ => None,
-            }
-        };
+        let tab_separator = layout.tab_separator;
         if self.last_tab_bar_width != Some(layout.tab_bar.width) {
             self.last_tab_bar_width = Some(layout.tab_bar.width);
             self.reveal_focused_tab = true;
@@ -590,8 +591,8 @@ impl ClientShellState {
         let notes_divider_active = !layout.notes_divider.is_empty()
             && (notes_divider_hovered
                 || matches!(self.chrome_drag, Some(ClientChromeDrag::NotesWidth { .. })));
-        let has_notes_separator = !layout.notes_divider.is_empty() || notes_tab_separator.is_some();
-        let separator_fg = if has_notes_separator {
+        let has_separator = !layout.notes_divider.is_empty() || tab_separator.is_some();
+        let separator_fg = if has_separator {
             render::divider_foreground(
                 &self.config.palette,
                 self.config.palette.sidebar_bg,
@@ -610,7 +611,7 @@ impl ClientShellState {
                 notes_divider_active,
             );
         }
-        if let Some(y) = notes_tab_separator {
+        if let Some(y) = tab_separator {
             let junction = (!layout.notes_divider.is_empty())
                 .then_some(layout.notes_divider.x + layout.notes_divider.width / 2);
             for x in layout.tab_bar.x..layout.tab_bar.right() {
@@ -651,8 +652,8 @@ impl ClientShellState {
             &self.config,
             self.overlay.is_none(),
         );
-        let clip_notes_separator = |mut rect: Rect| {
-            if notes_tab_separator.is_some() {
+        let clip_tab_separator = |mut rect: Rect| {
+            if tab_separator.is_some() {
                 rect.height = rect
                     .height
                     .min(layout.pane_surface.bottom().saturating_sub(rect.y));
@@ -663,20 +664,20 @@ impl ClientShellState {
             .panes
             .iter()
             .map(|pane| PaneHit {
-                rect: clip_notes_separator(Rect::new(
+                rect: clip_tab_separator(Rect::new(
                     layout.pane_surface.x.saturating_add(pane.rect.x),
                     layout.pane_surface.y.saturating_add(pane.rect.y),
                     pane.rect.width,
                     pane.rect.height,
                 )),
-                inner_rect: clip_notes_separator(Rect::new(
+                inner_rect: clip_tab_separator(Rect::new(
                     layout.pane_surface.x.saturating_add(pane.inner_rect.x),
                     layout.pane_surface.y.saturating_add(pane.inner_rect.y),
                     pane.inner_rect.width,
                     pane.inner_rect.height,
                 )),
                 scrollbar_rect: pane.scrollbar_rect.map(|rect| {
-                    clip_notes_separator(Rect::new(
+                    clip_tab_separator(Rect::new(
                         layout.pane_surface.x.saturating_add(rect.x),
                         layout.pane_surface.y.saturating_add(rect.y),
                         rect.width,
@@ -718,7 +719,7 @@ impl ClientShellState {
                     split.area.width,
                     split.area.height,
                 ),
-                hit_rect: clip_notes_separator(Rect::new(
+                hit_rect: clip_tab_separator(Rect::new(
                     layout.pane_surface.x.saturating_add(split.hit_rect.x),
                     layout.pane_surface.y.saturating_add(split.hit_rect.y),
                     split.hit_rect.width,
@@ -814,7 +815,7 @@ impl ClientShellState {
         occlusion.cover(layout.ports_divider);
         occlusion.cover(layout.notes);
         occlusion.cover(layout.notes_divider);
-        if let Some(y) = notes_tab_separator {
+        if let Some(y) = tab_separator {
             occlusion.cover(Rect::new(layout.tab_bar.x, y, layout.tab_bar.width, 1));
         }
         let has_selection = self
@@ -922,6 +923,14 @@ impl ClientShellState {
             }
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
+        if self.file_preview.is_none() && self.editor_active() {
+            for rect in self.draw_editors(&mut frame) {
+                occlusion.cover(rect);
+            }
+            if let Some((_, area)) = self.editor_image_area() {
+                occlusion.start_preview(area);
+            }
+        }
         let preview_graphics = self.preview_graphics();
         let reader_focused = self.preview_focus().is_some();
         if let Some(preview) = &mut self.file_preview {
@@ -1252,6 +1261,11 @@ impl ClientShellState {
             self.hits.panes.clear();
             self.hits.pane_splits.clear();
             self.hits.popup = None;
+        }
+        if let Some(cue) = self.file_drop_cue() {
+            let mut composed = frame.to_ratatui_buffer()?;
+            occlusion.cover(cue.draw(&mut composed, &self.config.palette));
+            frame.replace_from_ratatui_buffer_preserving_effects(&composed, None);
         }
         let graphics = self.compose_graphics(layout, &occlusion);
         self.dock_transition_pending = false;

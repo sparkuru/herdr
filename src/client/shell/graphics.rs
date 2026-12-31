@@ -51,7 +51,7 @@ impl ClientShellState {
 
     pub(crate) fn take_pending_graphics_cleanup(&mut self) -> Vec<u8> {
         let mut bytes = self.graphics.take_pending_cleanup();
-        if self.file_preview.is_none() {
+        if self.file_preview.is_none() && self.editor_image_area().is_none() {
             if let Some(mut cache) = self.preview_cache.take() {
                 bytes.extend(cache.clear_bytes());
             }
@@ -93,19 +93,28 @@ impl ClientShellState {
             self.graphics_cell_size,
             occlusion,
         );
-        if let Some(image) = self
+        let mut cache = self.preview_cache.take();
+        let editor_image = self.editor_image_area().and_then(|(id, area)| {
+            self.panel_files_preview_by_id(&self.active_endpoint_id, id)?
+                .image()
+                .map(|image| (image, area))
+        });
+        if let Some((image, area)) = self
             .file_preview
             .as_ref()
             .filter(|_| self.preview_graphics().is_ok() && self.endpoint_error.is_none())
             .and_then(file_preview::FilePreview::image)
+            .map(|image| (image, layout.pane_surface))
+            .or(editor_image)
         {
             output.extend(image.encode(
-                self.preview_cache.get_or_insert_default(),
-                layout.pane_surface,
+                cache.get_or_insert_default(),
+                area,
                 self.graphics_cell_size,
                 occlusion,
             ));
-        } else if let Some(mut cache) = self.preview_cache.take() {
+            self.preview_cache = cache;
+        } else if let Some(mut cache) = cache {
             output.push_bytes(cache.clear_bytes());
         }
         output

@@ -2777,6 +2777,7 @@ async fn run_client_loop(
                             }
                             outcome.repaint |= shell.poll_organization(now);
                             shell.request_sidebar_pool(&mut outcome);
+                            shell.pump_projection(&mut outcome);
                         }
                         for expired in expired_endpoints {
                             if !shell.endpoint_is_active(&expired.endpoint_id) {

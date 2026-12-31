@@ -616,9 +616,28 @@ impl HeadlessServer {
             crate::kitty_graphics::HostCellSize::default()
         };
         let area = Rect::new(0, 0, cols, rows);
+        let projection = client
+            .surface_projection
+            .as_ref()
+            .filter(|p| Some(&p.tab_id) == self.tab_id_for_target(target).as_ref());
         if self.app_client_count() == 1 {
             for (workspace_index, workspace) in self.app.state.workspaces.iter().enumerate() {
                 for tab_index in 0..workspace.tabs.len() {
+                    if projection.is_some()
+                        && workspace_index == target.workspace_index
+                        && tab_index == target.tab_index
+                    {
+                        crate::ui::compute_projected_tab_surface(
+                            &self.app.state,
+                            &self.app.terminal_runtimes,
+                            Some(target),
+                            area,
+                            true,
+                            cell_size,
+                            projection,
+                        );
+                        continue;
+                    }
                     crate::ui::resize_tab_surface(
                         &self.app.state,
                         &self.app.terminal_runtimes,
@@ -630,13 +649,14 @@ impl HeadlessServer {
                 }
             }
         } else {
-            crate::ui::compute_tab_surface_for(
+            crate::ui::compute_projected_tab_surface(
                 &self.app.state,
                 &self.app.terminal_runtimes,
                 Some(target),
                 area,
                 true,
                 cell_size,
+                projection,
             );
         }
         if self

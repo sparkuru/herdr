@@ -168,6 +168,7 @@ operations::define_operations! {
     ServerLiveHandoffChecked(ServerLiveHandoffParams) => "server.live_handoff_checked", false, false;
     ServerLiveHandoffMixed(ServerLiveHandoffParams) => "server.live_handoff_mixed", false, false;
     ServerStopV1(EmptyParams) => "server.stop.v1", false, true;
+    SurfaceLayoutV1(SurfaceLayoutParams) => "surface.layout.v1", false, true;
 }
 
 #[cfg(test)]

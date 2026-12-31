@@ -2394,6 +2394,9 @@ impl HeadlessServer {
                 if !matches!(client.mode, ClientConnectionMode::ClientShell) {
                     return false;
                 }
+                if client.terminal_size != (surface_cols, surface_rows) {
+                    client.surface_projection = None;
+                }
                 client.terminal_size = (surface_cols, surface_rows);
                 let observed = crate::kitty_graphics::HostCellSize {
                     width_px: cell_width_px,

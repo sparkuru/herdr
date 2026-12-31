@@ -554,7 +554,7 @@ fn sidebar_narrow_refresh_hover_preserves_title() {
 }
 
 #[test]
-fn sidebar_titles_keep_original_spacing_and_hover_position() {
+fn sidebar_titles_keep_resting_position_and_show_hover_totals() {
     let mut state = local();
     state.sidebar_width = 34;
     let frame = state.compose(100, 32).unwrap();
@@ -603,10 +603,19 @@ fn sidebar_titles_keep_original_spacing_and_hover_position() {
         let hover = state.compose(100, 32).unwrap();
         let hovered = text(&hover.frame);
         assert!(hovered.contains("(1)"));
-        assert_eq!(
-            hovered.split_once(label).unwrap().0.chars().count(),
-            usize::from(offset)
-        );
+        if index == SPACES {
+            assert_eq!(
+                hovered.split_once(label).unwrap().0.chars().count(),
+                usize::from(offset)
+            );
+        } else {
+            let group = "agents (1) grouped";
+            assert_eq!(hovered.trim(), group);
+            assert_eq!(
+                hovered.find(group),
+                Some((usize::from(row.width) - group.len()) / 2)
+            );
+        }
         let painted = hover.to_ratatui_buffer().unwrap();
         assert_eq!(painted[(row.x, y)].bg, buffer[(row.x, y)].bg);
     }
@@ -634,34 +643,54 @@ fn sidebar_divider_follows_drag_and_resets_without_folding() {
 }
 
 #[test]
-fn sidebar_narrow_agent_controls_prioritize_sort_over_total() {
+fn sidebar_agent_hover_prioritizes_count_and_centers_the_visible_controls() {
     let mut state = local();
     state.config.sidebar_min_width = 12;
-    state.sidebar_width = 13;
     state.set_endpoint_methods(Some(vec!["agent.pool.v1".into()]));
-    state.compose(100, 32).unwrap();
+    for (width, expected, sort_width) in [
+        (13, "agents (1)", 0),
+        (15, "agents (1) grp", 3),
+        (24, "agents (1) grouped", 7),
+    ] {
+        state.sidebar_width = width;
+        state.compose(100, 32).unwrap();
+        let row = state.hits.sections.headings[AGENTS];
+        state.handle_raw_events(vec![mouse(MouseEventKind::Moved, row)]);
+        let frame = state.compose(100, 32).unwrap();
+        let line = frame_rows(&frame.frame)[usize::from(row.y)]
+            .chars()
+            .skip(usize::from(row.x))
+            .take(usize::from(row.width))
+            .collect::<String>();
+        assert_eq!(line.trim(), expected);
+        assert_eq!(
+            line.find(expected),
+            Some((usize::from(row.width) - expected.len()) / 2)
+        );
+        let button = state.hits.agent_sort_toggle;
+        assert_eq!(button.width, sort_width);
+        if sort_width > 0 {
+            assert_eq!(
+                button.x,
+                row.x + (row.width - expected.len() as u16) / 2 + 11
+            );
+            assert!(button.right() <= row.right());
+        }
+    }
     let row = state.hits.sections.headings[AGENTS];
-    state.handle_raw_events(vec![mouse(MouseEventKind::Moved, row)]);
-    let frame = state.compose(100, 32).unwrap();
-    let line = &frame_rows(&frame.frame)[usize::from(row.y)];
-    assert!(
-        line.contains("agentsgrp") && !line.contains("(1)"),
-        "{line}"
-    );
     let button = state.hits.agent_sort_toggle;
-    assert_eq!(button, Rect::new(row.right() - 3, row.y, 3, 1));
     let order = state.config.agent_panel_sort;
     state.handle_raw_events(click(button));
     let frame = state.compose(100, 32).unwrap();
     assert_ne!(state.config.agent_panel_sort, order);
-    assert!(frame_rows(&frame.frame)[usize::from(row.y)].contains("agentspri"));
+    assert!(frame_rows(&frame.frame)[usize::from(row.y)].contains("agents (1) priority"));
     assert!(state.hits.sections.headings[BACKGROUND].is_empty());
 }
 
 #[test]
 fn sidebar_narrow_sort_cells_and_wrapped_pool_hint_with_activity_rail() {
     let mut state = local();
-    state.sidebar_width = 18;
+    state.sidebar_width = 20;
     state.set_dock_available(true, &mut ClientShellInput::default());
     state.set_pane_surface(surface());
     state.set_endpoint_methods(Some(vec![
@@ -671,9 +700,9 @@ fn sidebar_narrow_sort_cells_and_wrapped_pool_hint_with_activity_rail() {
     state.sections.receive_pool(Some(Vec::new()));
     state.compose(80, 45).unwrap();
     let heading = state.hits.sections.headings[AGENTS];
-    assert_eq!(heading.width, 13);
+    assert_eq!(heading.width, 15);
     let button = state.hits.agent_sort_toggle;
-    assert_eq!(button, Rect::new(heading.right() - 3, heading.y, 3, 1));
+    assert_eq!(button.width, 3);
     for x in button.x..button.right() {
         for (before, after) in [("grp", "pri"), ("pri", "grp")] {
             state.handle_raw_events(vec![mouse(MouseEventKind::Moved, heading)]);
@@ -693,6 +722,8 @@ fn sidebar_narrow_sort_cells_and_wrapped_pool_hint_with_activity_rail() {
             assert_eq!(label(&frame), after);
         }
     }
+    state.sidebar_width = 18;
+    state.compose(80, 45).unwrap();
     open_pool(&mut state);
     let frame = state.compose(80, 45).unwrap().to_ratatui_buffer().unwrap();
     let body = state.hits.sections.lists[BACKGROUND];
@@ -881,6 +912,7 @@ fn sidebar_compact_headings_share_a_row_without_folding_either_list() {
     state.config.sidebar_min_width = 12;
     state.set_endpoint_methods(Some(vec!["agent.pool.v1".into()]));
     for width in [18, 24, 31, 35] {
+        state.handle_raw_events(vec![mouse(MouseEventKind::Moved, Rect::new(60, 3, 1, 1))]);
         state.sidebar_width = width + 1;
         let frame = state.compose(100, 8).unwrap();
         let [spaces, agents, background] = state.hits.sections.headings;
@@ -890,7 +922,15 @@ fn sidebar_compact_headings_share_a_row_without_folding_either_list() {
         assert_eq!(state.hits.agents.len(), 1);
         let line = &frame_rows(&frame.frame)[usize::from(spaces.y)];
         assert!(line.contains("spaces") && line.contains("agents"));
-        assert_eq!(state.hits.agent_sort_toggle.right(), agents.right());
+        state.handle_raw_events(vec![mouse(MouseEventKind::Moved, agents)]);
+        let hovered = state.compose(100, 8).unwrap();
+        let line = &frame_rows(&hovered.frame)[usize::from(agents.y)];
+        assert!(line.contains("(1)"), "{line}");
+        let button = state.hits.agent_sort_toggle;
+        if !button.is_empty() {
+            assert!(button.x >= agents.x && button.right() <= agents.right());
+            assert!(line.contains("agents (1) grp"), "{line}");
+        }
     }
 }
 
@@ -1034,8 +1074,7 @@ fn sidebar_compact_minimum_width_keeps_pool_and_refresh_clickable() {
     state.set_endpoint_methods(Some(vec!["agent.pool.v1".into()]));
     state.sections.receive_pool(Some(Vec::new()));
     state.compose(100, 8).unwrap();
-    let agents = state.hits.sections.headings[AGENTS];
-    assert_eq!(state.hits.agent_sort_toggle.right(), agents.right());
+    assert!(state.hits.agent_sort_toggle.is_empty());
     open_pool(&mut state);
     let frame = state.compose(100, 8).unwrap();
     let header = state.hits.sections.headings[BACKGROUND];

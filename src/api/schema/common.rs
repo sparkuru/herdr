@@ -255,3 +255,24 @@ pub enum AgentStatus {
 pub(crate) fn default_true() -> bool {
     true
 }
+
+/// Connection-local terminal cells within a client surface. Empty panes reset the layout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceLayoutParams {
+    pub tab_id: String,
+    pub revision: u64,
+    pub cols: u16,
+    pub rows: u16,
+    pub panes: Vec<SurfaceLayoutPane>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceLayoutPane {
+    pub pane_id: String,
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+}

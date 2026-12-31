@@ -226,8 +226,8 @@ fn endpoint_notice_and_multiline_diagnostic_cover_the_actual_rows() {
     let rect = state.hits.notification_toast;
     assert_graphics_cover(&mut state, rect, 106, 20);
     state.visible_endpoint_notice = None;
-    state.config_diagnostic = Some("first\nsecond warning".into());
-    assert_graphics_cover(&mut state, Rect::new(90, 1, 16, 1), 106, 20);
+    state.config_diagnostic = Some("first\nsecond\nthird warning".into());
+    assert_graphics_cover(&mut state, Rect::new(91, 2, 15, 1), 106, 20);
 }
 
 #[test]
@@ -532,7 +532,7 @@ fn popup_terminal_keeps_own_graphics_and_hides_only_background_overlap() {
     state.compose(106, 20).unwrap();
     let popup = state.hits.popup.clone().unwrap();
     let layout = state.layout(106, 20);
-    let outside = (layout.pane_surface.x, layout.pane_surface.y);
+    let outside = (layout.pane_surface.right() - 1, layout.pane_surface.y);
     let border = (popup.rect.x, popup.rect.y);
     let inside = (popup.inner_rect.x, popup.inner_rect.y);
     let mut surface = surface_with_popup();

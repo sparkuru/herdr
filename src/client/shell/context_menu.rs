@@ -1,5 +1,33 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Section {
+    Primary,
+    Worktree,
+    Organize,
+    Details,
+    Notes,
+    Visibility,
+    Close,
+    Remove,
+    Cancel,
+}
+
+fn section(action: ClientContextMenuAction) -> Section {
+    use ClientContextMenuAction::*;
+    match action {
+        NewWorktree | OpenWorktree => Section::Worktree,
+        Background | LocalMove | Sessions | Import | ShowPool | PoolAttach => Section::Organize,
+        Details | CopyId | CopyCommand => Section::Details,
+        NoteOpen(_) => Section::Notes,
+        Hide | Unhide | UnhideAll | NoteHide => Section::Visibility,
+        Close => Section::Close,
+        RemoveWorktree | PoolTerminate | PoolConfirm => Section::Remove,
+        Dismiss => Section::Cancel,
+        _ => Section::Primary,
+    }
+}
+
 impl ClientContextMenuOverlay {
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem<'_>> {
         use ClientContextMenuAction as Action;
@@ -8,6 +36,12 @@ impl ClientContextMenuOverlay {
             ClientContextMenuItem { label, action }
         }
         let mut items = match &self.target {
+            ClientContextMenuTarget::Reader(target) => {
+                return target.groups().into_iter().flatten().collect();
+            }
+            ClientContextMenuTarget::Editor(target) => {
+                return target.groups().into_iter().flatten().collect();
+            }
             ClientContextMenuTarget::Picker(menu) => return menu.items(),
             ClientContextMenuTarget::Notes { visible, .. } => {
                 let mut items = vec![
@@ -150,6 +184,8 @@ impl ClientContextMenuOverlay {
             }
             _ => {}
         }
+        // Keep action order identical for keyboard, painted rows and dispatch.
+        items.sort_by_key(|item| section(item.action));
         items
     }
 
@@ -182,10 +218,11 @@ impl ClientContextMenuOverlay {
         ]);
         groups.push(layout);
         if let Some(menu) = self.organization_menu() {
-            let rows = menu.items();
-            if !rows.is_empty() {
-                groups.push(rows);
-            }
+            let (move_actions, details): (Vec<_>, Vec<_>) = menu
+                .items()
+                .into_iter()
+                .partition(|item| section(item.action) != Section::Details);
+            groups.extend([move_actions, details]);
         }
         let mut naming = vec![item("Rename pane", Action::RenamePane)];
         if *has_manual_label {
@@ -248,11 +285,20 @@ impl ClientContextMenuOverlay {
     }
 
     pub(super) fn layout_rows(&self) -> Vec<ClientContextMenuLayoutRow<'_>> {
-        if matches!(self.target, ClientContextMenuTarget::Pane { .. }) {
+        if matches!(
+            self.target,
+            ClientContextMenuTarget::Pane { .. }
+                | ClientContextMenuTarget::Editor(_)
+                | ClientContextMenuTarget::Reader(_)
+        ) {
             let mut rows = Vec::new();
             let mut index = 0;
-            for (group_index, group) in self
-                .pane_groups()
+            let groups = match &self.target {
+                ClientContextMenuTarget::Reader(target) => target.groups(),
+                ClientContextMenuTarget::Editor(target) => target.groups(),
+                _ => self.pane_groups(),
+            };
+            for (group_index, group) in groups
                 .into_iter()
                 .filter(|group| !group.is_empty())
                 .enumerate()
@@ -267,15 +313,21 @@ impl ClientContextMenuOverlay {
             }
             return rows;
         }
-        self.items()
-            .into_iter()
-            .enumerate()
-            .map(|(index, item)| ClientContextMenuLayoutRow::Item { item, index })
-            .collect()
+        let mut rows = Vec::new();
+        let mut previous = None;
+        for (index, item) in self.items().into_iter().enumerate() {
+            let current = section(item.action);
+            if previous.is_some_and(|last| last != current) {
+                rows.push(ClientContextMenuLayoutRow::Separator);
+            }
+            rows.push(ClientContextMenuLayoutRow::Item { item, index });
+            previous = Some(current);
+        }
+        rows
     }
 
     pub(super) fn highlighted_layout_row(&self) -> usize {
-        if matches!(self.target, ClientContextMenuTarget::Picker(_)) {
+        if self.is_choice_list() {
             return self.highlighted;
         }
         let layout = self.layout_rows();
@@ -283,7 +335,7 @@ impl ClientContextMenuOverlay {
     }
 
     pub(super) fn move_selection(&mut self, delta: isize, height: usize) {
-        if matches!(self.target, ClientContextMenuTarget::Picker(_)) {
+        if self.is_choice_list() {
             let count = self.item_count();
             if count == 0 {
                 return;
@@ -311,7 +363,7 @@ impl ClientContextMenuOverlay {
     }
 
     pub(super) fn select_edge(&mut self, end: bool, height: usize) {
-        if matches!(self.target, ClientContextMenuTarget::Picker(_)) {
+        if self.is_choice_list() {
             let count = self.item_count();
             if count == 0 {
                 return;
@@ -351,7 +403,7 @@ impl ClientContextMenuOverlay {
     }
 
     pub(super) fn scroll_selection(&mut self, down: bool, height: usize) {
-        if matches!(self.target, ClientContextMenuTarget::Picker(_)) {
+        if self.is_choice_list() {
             let count = self.item_count();
             if count <= height {
                 return;
@@ -683,6 +735,8 @@ impl ClientShellState {
             }
         }
         match menu.target {
+            ClientContextMenuTarget::Reader(target) => target.activate(self, action, outcome),
+            ClientContextMenuTarget::Editor(target) => target.activate(self, action, outcome),
             ClientContextMenuTarget::Picker(bound) => {
                 self.choose_organization(*bound, action, outcome);
             }
@@ -742,11 +796,7 @@ impl ClientShellState {
                 ..
             } => {
                 if action == ClientContextMenuAction::NoteHide {
-                    let previous = self.current_notes_layout();
-                    self.notes.visible = false;
-                    self.notes.focused = false;
-                    outcome.repaint = true;
-                    self.sync_notes_layout(previous, outcome);
+                    self.note_close_panel(outcome);
                 } else if let ClientContextMenuAction::NoteOpen(target) = action {
                     let current = endpoint == self.active_endpoint_id
                         && self.endpoint_is_online(&endpoint)

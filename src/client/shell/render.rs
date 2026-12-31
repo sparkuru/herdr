@@ -10,10 +10,8 @@ mod tabs;
 pub(super) use super::agent_sidebar::{ordered_agent_pane_ids, render_agent_panel};
 pub(super) use super::aggregate_navigation::navigator_rows as client_navigator_rows;
 pub(crate) use overlays::panel as draw_menu_panel;
-pub(super) use overlays::{
-    render_client_overlay, render_context_menu, render_global_menu, render_native_context_menu,
-    NativeContextMenuRow,
-};
+pub(crate) use overlays::{native_menu_rect, render_native_context_menu, NativeContextMenuRow};
+pub(super) use overlays::{render_client_overlay, render_context_menu, render_global_menu};
 pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
 pub(super) use tabs::{render_tab_bar, tab_bar_status_width};
 
@@ -135,6 +133,12 @@ pub(super) fn control_at(hits: &ShellHitMap, point: (u16, u16)) -> Option<HoverC
     }
     if super::contains(hits.new_tab, point) {
         return Some(HoverControl::NewTab);
+    }
+    if super::contains(hits.tab_scroll_left, point) {
+        return Some(HoverControl::TabScrollLeft);
+    }
+    if super::contains(hits.tab_scroll_right, point) {
+        return Some(HoverControl::TabScrollRight);
     }
     if super::contains(hits.notes_launcher, point) {
         return Some(HoverControl::NotesLauncher);

@@ -82,10 +82,49 @@ fn heading(
     let width = display_width(title).min(row.width);
     let x = row.x + (row.width - width) / 2;
     hits.title_bounds[index] = Rect::new(x, row.y, width, 1);
+    hits.title_labels[index] = match title {
+        "spaces" => Cow::Borrowed("spaces"),
+        "agents" => Cow::Borrowed("agents"),
+        "s" => Cow::Borrowed("s"),
+        "a" => Cow::Borrowed("a"),
+        _ => Cow::Owned(title.to_owned()),
+    };
     render::section_title(buffer, row, title, palette);
 }
 
-fn draw_total(buffer: &mut Buffer, title: Rect, count: usize, end: u16, palette: &Palette) {
+fn total_width(count: usize) -> u16 {
+    count.checked_ilog10().unwrap_or(0) as u16 + 3
+}
+
+struct HoverHeading {
+    title: Rect,
+    total: Rect,
+    sort: Rect,
+}
+
+fn hover_heading(row: Rect, title_width: u16, count: usize, sort_width: u16) -> HoverHeading {
+    let total_width = total_width(count).min(row.width);
+    let sort_gap = u16::from(sort_width > 0);
+    let title_width = title_width.min(
+        row.width
+            .saturating_sub(total_width)
+            .saturating_sub(sort_width + sort_gap)
+            .saturating_sub(1),
+    );
+    let title_gap = u16::from(title_width > 0);
+    let used = title_width + title_gap + total_width + sort_gap + sort_width;
+    let x = row.x + row.width.saturating_sub(used) / 2;
+    let title = Rect::new(x, row.y, title_width, 1);
+    let total = Rect::new(title.right() + title_gap, row.y, total_width, 1);
+    let sort = if sort_width > 0 {
+        Rect::new(total.right() + sort_gap, row.y, sort_width, 1)
+    } else {
+        Rect::default()
+    };
+    HoverHeading { title, total, sort }
+}
+
+fn draw_total(buffer: &mut Buffer, title: Rect, count: usize, end: u16, palette: &Palette) -> bool {
     let text = format!("({count})");
     let width = display_width(&text);
     let x = title.right().saturating_add(1);
@@ -93,7 +132,46 @@ fn draw_total(buffer: &mut Buffer, title: Rect, count: usize, end: u16, palette:
         let bg = buffer.cell((x, title.y)).map(|cell| cell.bg);
         let fg = super::super::space_colors::protect_foreground(palette.overlay1, bg, 4.5);
         put_text(buffer, x, title.y, width, &text, Style::default().fg(fg));
+        true
+    } else {
+        false
     }
+}
+
+fn draw_hover_heading(
+    buffer: &mut Buffer,
+    source: Rect,
+    title: &str,
+    layout: &HoverHeading,
+    count: usize,
+    style: Style,
+    palette: &Palette,
+) {
+    for x in source.x..source.right() {
+        if let Some(cell) = buffer.cell_mut((x, source.y)) {
+            cell.set_symbol(" ");
+        }
+    }
+    put_text(
+        buffer,
+        layout.title.x,
+        layout.title.y,
+        layout.title.width,
+        title,
+        style.add_modifier(Modifier::BOLD),
+    );
+    let bg = buffer
+        .cell((layout.total.x, layout.total.y))
+        .map(|cell| cell.bg);
+    let fg = super::super::space_colors::protect_foreground(palette.overlay1, bg, 4.5);
+    put_text(
+        buffer,
+        layout.total.x,
+        layout.total.y,
+        layout.total.width,
+        &format!("({count})"),
+        Style::default().fg(fg),
+    );
 }
 
 fn bottom(area: &mut Rect, n: u16) -> Rect {
@@ -666,22 +744,25 @@ pub(in crate::client::shell) fn agent_title(
         &config.palette,
     );
     if config.mouse_capture && label.is_none() && !row.is_empty() {
+        let title_width = hits.sections.title_bounds[AGENTS].width;
         let spare = row
-            .right()
-            .saturating_sub(hits.sections.title_bounds[AGENTS].right());
+            .width
+            .saturating_sub(title_width + 1 + total_width(count));
         let (full, short) = match config.agent_panel_sort {
             crate::config::AgentPanelSortConfig::Spaces => ("grouped", "grp"),
             crate::config::AgentPanelSortConfig::Priority => ("priority", "pri"),
         };
         let order = if spare > display_width(full) {
-            full
+            Some(full)
+        } else if spare > display_width(short) {
+            Some(short)
         } else {
-            short
+            None
         };
-        let width = display_width(order);
-        if spare >= width {
+        if let Some(order) = order {
             hits.sections.sort_label = order;
-            hits.agent_sort_toggle = Rect::new(row.right() - width, row.y, width, 1);
+            hits.agent_sort_toggle =
+                hover_heading(row, title_width, count, display_width(order)).sort;
         }
     }
 }
@@ -720,10 +801,21 @@ impl ClientShellState {
         };
         buffer.set_style(rect, style);
         let title = hits.title_bounds[index];
-        let mut end = rect.right();
         let button = self.hits.agent_sort_toggle;
-        if index == AGENTS && !button.is_empty() {
-            end = button.x.saturating_sub(1);
+        if index == AGENTS {
+            let layout = hover_heading(rect, title.width, hits.totals[index], button.width);
+            draw_hover_heading(
+                buffer,
+                title,
+                &hits.title_labels[index],
+                &layout,
+                hits.totals[index],
+                style,
+                palette,
+            );
+            if button.is_empty() {
+                return;
+            }
             put_text(
                 buffer,
                 button.x,
@@ -738,7 +830,17 @@ impl ClientShellState {
             {
                 buffer.set_style(button, style.bg(palette.active_row_bg));
             }
+        } else if !draw_total(buffer, title, hits.totals[index], rect.right(), palette) {
+            let layout = hover_heading(rect, title.width, hits.totals[index], 0);
+            draw_hover_heading(
+                buffer,
+                title,
+                &hits.title_labels[index],
+                &layout,
+                hits.totals[index],
+                style,
+                palette,
+            );
         }
-        draw_total(buffer, title, hits.totals[index], end, palette);
     }
 }

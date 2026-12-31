@@ -403,14 +403,14 @@ fn client_shell_graphics_follow_final_shell_origin_and_local_overlay_visibility(
     };
     state.set_pane_surface(pane_surface);
 
-    let visible = state.compose(106, 20).expect("visible graphics frame");
+    let visible = state.compose(106, 28).expect("visible graphics frame");
     let visible = visible.graphics.clone().into_inline_bytes();
     let visible = String::from_utf8_lossy(&visible);
     assert!(visible.contains("a=t,t=d"));
-    assert!(visible.contains("\u{1b}[2;27H"));
+    assert!(visible.contains("\u{1b}[3;27H"));
 
     state.overlay = Some(ClientShellOverlay::Onboarding);
-    let uncovered = state.compose(106, 20).expect("overlay frame");
+    let uncovered = state.compose(106, 28).expect("overlay frame");
     assert!(
         !String::from_utf8_lossy(&uncovered.graphics.clone().into_inline_bytes()).contains("a=d")
     );
@@ -419,7 +419,7 @@ fn client_shell_graphics_follow_final_shell_origin_and_local_overlay_visibility(
     );
 
     state.overlay = None;
-    let restored = state.compose(106, 20).expect("restored graphics frame");
+    let restored = state.compose(106, 28).expect("restored graphics frame");
     let restored = restored.graphics.clone().into_inline_bytes();
     let restored = String::from_utf8_lossy(&restored);
     assert!(restored.contains("a=p"));

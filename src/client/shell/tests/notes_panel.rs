@@ -41,6 +41,314 @@ fn shell() -> (ClientShellState, EndpointRegistry, Receiver<files::Request>) {
     (state, endpoints, rx)
 }
 
+#[test]
+fn notes_paste_copied_files_as_source_paths_without_transfer_or_clipboard_readback() {
+    use crate::client::remote_browser::RemoteBrowser;
+    use crate::protocol::{
+        files::{Data, Item},
+        ClientMouseButton, ClientMouseKind, ClientMousePosition, ClientPaneInputEvent,
+    };
+
+    let (mut state, mut endpoints, rx) = shell();
+    let mut browser = RemoteBrowser::default();
+    let flags = [true, true, false, false];
+    let mut outcome = ClientShellInput::default();
+    browser.reconcile(&mut state, (120, 30), flags, &mut outcome);
+    state.set_dock_visible(true, &mut outcome);
+    browser.reset(false);
+    browser.set_root("/srv/source".into());
+    browser.copy_token = Some(42);
+    browser.reconcile(&mut state, (120, 30), flags, &mut outcome);
+    let list = browser.next_query().expect("file listing");
+    browser.receive(
+        list,
+        Ok(Data::List {
+            items: vec![
+                Item {
+                    path: "file one.md".into(),
+                    dir: false,
+                },
+                Item {
+                    path: "目录".into(),
+                    dir: true,
+                },
+            ],
+            more: false,
+        }),
+    );
+    let mark = |row| {
+        (
+            "remote-workspace".to_owned(),
+            ClientPaneInputEvent::Mouse {
+                kind: ClientMouseKind::Down(ClientMouseButton::Left),
+                position: ClientMousePosition::Cell { column: 0, row },
+                geometry: None,
+                modifiers: 0,
+                lines: 1,
+            },
+        )
+    };
+    let copy = ClientPaneInputEvent::from_terminal_key(TerminalKey::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    ))
+    .expect("copy key");
+    browser.input(vec![mark(2), mark(3), ("remote-workspace".into(), copy)]);
+    state.reader_route.clipboard = Some("old host value".into());
+    let mut copied = ClientShellInput::default();
+    browser.reconcile(&mut state, (120, 30), flags, &mut copied);
+    let expected = "/srv/source/file one.md\n/srv/source/目录";
+    assert!(copied.actions.is_empty());
+    assert_eq!(state.copied_file_paths(), Some(expected));
+    assert!(browser.take_transfer_action().is_none());
+    assert!(browser.take_path_action().is_none());
+
+    let scope = Scope::Workspace("ws_1".into());
+    state.note_open(scope.clone());
+    state.compose(120, 30).expect("notes panel");
+    receive_note_read(&mut state, &mut endpoints, &rx, &scope, "");
+    state.compose(120, 30).expect("loaded note");
+    assert!(state.clipboard_image_target().is_none());
+    let pasted = state.handle_raw_events(vec![RawInputEvent::Key(TerminalKey::new(
+        KeyCode::Char('v'),
+        KeyModifiers::CONTROL,
+    ))]);
+    assert!(pasted.requests.is_empty() && pasted.dock_events.is_empty());
+    assert_eq!(state.notes.editor(&scope).unwrap().note_text(), expected);
+    for text in [None, Some("new value")] {
+        state.reader_route.clipboard = text.map(str::to_owned);
+        state.handle_raw_events(vec![RawInputEvent::Key(TerminalKey::new(
+            KeyCode::Char('v'),
+            KeyModifiers::CONTROL,
+        ))]);
+    }
+    assert_eq!(
+        state.notes.editor(&scope).unwrap().note_text(),
+        format!("{expected}{expected}new value")
+    );
+    assert_eq!(state.copied_file_paths(), None);
+}
+
+#[test]
+fn notes_path_drop_inserts_at_point_and_autosaves_with_undo() {
+    let (mut state, mut endpoints, rx) = shell();
+    let scope = Scope::Workspace("ws_1".into());
+    state.note_open(scope.clone());
+    state.compose(120, 30).expect("notes panel");
+    receive_note_read(&mut state, &mut endpoints, &rx, &scope, "alpha beta");
+    let frame = state.compose(120, 30).expect("loaded note").frame;
+    let (x, y) = cell_symbol_position(&frame, state.hits.notes, "alpha beta");
+    let target = state.note_path_drop((x + 5, y)).expect("editable body");
+    assert!(super::super::contains(target.area(), (x + 5, y)));
+
+    state.handle_raw_events(vec![RawInputEvent::Key(TerminalKey::new(
+        KeyCode::Char('a'),
+        KeyModifiers::CONTROL,
+    ))]);
+    state.notes.focused = false;
+    state.ports.focused = true;
+    let paths = "/srv/file one\n/srv/目录";
+    assert!(state.insert_note_paths(target, paths));
+    assert!(state.notes.focused && !state.ports.focused);
+    let inserted = format!("alpha{paths} beta");
+    assert_eq!(state.notes.editor(&scope).unwrap().note_text(), inserted);
+    assert!(state.notes.editor(&scope).unwrap().dirty());
+
+    state.handle_raw_events(vec![RawInputEvent::Key(TerminalKey::new(
+        KeyCode::Char('z'),
+        KeyModifiers::CONTROL,
+    ))]);
+    assert_eq!(
+        state.notes.editor(&scope).unwrap().note_text(),
+        "alpha beta"
+    );
+    state.handle_raw_events(vec![RawInputEvent::Key(TerminalKey::new(
+        KeyCode::Char('y'),
+        KeyModifiers::CONTROL,
+    ))]);
+    assert_eq!(state.notes.editor(&scope).unwrap().note_text(), inserted);
+
+    let later = Instant::now() + std::time::Duration::from_secs(3);
+    let _ = state.notes_pump(&mut endpoints, later);
+    let request = rx.try_recv().expect("automatic save");
+    let FilesAction::Notes(Command::Write(note)) = request.action else {
+        panic!("expected note write");
+    };
+    assert_eq!(note.scope, scope);
+    assert_eq!(note.text, inserted);
+}
+
+#[test]
+fn notes_path_drop_targets_visible_split_and_rejects_stale_targets() {
+    let (mut state, mut endpoints, rx) = shell();
+    state.notes.width = 120;
+    let workspace = Scope::Workspace("ws_1".into());
+    let global = Scope::Global;
+    state.note_open(workspace.clone());
+    state.compose(220, 30).expect("workspace note");
+    receive_note_read(
+        &mut state,
+        &mut endpoints,
+        &rx,
+        &workspace,
+        "workspace-text",
+    );
+    let mut outcome = ClientShellInput::default();
+    state.note_split_to(
+        SplitAxis::Columns,
+        Slot::Note(ScopeKind::Global),
+        &mut outcome,
+    );
+    state.compose(220, 30).expect("split notes");
+    receive_note_read(&mut state, &mut endpoints, &rx, &global, "global-text");
+    let frame = state.compose(220, 30).expect("loaded split notes").frame;
+    let (x, y) = cell_symbol_position(&frame, state.hits.notes, "workspace-text");
+    let point = (x + 9, y);
+    let stale = state.note_path_drop(point).expect("workspace body");
+    assert!(state
+        .note_path_drop((state.hits.notes.x, state.hits.notes.y))
+        .is_none());
+
+    state.notes.visible = false;
+    assert!(!state.insert_note_paths(stale.clone(), "/wrong"));
+    state.notes.visible = true;
+    state.active_snapshot_generation = Some(8);
+    assert!(!state.insert_note_paths(stale.clone(), "/wrong"));
+    state.active_snapshot_generation = Some(7);
+    state.note_open(Scope::Tab("tab_1".into()));
+    assert!(!state.insert_note_paths(stale.clone(), "/wrong"));
+    state.note_open(workspace.clone());
+    state.notes.width -= 1;
+    assert!(!state.insert_note_paths(stale, "/wrong"));
+    state.notes.width += 1;
+
+    let target = state.note_path_drop(point).expect("same visible note");
+    assert!(state.insert_note_paths(target, "/source"));
+    assert_eq!(
+        state.notes.editor(&workspace).unwrap().note_text(),
+        "workspace/source-text"
+    );
+    assert_eq!(
+        state.notes.editor(&global).unwrap().note_text(),
+        "global-text"
+    );
+    state.handle_raw_events(vec![RawInputEvent::Text(TextCommit::new("!"))]);
+    assert_eq!(
+        state.notes.editor(&workspace).unwrap().note_text(),
+        "workspace/source!-text"
+    );
+    assert_eq!(
+        state.notes.editor(&global).unwrap().note_text(),
+        "global-text"
+    );
+}
+
+#[test]
+fn notes_path_drop_rejects_read_only_body_and_mode_popup() {
+    let (mut state, mut endpoints, rx) = shell();
+    state.notes.width = 56;
+    let scope = Scope::Workspace("ws_1".into());
+    state.note_open(scope.clone());
+    state.compose(120, 30).expect("notes panel");
+    receive_note_read(&mut state, &mut endpoints, &rx, &scope, "readable text");
+    let frame = state.compose(120, 30).expect("loaded note").frame;
+    let panel = state.hits.notes;
+    let point = cell_symbol_position(&frame, panel, "readable text");
+    assert!(state.note_path_drop(point).is_some());
+    let (edit_x, edit_y) = cell_symbol_position(&frame, panel, "Editing ▾");
+    state.handle_raw_events(vec![left_down(edit_x, edit_y)]);
+    assert!(state.note_path_drop(point).is_none());
+    let menu = state.compose(120, 30).expect("mode menu").frame;
+    let (read_x, read_y) = cell_symbol_position(&menu, panel, "Read only");
+    state.handle_raw_events(vec![left_down(read_x, read_y)]);
+    let readonly = state.compose(120, 30).expect("read-only note").frame;
+    let point = cell_symbol_position(&readonly, panel, "readable text");
+    assert!(state.note_path_drop(point).is_none());
+}
+
+#[test]
+fn notes_focused_shortcuts_and_ime_anchor_follow_the_actual_caret() {
+    let (mut state, mut endpoints, rx) = shell();
+    let scope = Scope::Workspace("ws_1".into());
+    state.note_open(scope.clone());
+    state.compose(120, 30).expect("notes panel");
+    receive_note_read(&mut state, &mut endpoints, &rx, &scope, "A界B");
+    state
+        .notes
+        .editor(&scope)
+        .unwrap()
+        .toggle_note_line_numbers();
+    let initial = state.compose(120, 30).expect("loaded note").frame;
+    let start = initial.cursor.expect("note IME anchor");
+    assert!(!start.visible);
+    state.handle_raw_events(vec![
+        RawInputEvent::Key(TerminalKey::new(KeyCode::Right, KeyModifiers::NONE)),
+        RawInputEvent::Key(TerminalKey::new(KeyCode::Right, KeyModifiers::NONE)),
+    ]);
+    let moved = state.compose(120, 30).expect("moved caret").frame;
+    let cursor = moved.cursor.expect("moved IME anchor");
+    assert!(!cursor.visible);
+    assert_eq!((cursor.x, cursor.y), (start.x + 3, start.y));
+    let at = usize::from(cursor.y) * usize::from(moved.width) + usize::from(cursor.x);
+    assert_eq!(moved.cells[at].symbol, "B");
+    for modifiers in [KeyModifiers::CONTROL, KeyModifiers::SUPER] {
+        state.handle_raw_events(vec![RawInputEvent::Key(TerminalKey::new(
+            KeyCode::Right,
+            KeyModifiers::NONE,
+        ))]);
+        assert!(state
+            .notes
+            .editor(&scope)
+            .unwrap()
+            .note_selection()
+            .is_empty());
+        let input = state.handle_raw_events(vec![RawInputEvent::Key(TerminalKey::new(
+            KeyCode::Char('a'),
+            modifiers,
+        ))]);
+        assert!(input.repaint && input.requests.is_empty() && input.dock_events.is_empty());
+        assert_eq!(
+            state.notes.editor(&scope).unwrap().note_selection(),
+            0.."A界B".len()
+        );
+    }
+    state.handle_raw_events(vec![RawInputEvent::Paste("replacement".into())]);
+    assert_eq!(
+        state.notes.editor(&scope).unwrap().note_text(),
+        "replacement"
+    );
+    state.handle_raw_events(vec![RawInputEvent::Key(TerminalKey::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    ))]);
+    let terminal = state.compose(120, 30).expect("terminal focus").frame;
+    assert!(terminal.cursor.is_some_and(|cursor| cursor.visible));
+}
+
+#[test]
+fn copied_file_path_fallback_expires_with_endpoint_generation_or_other_copy() {
+    use crate::client::endpoint::ProfileId;
+
+    let (mut state, _endpoints, _rx) = shell();
+    state.remember_copied_file_paths("/source/file".into(), 7, "boot-1".into());
+    assert_eq!(state.copied_file_paths(), Some("/source/file"));
+    state.active_endpoint_id =
+        ClientEndpointId::Ssh(ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap());
+    assert_eq!(state.copied_file_paths(), None);
+    state.active_endpoint_id = ClientEndpointId::Local;
+    state.active_snapshot_generation = Some(8);
+    assert_eq!(state.copied_file_paths(), None);
+    state.active_snapshot_generation = Some(7);
+    let generation = crate::selection::clipboard_generation();
+    state
+        .reader_route
+        .copied_file_paths
+        .as_mut()
+        .unwrap()
+        .clipboard_generation = generation.wrapping_sub(1);
+    assert_eq!(state.copied_file_paths(), None);
+}
+
 fn left_down(column: u16, row: u16) -> RawInputEvent {
     RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -174,13 +482,21 @@ fn right_click(column: u16, row: u16) -> Vec<RawInputEvent> {
 }
 
 fn assert_tab_bar(frame: &crate::protocol::FrameData, panel: Rect, y: u16, file_count: usize) {
-    for label in ["Zoom", "⋯", " Z "] {
+    for label in ["Zoom", " Z "] {
         assert!(
             cell_label_points(frame, panel, y, label).is_empty(),
             "unexpected {label} on row {y}"
         );
     }
-    assert_eq!(cell_label_points(frame, panel, y, "×").len(), file_count);
+    let close_count = cell_label_points(frame, panel, y, "×").len();
+    if file_count > 0 {
+        assert_eq!(
+            close_count, file_count,
+            "file tabs retain their close targets"
+        );
+    } else {
+        assert!(close_count > 0, "note groups retain a close target");
+    }
 }
 
 fn click_point(state: &mut ClientShellState, point: (u16, u16)) -> ClientShellInput {
@@ -193,14 +509,19 @@ fn receive_pending_note_reads(
     rx: &Receiver<files::Request>,
     replies: &[(&Scope, &str)],
 ) {
-    for _ in 0..replies.len() {
+    let mut reads = 0;
+    while reads < replies.len() {
         let _ = state.notes_pump(endpoints, Instant::now());
         let Ok(request) = rx.try_recv() else {
             break;
         };
+        if acknowledge_note_write(state, &request) {
+            continue;
+        }
         let FilesAction::Notes(Command::Read(scope)) = &request.action else {
             panic!("expected a notes read, got {:?}", request.action);
         };
+        reads += 1;
         let text = replies
             .iter()
             .find_map(|(expected, text)| (*expected == scope).then_some(*text))
@@ -217,6 +538,21 @@ fn receive_pending_note_reads(
             }))),
         );
     }
+}
+
+fn acknowledge_note_write(state: &mut ClientShellState, request: &files::Request) -> bool {
+    let FilesAction::Notes(Command::Write(note)) = &request.action else {
+        return false;
+    };
+    let mut saved = note.clone();
+    saved.version += 1;
+    state.notes_receive(
+        &ClientEndpointId::Local,
+        7,
+        request.id,
+        Ok(Payload::Notes(Reply::Current(saved))),
+    );
+    true
 }
 
 fn receive_note_read_if_missing(
@@ -237,7 +573,7 @@ fn receive_note_read_if_missing(
 }
 
 fn note_view_close_points(frame: &crate::protocol::FrameData, panel: Rect) -> Vec<(u16, u16)> {
-    (panel.y.saturating_add(1)..panel.bottom().min(frame.height))
+    (panel.y..panel.bottom().min(frame.height))
         .flat_map(|y| {
             (panel.x..panel.right().min(frame.width)).filter_map(move |x| {
                 let index = usize::from(y) * usize::from(frame.width) + usize::from(x);
@@ -261,7 +597,7 @@ fn choose_notes_menu_entry(
 ) -> ClientShellInput {
     let launcher = state.hits.notes_launcher;
     assert!(!launcher.is_empty(), "notes launcher should be visible");
-    let opened = click_rect(state, launcher);
+    let opened = state.handle_raw_events(right_click(launcher.x, launcher.y));
     assert!(opened.repaint);
     assert!(matches!(
         state.overlay,
@@ -294,8 +630,13 @@ fn receive_note_read(
     scope: &Scope,
     text: &str,
 ) {
-    let _ = state.notes_pump(endpoints, Instant::now());
-    let request = rx.try_recv().expect("queued notes read request");
+    let request = loop {
+        let _ = state.notes_pump(endpoints, Instant::now());
+        let request = rx.try_recv().expect("queued notes read request");
+        if !acknowledge_note_write(state, &request) {
+            break request;
+        }
+    };
     assert_eq!(request.boot, "boot-1");
     let FilesAction::Notes(Command::Read(requested)) = &request.action else {
         panic!("expected notes read, got {:?}", request.action);
@@ -399,15 +740,11 @@ fn scroll_to_note_menu_item_any(
 }
 
 #[test]
-fn notes_launcher_menu_opens_panel_and_resizes_real_terminal() {
+fn notes_launcher_directly_opens_panel_and_resizes_real_terminal() {
     let (mut state, _endpoints, _rx) = shell();
     let hidden_size = state.surface_size(120, 30);
-    let opened = choose_notes_menu_entry(
-        &mut state,
-        120,
-        30,
-        ClientContextMenuAction::NoteOpen(NoteScopeTarget::Workspace),
-    );
+    let launcher = state.hits.notes_launcher;
+    let opened = click_rect(&mut state, launcher);
     assert!(opened.repaint && opened.resize);
     assert!(state.notes.visible && state.notes.focused);
     state.compose(120, 30).expect("notes panel frame");
@@ -416,9 +753,9 @@ fn notes_launcher_menu_opens_panel_and_resizes_real_terminal() {
         shown_size.cols + DEFAULT_NOTES_WIDTH + NOTES_DIVIDER_WIDTH,
         hidden_size.cols
     );
-    assert_eq!(shown_size.rows + 1, hidden_size.rows);
+    assert_eq!(shown_size.rows, hidden_size.rows);
 
-    let hidden = choose_notes_menu_entry(&mut state, 120, 30, ClientContextMenuAction::NoteHide);
+    let hidden = click_rect(&mut state, launcher);
     assert!(hidden.repaint && hidden.resize);
     assert!(!state.notes.visible && !state.notes.focused);
     state.compose(120, 30).expect("restored terminal frame");
@@ -436,7 +773,7 @@ fn visible_panel_separates_main_tabs_from_terminal_and_preserves_hits() {
         state.notes.visible = true;
         let shown = state.layout(120, 30);
         assert_eq!(shown.tab_bar, hidden.tab_bar);
-        assert_eq!(shown.pane_surface.height + 1, hidden.pane_surface.height);
+        assert_eq!(shown.pane_surface.height, hidden.pane_surface.height);
         assert_eq!(shown.notes.y, shown.pane_surface.y);
         assert_eq!(shown.notes.height, shown.pane_surface.height);
         assert_eq!(shown.notes_divider.y, shown.pane_surface.y);
@@ -444,7 +781,7 @@ fn visible_panel_separates_main_tabs_from_terminal_and_preserves_hits() {
         assert_eq!(state.surface_size(120, 30).rows, shown.pane_surface.height);
         let separator_y = match position {
             TabBarPositionConfig::Top => {
-                assert_eq!(shown.pane_surface.y, hidden.pane_surface.y + 1);
+                assert_eq!(shown.pane_surface.y, hidden.pane_surface.y);
                 shown.tab_bar.bottom()
             }
             TabBarPositionConfig::Bottom => {
@@ -457,7 +794,7 @@ fn visible_panel_separates_main_tabs_from_terminal_and_preserves_hits() {
         // would overlap the separator unless the client clips them.
         let mut old_surface = surface();
         let old_cols = hidden.pane_surface.width;
-        let old_rows = hidden.pane_surface.height;
+        let old_rows = hidden.pane_surface.height + 1;
         let mut buffer = Buffer::empty(Rect::new(0, 0, old_cols, old_rows));
         buffer.set_stringn(0, 0, "FIRST", 5, Style::default());
         buffer.set_stringn(
@@ -591,7 +928,7 @@ fn notes_separator_keeps_hidden_tabless_and_tiny_layouts_unchanged() {
         let hidden = state.layout(120, 30);
         state.notes.visible = true;
         let shown = state.layout(120, 30);
-        assert_eq!(shown.pane_surface.height + 1, hidden.pane_surface.height);
+        assert_eq!(shown.pane_surface.height, hidden.pane_surface.height);
         state.notes.visible = false;
         assert_eq!(state.layout(120, 30), hidden);
 
@@ -621,7 +958,7 @@ fn notes_separator_keeps_hidden_tabless_and_tiny_layouts_unchanged() {
 
         state.notes.visible = false;
         let minimum_hidden = state.layout(120, 7);
-        assert_eq!(minimum_hidden.pane_surface.height, 6);
+        assert_eq!(minimum_hidden.pane_surface.height, 5);
         state.notes.visible = true;
         let minimum_shown = state.layout(120, 7);
         assert_eq!(minimum_shown.pane_surface.height, 5);
@@ -629,7 +966,7 @@ fn notes_separator_keeps_hidden_tabless_and_tiny_layouts_unchanged() {
         state.notes.zoom = true;
         let zoom = state.layout(120, 30);
         assert!(zoom.notes_divider.is_empty());
-        assert_eq!(zoom.notes.height + 1, hidden.pane_surface.height);
+        assert_eq!(zoom.notes.height, hidden.pane_surface.height);
         let frame = state.compose(120, 30).expect("zoomed panel").frame;
         let y = match position {
             TabBarPositionConfig::Top => zoom.tab_bar.bottom(),
@@ -714,11 +1051,7 @@ fn single_note_close_hover_hides_panel_and_preserves_draft() {
     let closes = note_view_close_points(&frame, panel);
     assert_eq!(closes.len(), 1, "single note must have one close button");
     let close = closes[0];
-    assert_eq!(
-        close.1,
-        panel.y + 1,
-        "close belongs on the editor title row"
-    );
+    assert_eq!(close.1, panel.y, "close belongs on the shared toolbar row");
     assert!(
         close.0 >= panel.right() - 4,
         "close belongs at the right edge"
@@ -1153,7 +1486,7 @@ fn merging_tab_and_global_workspace_groups_keeps_scope_order_selection_and_draft
             vec![Slot::Note(selected)],
             "{merge:?}"
         );
-        let frame = state.compose(120, 30).expect("merged groups").frame;
+        let mut frame = state.compose(120, 30).expect("merged groups").frame;
         assert_scope_tab_order(&frame, panel);
         assert_eq!(note_view_close_points(&frame, panel).len(), 1);
 
@@ -1170,8 +1503,8 @@ fn merging_tab_and_global_workspace_groups_keeps_scope_order_selection_and_draft
             let point = scope_tab_point(&frame, panel, kind);
             assert!(click_point(&mut state, point).requests.is_empty());
             assert_eq!(state.note_visible_slots(), vec![Slot::Note(kind)]);
-            let current = state.compose(120, 30).expect("merged draft").frame;
-            let visible = frame_rows(&current).join("\n");
+            frame = state.compose(120, 30).expect("merged draft").frame;
+            let visible = frame_rows(&frame).join("\n");
             assert!(
                 visible.contains(seed) && visible.contains(draft),
                 "{merge:?}: {visible:?}"
@@ -1661,7 +1994,7 @@ fn split_note_close_buttons_remove_the_hit_view_and_consume_release() {
 }
 
 #[test]
-fn panel_tab_bar_blank_space_opens_zoom_and_hide_without_leaking_clicks() {
+fn panel_toolbar_context_menu_opens_zoom_and_hide_without_leaking_clicks() {
     let (mut state, _endpoints, _rx) = shell();
     state.note_open(Scope::Global);
     for action in ["Zoom", "Zoom", "Hide panel"] {
@@ -1669,21 +2002,7 @@ fn panel_tab_bar_blank_space_opens_zoom_and_hide_without_leaking_clicks() {
         let panel = state.hits.notes;
         assert_tab_bar(&frame, panel, panel.y, 0);
         let (x, y) = (panel.right() - 2, panel.y);
-        let index = usize::from(y) * usize::from(frame.width) + usize::from(x);
-        let blank = &frame.cells[index];
-        assert!(blank.symbol.trim().is_empty());
-        state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
-            kind: MouseEventKind::Moved,
-            column: x,
-            row: y,
-            modifiers: KeyModifiers::NONE,
-        })]);
-        let hovered = state.compose(220, 40).expect("blank hover").frame;
-        assert_eq!(hovered.cells[index].bg, blank.bg);
         let zoomed = state.notes.zoom;
-        assert!(click_point(&mut state, (x, y)).requests.is_empty());
-        assert!(state.notes.visible);
-        assert_eq!(state.notes.zoom, zoomed);
         let opened = state.handle_raw_events(right_click(x, y));
         assert!(opened.repaint && opened.requests.is_empty());
         let zoom = scroll_to_note_menu_item(&mut state, 220, 40, "Zoom").expect("Zoom");
@@ -1974,21 +2293,66 @@ fn notes_scope_tabs_use_scope_colors_and_readable_selection() {
             &ClientEndpointId::Local,
             "ws_1",
         )),
-        Some(palette.panel_bg),
+        Some(palette.surface0),
         3.0,
     );
     assert_eq!(
         cell(&frame, workspace_x, workspace_y).fg,
         crate::protocol::color_to_u32(workspace_ink)
     );
+    assert_eq!(
+        cell(&frame, workspace_x, workspace_y).bg,
+        crate::protocol::color_to_u32(palette.surface0)
+    );
     let tab_ink = super::super::space_colors::protect_foreground(
         palette.overlay1,
-        Some(palette.panel_bg),
+        Some(palette.surface0),
         3.0,
     );
     assert_eq!(
         cell(&frame, tab_x, tab_y).fg,
         crate::protocol::color_to_u32(tab_ink)
+    );
+    assert_eq!(
+        cell(&frame, tab_x, tab_y).bg,
+        crate::protocol::color_to_u32(palette.surface0)
+    );
+
+    let moved = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: tab_x,
+        row: tab_y,
+        modifiers: KeyModifiers::NONE,
+    })]);
+    assert!(moved.repaint && moved.requests.is_empty());
+    let hovered = state.compose(120, 30).expect("hovered tab").frame;
+    assert_ne!(
+        cell(&hovered, tab_x, tab_y).bg,
+        cell(&frame, tab_x, tab_y).bg
+    );
+    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: notes.x + 2,
+        row: notes.y + 2,
+        modifiers: KeyModifiers::NONE,
+    })]);
+    let restored = state.compose(120, 30).expect("unhovered tab").frame;
+    assert_eq!(cell(&restored, tab_x, tab_y), cell(&frame, tab_x, tab_y));
+
+    state.handle_raw_events(vec![
+        left_down(tab_x, tab_y),
+        RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: tab_x,
+            row: tab_y,
+            modifiers: KeyModifiers::NONE,
+        }),
+    ]);
+    let selected_tab = state.compose(120, 30).expect("selected tab").frame;
+    let (tab_x, tab_y) = scope_tab_point(&selected_tab, state.hits.notes, ScopeKind::Tab);
+    assert_eq!(
+        cell(&selected_tab, tab_x, tab_y).bg,
+        crate::protocol::color_to_u32(palette.accent)
     );
 }
 
@@ -1996,7 +2360,6 @@ fn notes_scope_tabs_use_scope_colors_and_readable_selection() {
 fn notes_panel_header_and_live_preview_preserve_body_and_undo_history() {
     let (mut state, mut endpoints, rx) = shell();
     let workspace = Scope::Workspace("ws_1".into());
-    let workspace_name = snapshot().workspaces[0].label.clone();
     let original = "# Panel heading\nbody text";
     choose_notes_menu_entry(
         &mut state,
@@ -2019,29 +2382,37 @@ fn notes_panel_header_and_live_preview_preserve_body_and_undo_history() {
             .collect::<String>()
     };
     let (_, controls_y) = scope_tab_point(&frame, panel, ScopeKind::Global);
-    let (_, document_y) = cell_symbol_position(&frame, panel, workspace_name.as_str());
+    let (_, document_y) = cell_symbol_position(&frame, panel, "# Panel heading");
     assert_eq!(
         document_y,
         controls_y + 1,
-        "Panel header should use two rows"
+        "document should begin immediately below the shared toolbar"
     );
     let controls = panel_row(controls_y);
     assert_tab_bar(&frame, panel, controls_y, 0);
-    for control in [" Global ", " Workspace ", " Tab "] {
+    for control in [
+        " Global ",
+        " Workspace ",
+        " Tab ",
+        "↶",
+        "↷",
+        "Saved",
+        "⌕",
+        "×",
+    ] {
         assert!(
             controls.contains(control),
-            "missing first-row control {control:?}: {controls:?}"
+            "missing toolbar control {control:?}: {controls:?}"
         );
     }
-    let document = panel_row(document_y);
+    assert_eq!(controls.matches("Saved").count(), 1);
+    assert!(!panel_row(document_y).contains("Workspace"));
+    let footer = panel_row(panel.bottom() - 1);
     assert!(
-        document.contains(workspace_name.as_str()),
-        "second row should show the current workspace name: {document:?}"
+        footer.contains("Ln ") && footer.contains("Col "),
+        "{footer:?}"
     );
-    assert!(
-        document.contains("Save"),
-        "second row should expose Save: {document:?}"
-    );
+    assert!(!footer.contains("Saved"));
 
     state.handle_raw_events(vec![
         RawInputEvent::Key(TerminalKey::new(KeyCode::Down, KeyModifiers::NONE)),
@@ -2063,10 +2434,21 @@ fn notes_panel_header_and_live_preview_preserve_body_and_undo_history() {
     let (editing_x, editing_y) = cell_symbol_position(&frame, panel, "Editing ▾");
     state.handle_raw_events(vec![left_down(editing_x, editing_y)]);
     let menu = state.compose(120, 30).expect("Live Preview menu").frame;
-    assert!(frame_rows(&menu)
-        .iter()
-        .any(|row| row.contains("Live Preview")));
+    let (read_x, read_y) = cell_symbol_position(&menu, panel, "Read only");
+    let (mode_x, mode_y) = cell_symbol_position(&menu, panel, "Editing");
     let (live_x, live_y) = cell_symbol_position(&menu, panel, "Live Preview");
+    assert_eq!((read_x, mode_x, live_x), (read_x, read_x, read_x));
+    assert_eq!((mode_y, live_y), (read_y + 1, read_y + 2));
+    assert!(!frame_rows(&menu).join("\n").contains("Editing mode"));
+    state.handle_raw_events(vec![RawInputEvent::Text(TextCommit::new("search"))]);
+    let menu = state.compose(120, 30).expect("unfiltered mode menu").frame;
+    for option in ["Read only", "Editing", "Live Preview"] {
+        assert!(frame_rows(&menu).iter().any(|row| row.contains(option)));
+    }
+    assert_eq!(
+        state.notes.editor(&workspace).expect("note").note_text(),
+        edited
+    );
     state.handle_raw_events(vec![left_down(live_x, live_y)]);
 
     let live = state.compose(120, 30).expect("live preview frame").frame;
@@ -2119,6 +2501,84 @@ fn notes_panel_header_and_live_preview_preserve_body_and_undo_history() {
 }
 
 #[test]
+fn notes_toolbar_actions_share_one_row_and_follow_save_receipts() {
+    let (mut state, mut endpoints, rx) = shell();
+    let scope = Scope::Workspace("ws_1".into());
+    choose_notes_menu_entry(
+        &mut state,
+        120,
+        30,
+        ClientContextMenuAction::NoteOpen(NoteScopeTarget::Workspace),
+    );
+    state.notes.width = 56;
+    state.compose(120, 30).expect("notes panel");
+    receive_note_read(&mut state, &mut endpoints, &rx, &scope, "seed");
+    state.handle_raw_events(vec![RawInputEvent::Text(TextCommit::new(" draft"))]);
+    let draft = state
+        .notes
+        .editor(&scope)
+        .expect("note")
+        .note_text()
+        .to_owned();
+    assert_ne!(draft, "seed");
+
+    let frame = state.compose(120, 30).expect("dirty toolbar").frame;
+    let panel = state.hits.notes;
+    let toolbar = Rect::new(panel.x, panel.y, panel.width, 1);
+    let position = |label| cell_symbol_position(&frame, toolbar, label);
+    let positions = ["Global", "Workspace", "Tab", "↶", "↷", "Save", "⌕", "×"].map(position);
+    assert!(positions.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    assert!(positions.iter().all(|point| point.1 == panel.y));
+
+    assert!(click_point(&mut state, position("↶")).requests.is_empty());
+    assert_eq!(
+        state.notes.editor(&scope).expect("note").note_text(),
+        "seed"
+    );
+    let frame = state.compose(120, 30).expect("undone toolbar").frame;
+    let redo = cell_symbol_position(&frame, toolbar, "↷");
+    assert!(click_point(&mut state, redo).requests.is_empty());
+    assert_eq!(state.notes.editor(&scope).expect("note").note_text(), draft);
+
+    let frame = state.compose(120, 30).expect("redone toolbar").frame;
+    let save = cell_symbol_position(&frame, toolbar, "Save");
+    assert!(click_point(&mut state, save).requests.is_empty());
+    let frame = state.compose(120, 30).expect("saving toolbar").frame;
+    assert_eq!(cell_symbol_position(&frame, toolbar, "Saving…").1, panel.y);
+    let _ = state.notes_pump(&mut endpoints, Instant::now());
+    let request = rx.try_recv().expect("toolbar save request");
+    let FilesAction::Notes(Command::Write(mut saved)) = request.action else {
+        panic!("expected a note write");
+    };
+    assert_eq!(saved.scope, scope);
+    assert_eq!(saved.text, draft);
+    saved.version += 1;
+    state.notes_receive(
+        &ClientEndpointId::Local,
+        7,
+        request.id,
+        Ok(Payload::Notes(Reply::Current(saved))),
+    );
+    let frame = state.compose(120, 30).expect("saved toolbar").frame;
+    assert_eq!(cell_symbol_position(&frame, toolbar, "Saved").1, panel.y);
+    let find = cell_symbol_position(&frame, toolbar, "⌕");
+    assert!(click_point(&mut state, find).requests.is_empty());
+    let frame = state.compose(120, 30).expect("search prompt").frame;
+    assert!(frame_rows(&frame).iter().any(|row| row.contains("Find…")));
+    state.handle_raw_events(vec![RawInputEvent::Text(TextCommit::new("seed"))]);
+    assert_eq!(state.notes.editor(&scope).expect("note").note_text(), draft);
+    state.handle_raw_events(vec![RawInputEvent::Key(TerminalKey::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    ))]);
+    let frame = state.compose(120, 30).expect("toolbar after search").frame;
+    let close = cell_symbol_position(&frame, toolbar, "×");
+    assert!(click_point(&mut state, close).requests.is_empty());
+    assert!(!state.notes.visible);
+    assert_eq!(state.notes.editor(&scope).expect("note").note_text(), draft);
+}
+
+#[test]
 fn narrow_notes_panel_overflow_menu_reaches_actions() {
     let (mut state, mut endpoints, rx) = shell();
     state.compose(70, 20).expect("narrow shell");
@@ -2146,6 +2606,11 @@ fn narrow_notes_panel_overflow_menu_reaches_actions() {
     assert!(notes.width > 0);
     assert!(state.surface_size(70, 20).cols >= MIN_NOTES_MAIN_WIDTH);
     assert_tab_bar(&frame, notes, notes.y, 0);
+    let footer = Rect::new(notes.x, notes.bottom() - 1, notes.width, 1);
+    assert!(
+        cell_symbol_position(&frame, footer, "Ln").0
+            < cell_symbol_position(&frame, footer, "Col").0
+    );
     let (x, y) = (notes.right() - 1, notes.y);
     let opened = state.handle_raw_events(right_click(x, y));
     assert!(opened.repaint && opened.requests.is_empty());
@@ -2176,12 +2641,7 @@ fn narrow_notes_panel_overflow_menu_reaches_actions() {
         .note_text()
         .contains("draft"));
     let frame = state.compose(70, 20).expect("editor toolbar frame").frame;
-    let editor_area = Rect::new(
-        notes.x,
-        notes.y + 1,
-        notes.width,
-        notes.height.saturating_sub(1),
-    );
+    let editor_area = notes;
     let (editor_more_x, editor_more_y) = cell_symbol_position(&frame, editor_area, "⋯");
     state.handle_raw_events(vec![
         left_down(editor_more_x, editor_more_y),
@@ -2224,12 +2684,7 @@ fn narrow_notes_panel_overflow_menu_reaches_actions() {
         KeyModifiers::NONE,
     ))]);
     let frame = state.compose(70, 20).expect("editor after find").frame;
-    let editor_area = Rect::new(
-        notes.x,
-        notes.y + 1,
-        notes.width,
-        notes.height.saturating_sub(1),
-    );
+    let editor_area = notes;
     let (editor_more_x, editor_more_y) = cell_symbol_position(&frame, editor_area, "⋯");
     state.handle_raw_events(vec![
         left_down(editor_more_x, editor_more_y),
@@ -2485,7 +2940,8 @@ fn editing_after_a_saved_note_reports_unsaved_changes() {
     state.handle_raw_events(vec![RawInputEvent::Text(TextCommit::new(" draft"))]);
     let frame = state.compose(120, 30).expect("dirty note").frame;
     let text = frame_rows(&frame).join("\n");
-    assert!(text.contains("Unsaved changes"));
+    assert!(text.contains("Save"));
+    assert!(!text.contains("Unsaved changes"));
     assert!(!text.contains("Saved"));
 }
 

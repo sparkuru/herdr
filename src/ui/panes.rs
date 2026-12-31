@@ -364,6 +364,8 @@ pub(super) fn resize_tab_panes(
 }
 
 /// Compute pane layout info and optionally resize pane runtimes to match.
+// Keep projection and resize geometry in the same pass.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compute_pane_infos_for_tab(
     app: &AppState,
     terminal_runtimes: &TerminalRuntimeRegistry,
@@ -372,6 +374,7 @@ pub(super) fn compute_pane_infos_for_tab(
     area: Rect,
     resize_panes: bool,
     cell_size: crate::kitty_graphics::HostCellSize,
+    projection: Option<&super::SurfaceProjection>,
 ) -> Vec<PaneInfo> {
     let Some(tab) = app
         .workspaces
@@ -385,6 +388,10 @@ pub(super) fn compute_pane_infos_for_tab(
 
     if tab.zoomed {
         let focused_id = tab.layout.focused();
+        let area = match projection.map(|p| p.panes.as_slice()) {
+            Some([(id, natural, projected)]) if *id == focused_id && *natural == area => *projected,
+            _ => area,
+        };
         let borders = zoomed_pane_borders(app, multi_pane);
         let pane_inner = pane_inner_rect(area, borders);
         let mut inner_rect = pane_inner;
@@ -422,6 +429,17 @@ pub(super) fn compute_pane_infos_for_tab(
         app.pane_outer_borders,
     );
 
+    if let Some(projection) = projection.filter(|p| {
+        p.panes.len() == pane_infos.len()
+            && p.panes
+                .iter()
+                .zip(&pane_infos)
+                .all(|((id, natural, _), info)| *id == info.id && *natural == info.rect)
+    }) {
+        for (info, (_, _, projected)) in pane_infos.iter_mut().zip(&projection.panes) {
+            info.rect = *projected;
+        }
+    }
     for info in &mut pane_infos {
         let pane_inner = pane_inner_rect(info.rect, info.borders);
 
@@ -477,6 +495,7 @@ fn compute_pane_infos(
         area,
         resize_panes,
         cell_size,
+        None,
     )
 }
 

@@ -29,6 +29,9 @@ impl HeadlessServer {
             if !changed && !active {
                 return Some((false, client.shell_projection_revision));
             }
+            if !active {
+                client.surface_projection = None;
+            }
             client.shell_surface_active = active;
             client.request_repaint();
             client.shell_graphics_delivery = Default::default();

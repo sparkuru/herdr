@@ -598,6 +598,7 @@ impl ClientShellConfig {
                 activity: Rect::default(),
                 sidebar: Rect::default(),
                 tab_bar: Rect::default(),
+                tab_separator: None,
                 mobile_header: Rect::new(0, 0, cols, header_height),
                 pane_surface: Rect::new(0, header_height, cols, rows.saturating_sub(header_height)),
                 dock_divider: Rect::default(),
@@ -653,7 +654,7 @@ impl ClientShellConfig {
             });
         let show_tab_bar = rows > 1 && !(self.hide_tab_bar_when_single_tab && tab_count == 1);
         let tab_height = u16::from(show_tab_bar);
-        let (tab_bar, pane_surface) = match self.tab_bar_position {
+        let (tab_bar, mut pane_surface) = match self.tab_bar_position {
             TabBarPositionConfig::Top => (
                 Rect::new(main.x, main.y, main.width, tab_height),
                 Rect::new(
@@ -674,6 +675,19 @@ impl ClientShellConfig {
             ),
         };
 
+        // Size the initial PTY and subsequent frames identically, even with Notes hidden.
+        let tab_separator = if !tab_bar.is_empty() && pane_surface.height >= 6 {
+            pane_surface.height -= 1;
+            if self.tab_bar_position == TabBarPositionConfig::Top {
+                pane_surface.y += 1;
+                Some(tab_bar.bottom())
+            } else {
+                Some(pane_surface.bottom())
+            }
+        } else {
+            None
+        };
+
         ClientShellLayout {
             content,
             activity: Rect::new(inset, inset, activity_width, rows),
@@ -684,6 +698,7 @@ impl ClientShellConfig {
                 rows,
             ),
             tab_bar,
+            tab_separator,
             mobile_header: Rect::default(),
             pane_surface,
             dock_divider,

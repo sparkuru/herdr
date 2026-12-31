@@ -1,5 +1,6 @@
 //! Document reads share browser cancellation. Saves have one independent
 //! exchange at a time and never fall back to a transfer or a local path.
+pub(in crate::client) mod live;
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use files::edit::{digest, Response, Step, BLOCK, LIMIT};
@@ -491,6 +492,64 @@ mod tests {
         };
         files.browser.set_root("/project".into());
         (files, endpoints, capture)
+    }
+
+    #[test]
+    fn editor_live_refresh_uses_document_lane_without_reopening_browser() {
+        let (mut files, mut endpoints, capture) = fixture();
+        let mut shell = ClientShellState::new(crate::client::ClientShellConfig::from_config(
+            &crate::config::Config::default(),
+        ));
+        shell
+            .open_document(
+                files.browser.document_title("doc".into()),
+                b"before".to_vec(),
+                serde_json::to_string(&source()).unwrap(),
+                "v1".into(),
+                0,
+                0,
+            )
+            .unwrap();
+        let mut outcome = ClientShellInput::default();
+        let now = Instant::now();
+        files.drive_live(&mut shell, &mut endpoints, now, true, true, &mut outcome);
+        let request = capture.0.lock().unwrap().pop().unwrap();
+        assert!(matches!(
+            request.action,
+            Action::Edit {
+                token: 42,
+                step: Step::Open { path },
+            } if path == "doc"
+        ));
+        assert!(files.pending.is_none());
+        files.receive(
+            1,
+            Reply {
+                id: request.id,
+                result: Ok(Payload::Edit(Response::Document {
+                    path: "doc".into(),
+                    version: "v2".into(),
+                    digest: digest(b"after"),
+                    size: 5,
+                    base64: STANDARD.encode(b"after"),
+                })),
+            },
+        );
+        let now = Instant::now();
+        files.drive_live(&mut shell, &mut endpoints, now, true, true, &mut outcome);
+        assert!(outcome.repaint);
+        assert_eq!(shell.live_editor_targets()[0].version, "v2");
+        assert!(!files.live.due(now));
+        shell.clear_file_preview();
+        files.drive_live(
+            &mut shell,
+            &mut endpoints,
+            now + Duration::from_secs(2),
+            true,
+            true,
+            &mut outcome,
+        );
+        assert!(capture.0.lock().unwrap().is_empty());
     }
 
     #[test]

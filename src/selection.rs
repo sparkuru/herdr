@@ -13,9 +13,19 @@
 //! coordinates. That keeps selection stable while the pane scrolls.
 
 use ratatui::layout::Rect;
-use std::{ffi::OsStr, io::Write};
+use std::{
+    ffi::OsStr,
+    io::Write,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use crate::{layout::PaneId, pane::ScrollMetrics};
+
+static CLIPBOARD_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn clipboard_generation() -> u64 {
+    CLIPBOARD_GENERATION.load(Ordering::Relaxed)
+}
 
 /// Current phase of a selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,11 +371,15 @@ fn should_prefer_osc52() -> bool {
 ///
 /// Returns true when the text already matches or a clipboard write is dispatched.
 pub fn write_osc52_bytes(bytes: &[u8]) -> bool {
-    write_osc52_bytes_with_match(
+    let written = write_osc52_bytes_with_match(
         bytes,
         should_prefer_osc52(),
         crate::platform::clipboard_text_matches,
-    )
+    );
+    if written {
+        CLIPBOARD_GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+    written
 }
 
 fn write_osc52_bytes_with_match(

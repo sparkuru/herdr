@@ -73,6 +73,12 @@ fn local_session(endpoint: &ClientEndpointId) -> Option<String> {
 }
 
 impl ClientContextMenuOverlay {
+    // Destination lists can be large. Keep those virtualized, but lay out
+    // agent and background action menus with the same separators as panes.
+    pub(super) fn is_choice_list(&self) -> bool {
+        matches!(&self.target, Target::Picker(menu) if !menu.choices.is_empty())
+    }
+
     pub(super) fn item_count(&self) -> usize {
         match &self.target {
             Target::Picker(menu) => menu.rows.len(),
@@ -87,13 +93,13 @@ impl ClientContextMenuOverlay {
         }
     }
 
-    pub(super) fn visible_items(
+    pub(super) fn menu_layout(
         &self,
         height: usize,
     ) -> (u16, usize, usize, Vec<ClientContextMenuLayoutRow<'_>>) {
         // The pool can contain many entries. Only materialize the visible slice
         // while composing a frame, keeping the full width stable when scrolling.
-        if let Target::Picker(menu) = &self.target {
+        if let Some(menu) = self.organization_menu().filter(|_| self.is_choice_list()) {
             let count = menu.rows.len();
             let first = self.first_row(height, count);
             let rows = menu
@@ -136,12 +142,9 @@ impl ClientContextMenuOverlay {
             })
             .unwrap_or(self.highlighted);
         let first = self.first_row_at(height, count, highlighted);
-        (
-            width,
-            count,
-            first,
-            layout.into_iter().skip(first).take(height).collect(),
-        )
+        // Small action menus keep all rows for stable shortcut columns
+        // while scrolling. The shared renderer clips them to the viewport.
+        (width, count, first, layout)
     }
 
     pub(super) fn first_row_at(&self, height: usize, count: usize, highlighted: usize) -> usize {

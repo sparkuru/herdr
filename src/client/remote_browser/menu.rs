@@ -1,11 +1,16 @@
 //! Native workspace popup. Keep the menu target independent of row activation.
 use super::*;
+use crate::client::shell::{native_menu_rect, render_native_context_menu, NativeContextMenuRow};
 
 #[derive(Debug)]
 pub(super) struct Popup {
     rect: Rect,
+    screen: Rect,
+    anchor: (u16, u16),
     title: Option<String>,
     pub(super) labels: Vec<&'static str>,
+    rows: Vec<Option<usize>>,
+    first_row: usize,
     pub(super) highlighted: usize,
 }
 
@@ -15,67 +20,124 @@ impl Popup {
         y: u16,
         labels: Vec<&'static str>,
         size: ClientSurfaceSize,
+        separators_before: &[usize],
     ) -> Option<Self> {
-        let longest = labels.iter().map(|s| s.len()).max()? as u16;
-        let width = (longest + 4).max(14).min(size.cols);
-        let height = labels.len() as u16 + 2;
-        if width < longest + 2 || height > size.rows {
+        if labels.is_empty() || size.cols < 3 || size.rows < 3 {
             return None;
         }
-        Some(Self {
-            rect: Rect::new(
-                x.min(size.cols - width),
-                y.min(size.rows - height),
-                width,
-                height,
-            ),
+        let mut rows = Vec::new();
+        for index in 0..labels.len() {
+            if index > 0 && separators_before.contains(&index) {
+                rows.push(None);
+            }
+            rows.push(Some(index));
+        }
+        let screen = Rect::new(0, 0, size.cols, size.rows);
+        let mut popup = Self {
+            rect: Rect::default(),
+            screen,
+            anchor: (x, y),
             labels,
+            rows,
+            first_row: 0,
             title: None,
             highlighted: 0,
-        })
+        };
+        popup.rect = native_menu_rect(
+            popup.screen,
+            popup.anchor,
+            0,
+            popup.rows.len(),
+            &popup.native_rows(),
+        );
+        Some(popup)
+    }
+
+    fn native_rows(&self) -> Vec<NativeContextMenuRow<'_>> {
+        self.rows
+            .iter()
+            .map(|index| match index {
+                Some(index) => NativeContextMenuRow::Item {
+                    label: self.labels[*index],
+                    index: Some(*index),
+                },
+                None => NativeContextMenuRow::Separator,
+            })
+            .collect()
+    }
+
+    pub(super) fn contains(&self, x: u16, y: u16) -> bool {
+        self.rect.contains((x, y).into())
     }
 
     pub(super) fn hit(&self, x: u16, y: u16) -> Option<usize> {
         let a = self.rect;
-        (x > a.x && x < a.right() - 1 && y > a.y && y < a.bottom() - 1)
-            .then(|| usize::from(y - a.y - 1))
+        if x <= a.x || x >= a.right() - 1 || y <= a.y || y >= a.bottom() - 1 {
+            return None;
+        }
+        self.rows
+            .get(self.first_row + usize::from(y - a.y - 1))
+            .copied()
+            .flatten()
     }
 
     pub(super) fn move_by(&mut self, delta: isize) {
-        self.highlighted =
-            (self.highlighted as isize + delta).rem_euclid(self.labels.len() as isize) as usize;
+        self.select(self.highlighted.saturating_add_signed(delta));
+    }
+
+    pub(super) fn select(&mut self, index: usize) {
+        self.highlighted = index.min(self.labels.len() - 1);
+        let Some(row) = self
+            .rows
+            .iter()
+            .position(|entry| *entry == Some(self.highlighted))
+        else {
+            return;
+        };
+        let height = usize::from(self.rect.height.saturating_sub(2));
+        if row < self.first_row {
+            self.first_row = row;
+        } else if row >= self.first_row + height {
+            self.first_row = row + 1 - height;
+        }
+    }
+
+    pub(super) fn page_size(&self) -> isize {
+        isize::try_from(self.rect.height.saturating_sub(2).max(1)).unwrap_or(isize::MAX)
     }
 
     pub(super) fn draw(&self, buffer: &mut Buffer, palette: &Palette) {
-        let Some(inner) = crate::client::shell::draw_menu_panel(
+        let rows = self.native_rows();
+        if render_native_context_menu(
             buffer,
-            self.rect,
-            palette.accent,
-            palette.panel_bg,
-        ) else {
+            self.screen,
+            self.anchor,
+            0,
+            rows.len(),
+            self.first_row,
+            &rows,
+            self.highlighted,
+            palette,
+            |buffer, area, label, _, _, style| {
+                buffer.set_stringn(area.x, area.y, label, usize::from(area.width), style);
+            },
+        )
+        .is_none()
+        {
             return;
-        };
-        if let Some(title) = &self.title {
-            buffer.set_stringn(
-                inner.x,
-                self.rect.y,
-                title,
-                usize::from(inner.width),
-                Style::default().fg(palette.accent).bg(palette.panel_bg),
-            );
         }
-        for (index, label) in self.labels.iter().enumerate() {
-            let style = if index == self.highlighted {
-                Style::default()
-                    .fg(palette.accent_foreground())
-                    .bg(palette.accent)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(palette.text).bg(palette.panel_bg)
-            };
-            let y = inner.y + index as u16;
-            buffer.set_style(Rect::new(inner.x, y, inner.width, 1), style);
-            buffer.set_stringn(inner.x, y, label, inner.width as usize, style);
+        if let Some(title) = &self.title {
+            let offset = u16::from(self.first_row > 0) * 2;
+            let width = self.rect.width.saturating_sub(2 + offset);
+            if width > 0 {
+                buffer.set_stringn(
+                    self.rect.x + 1 + offset,
+                    self.rect.y,
+                    title,
+                    usize::from(width),
+                    Style::default().fg(palette.accent).bg(palette.panel_bg),
+                );
+            }
         }
     }
 }
@@ -92,6 +154,21 @@ enum Action {
     Pin,
     SetRoot,
     Collapse,
+}
+
+impl Action {
+    fn group(self) -> u8 {
+        match self {
+            Self::Panel => 0,
+            Self::Copy | Self::Paste(_) => 1,
+            Self::Transfer(_) => 2,
+            Self::Commands => 3,
+            Self::Pin | Self::SetRoot | Self::Collapse => 4,
+            Self::Paths => 5,
+            Self::Path(0 | 1) => 6,
+            Self::Path(_) => 7,
+        }
+    }
 }
 
 pub(super) struct Menu {
@@ -137,6 +214,9 @@ impl RemoteBrowser {
             let Some(Row::File(item)) = self.rows.get(index) else {
                 return;
             };
+            if !paths_only && self.read && !item.dir {
+                entries.push(("Open to the right", Action::Panel));
+            }
             if !paths_only && self.local && self.copy.available() {
                 if !item.dir {
                     entries.push(("Copy", Action::Copy));
@@ -152,20 +232,8 @@ impl RemoteBrowser {
                     entries.push(("Download", Action::Transfer('d')));
                 }
             }
-            if !paths_only
-                && self.read
-                && !item.dir
-                && !crate::client::shell::preview::is_preview_path(&item.path)
-            {
-                entries.push(("Show in Panel", Action::Panel));
-            }
             if self.paths {
                 for (i, label) in PATH_ACTIONS.into_iter().enumerate() {
-                    let label = if size.cols < 17 {
-                        ["Copy full", "Copy rel.", "Insert full", "Insert rel."][i]
-                    } else {
-                        label
-                    };
                     entries.push((label, Action::Path(i)));
                 }
             }
@@ -203,14 +271,21 @@ impl RemoteBrowser {
             // the user explicitly opens the selected item's Paths submenu.
             match self.rows.get(self.selected) {
                 Some(Row::File(item)) if self.paths => {
-                    entries.push(("Paths >", Action::Paths));
+                    entries.push(("Paths ›", Action::Paths));
                     Some(item.clone())
                 }
                 _ => None,
             }
         };
+        let separators_before: Vec<_> = entries
+            .windows(2)
+            .enumerate()
+            .filter_map(|(index, pair)| {
+                (pair[0].1.group() != pair[1].1.group()).then_some(index + 1)
+            })
+            .collect();
         let (labels, actions) = entries.into_iter().unzip();
-        let Some(mut popup) = Popup::new(x, y, labels, size) else {
+        let Some(mut popup) = Popup::new(x, y, labels, size, &separators_before) else {
             return self.path_notice("Resize workspace");
         };
         if paths_only {
@@ -292,7 +367,7 @@ impl RemoteBrowser {
     pub(super) fn menu_click(&mut self, x: u16, y: u16) {
         if let Some(i) = self.menu.as_ref().and_then(|m| m.popup.hit(x, y)) {
             self.choose_menu(i);
-        } else {
+        } else if self.menu.as_ref().is_some_and(|m| !m.popup.contains(x, y)) {
             self.dismiss_menu();
         }
     }
@@ -331,6 +406,15 @@ impl RemoteBrowser {
                     popup.move_by(if code == Key::Down { 1 } else { -1 });
                     self.dirty = true;
                 }
+                Key::PageDown | Key::PageUp => {
+                    let page = popup.page_size();
+                    popup.move_by(if code == Key::PageDown { page } else { -page });
+                    self.dirty = true;
+                }
+                Key::Home | Key::End => {
+                    popup.select(if code == Key::Home { 0 } else { usize::MAX });
+                    self.dirty = true;
+                }
                 Key::Enter => {
                     let i = popup.highlighted;
                     self.choose_menu(i);
@@ -353,6 +437,14 @@ impl RemoteBrowser {
                             popup.highlighted = i;
                         }
                     }
+                    ClientMouseKind::ScrollUp | ClientMouseKind::ScrollDown => {
+                        popup.move_by(if kind == ClientMouseKind::ScrollDown {
+                            3
+                        } else {
+                            -3
+                        });
+                        self.dirty = true;
+                    }
                     _ => {}
                 }
             }
@@ -364,6 +456,54 @@ impl RemoteBrowser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_workspace_context_menu_scrolls_grouped_rows_and_matches_hit_testing() {
+        let labels = PATH_ACTIONS.to_vec();
+        let size = ClientSurfaceSize { cols: 18, rows: 5 };
+        let mut popup = Popup::new(17, 4, labels, size, &[2]).expect("popup");
+        assert_eq!(popup.hit(1, 1), Some(0));
+        assert_eq!(popup.hit(1, 3), None);
+        assert!(popup.contains(1, 3));
+        popup.move_by(-1);
+        assert_eq!(popup.highlighted, 0);
+        popup.move_by(2);
+        assert_eq!(popup.hit(1, 1), Some(1));
+        assert_eq!(popup.hit(1, 2), None);
+        assert_eq!(popup.hit(1, 3), Some(2));
+        popup.move_by(10);
+        assert_eq!(popup.highlighted, 3);
+        assert_eq!(popup.hit(1, 3), Some(3));
+        popup.title = Some("file".into());
+        let mut buffer = Buffer::empty(Rect::new(0, 0, size.cols, size.rows));
+        popup.draw(&mut buffer, &Palette::catppuccin());
+        assert_eq!(buffer[(1, 0)].symbol(), "▲");
+        assert_eq!(buffer[(3, 0)].symbol(), "f");
+        assert_eq!(buffer[(1, 3)].symbol(), "I");
+    }
+
+    #[test]
+    fn remote_workspace_context_menu_separator_cannot_activate_path() {
+        let mut b = RemoteBrowser {
+            files: true,
+            paths: true,
+            size: Some(ClientSurfaceSize { cols: 18, rows: 5 }),
+            ..Default::default()
+        };
+        b.rows.push(Row::File(Item {
+            path: "file".into(),
+            dir: false,
+        }));
+        b.open_menu(17, 4, true);
+        b.menu_click(1, 3);
+        assert!(b.menu_open());
+        assert!(b.take_path_action().is_none());
+        b.menu.as_mut().unwrap().popup.move_by(2);
+        b.menu_click(1, 3);
+        let action = b.take_path_action().expect("insert absolute path");
+        assert!(action.insert && action.absolute);
+        assert_eq!(action.path, "file");
+    }
 
     #[test]
     fn remote_workspace_download_menu_distinguishes_marked_and_unmarked_targets() {
@@ -406,7 +546,7 @@ mod tests {
             ..Default::default()
         };
         b.open_menu(5, 7, false);
-        assert!(!b.menu.as_ref().unwrap().popup.labels.contains(&"Paths >"));
+        assert!(!b.menu.as_ref().unwrap().popup.labels.contains(&"Paths ›"));
         b.dismiss_menu();
         b.rows.push(Row::File(Item {
             path: "folder/中文".into(),
@@ -419,7 +559,7 @@ mod tests {
                 .popup
                 .labels
                 .iter()
-                .position(|label| *label == "Paths >")
+                .position(|label| *label == "Paths ›")
                 .unwrap();
             b.choose_menu(i);
             assert!(b.take_path_action().is_none());

@@ -91,6 +91,7 @@ pub(super) struct ClientShellLayout {
     pub activity: Rect,
     pub sidebar: Rect,
     pub tab_bar: Rect,
+    pub tab_separator: Option<u16>,
     pub mobile_header: Rect,
     pub pane_surface: Rect,
     pub dock_divider: Rect,
@@ -130,6 +131,8 @@ pub(super) enum HoverControl {
     NewWorkspace,
     EmptyWorkspaceAction,
     NewTab,
+    TabScrollLeft,
+    TabScrollRight,
     Tab(usize),
     NotesLauncher,
 }
@@ -705,6 +708,18 @@ pub(super) enum ClientContextMenuAction {
     NoteOpen(NoteScopeTarget),
     NoteAppendSelection(NoteScopeTarget, bool),
     NoteHide,
+    ReaderSplit,
+    DocumentFind,
+    EditorAxis,
+    EditorSwap,
+    EditorZoom,
+    EditorClose,
+    EditorUndo,
+    EditorRedo,
+    EditorCut,
+    EditorCopy,
+    EditorPaste,
+    EditorSelectAll,
     Choose(usize),
     NewSession,
     PoolAttach,
@@ -715,6 +730,8 @@ pub(super) enum ClientContextMenuAction {
 
 #[derive(Debug)]
 pub(super) enum ClientContextMenuTarget {
+    Reader(file_preview::MenuTarget),
+    Editor(editor::MenuTarget),
     Picker(Box<organization::Menu>),
     Sidebar(sections::Item),
     Hidden(usize),
@@ -1016,6 +1033,7 @@ pub(super) struct ClientInputContext {
     pub(super) dock_instance_id: Option<String>,
     pub(super) ports_focused: bool,
     pub(super) preview_generation: Option<u64>,
+    pub(super) editor_id: Option<u64>,
     pub(super) retained_selection: bool,
 }
 
@@ -1118,6 +1136,7 @@ pub(crate) struct ClientShellState {
     pub(super) active_snapshot_generation: Option<u64>,
     pub(super) pane_surface_generation: Option<u64>,
     pub(super) pane_surface: Option<PaneSurfaceFrame>,
+    pub(super) projection: super::projection::Projection,
     /// A future projection surface waits here until its matching snapshot arrives. The visible
     /// pane surface always remains an exact snapshot pair.
     pub(super) pending_pane_surface: Option<PaneSurfaceFrame>,
@@ -1128,6 +1147,7 @@ pub(crate) struct ClientShellState {
     pub(super) dock_available: bool,
     pub(super) terminal_link: Option<terminal_link::PendingLink>,
     pub(super) notes: notes::Panel,
+    pub(super) editors: editor::Editors,
     pub(super) notes_layout_resize_pending: bool,
     pub(super) reader_route: file_preview::ReaderRoute,
     pub(super) file_preview: Option<file_preview::FilePreview>,
@@ -1156,6 +1176,8 @@ pub(crate) struct ClientShellState {
     pub(super) native_dock_pointer: bool,
     pub(super) remote_dock: Option<FrameData>,
     pub(super) dock_notice: Option<String>,
+    pub(super) file_drop_target: Option<dock::FileDrop>,
+    pub(super) file_drag_count: usize,
     pub(super) dock_mouse_gesture: Option<ClientDockMouseGesture>,
     pub(super) dock_layout_size: Option<(u16, u16)>,
     pub(super) dock_context: Option<crate::protocol::terminal_host::Context>,
@@ -1337,6 +1359,7 @@ impl ClientShellState {
             active_snapshot_generation: None,
             pane_surface_generation: None,
             pane_surface: None,
+            projection: Default::default(),
             pending_pane_surface: None,
             graphics: crate::kitty_graphics::surface::ClientState::new(),
             graphics_cell_size: crate::kitty_graphics::HostCellSize {
@@ -1348,6 +1371,7 @@ impl ClientShellState {
             dock_available: false,
             terminal_link: None,
             notes: Default::default(),
+            editors: Default::default(),
             notes_layout_resize_pending: false,
             reader_route: Default::default(),
             file_preview: None,
@@ -1385,6 +1409,8 @@ impl ClientShellState {
             native_dock_pointer: false,
             remote_dock: None,
             dock_notice: None,
+            file_drop_target: None,
+            file_drag_count: 0,
             dock_mouse_gesture: None,
             dock_layout_size: None,
             dock_context: None,
@@ -1587,6 +1613,12 @@ impl ClientShellState {
     }
 
     pub(super) fn layout(&self, cols: u16, rows: u16) -> ClientShellLayout {
+        let mut layout = self.layout_without_editor(cols, rows);
+        self.reserve_editor_space(&mut layout);
+        layout
+    }
+
+    pub(super) fn layout_without_editor(&self, cols: u16, rows: u16) -> ClientShellLayout {
         let mut layout = self.config.layout(
             (cols, rows),
             self.compact_width(),
@@ -1658,13 +1690,6 @@ impl ClientShellState {
             desired.max(MIN_NOTES_WIDTH.min(max_panel)).min(max_panel)
         };
 
-        // Leave enough room for the panel tabs, actions and an editor body.
-        if !layout.tab_bar.is_empty() && layout.pane_surface.height >= 6 {
-            if self.config.tab_bar_position == TabBarPositionConfig::Top {
-                layout.pane_surface.y = layout.pane_surface.y.saturating_add(1);
-            }
-            layout.pane_surface.height -= 1;
-        }
         if self.notes.zoom {
             layout.notes = Rect::new(
                 main.x,
@@ -1708,6 +1733,7 @@ impl ClientShellState {
     }
 
     pub(super) fn reset_endpoint_projection(&mut self) {
+        self.projection = Default::default();
         self.notes.bind(&self.active_endpoint_id);
         self.notes.focused = false;
         self.notes_layout_resize_pending = false;
@@ -1784,6 +1810,13 @@ impl ClientShellState {
         generation: Option<u64>,
     ) {
         self.notes.bind(&self.active_endpoint_id);
+        if self.active_snapshot_generation != generation
+            || self.snapshot.as_ref().is_none_or(|prev| {
+                prev.boot_id != snapshot.boot_id || prev.focused_tab_id != snapshot.focused_tab_id
+            })
+        {
+            self.projection = Default::default();
+        }
         suppress_upstream_update_presentation(&mut snapshot);
         snapshot
             .commands
@@ -2198,6 +2231,7 @@ impl ClientShellState {
         if surface.projection_revision != snapshot.revision {
             self.hits = ShellHitMap::default();
         }
+        self.observe_projection(&surface);
         self.acknowledge_active_surface_agents(&surface);
         let previous_popup = self.popup_terminal_id.clone();
         let next_popup = surface

@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 pub(super) struct FileConnection {
     subscription: Option<watch::Subscription>,
     editor: edit::Editor,
+    live: edit::live::Live,
     pub(super) browser: RemoteBrowser,
     identity: Option<(u64, String)>,
     focus: Option<String>,
@@ -107,7 +108,9 @@ impl FileConnection {
         self.recovery.due(now)
             || self.subscription.as_ref().is_some_and(|s| s.due(now))
             || self.editor.due(now)
+            || self.live.due(now)
             || self.transfer.as_ref().is_some_and(|t| now >= t.deadline)
+            || self.browser.editor_batch_due(now)
             || self.browser.copy_due(now)
             || self.browser_due(now)
             || (self.pending.is_none() && self.browser.diff_due(now))
@@ -127,6 +130,7 @@ impl FileConnection {
         let Some((_, boot)) = &self.identity else {
             return;
         };
+        self.live.preempt();
         let action = match action {
             Action::Context if self.browser.local => Action::LocalContext,
             Action::Context if self.recovery.enabled => Action::ResumeContext,
@@ -186,6 +190,10 @@ impl FileConnection {
             return;
         }
         if self.receive_watch(generation, &reply) {
+            return;
+        }
+        if self.live.expects(generation, reply.id) {
+            self.live.receive(reply);
             return;
         }
         if self.editor.expects(generation, reply.id) {
@@ -302,9 +310,12 @@ impl FileConnection {
                 self.browser.path_notice(&message);
             }
             (
-                Action::Fetch { query, .. } | Action::LocalFetch { query, .. },
+                Action::Fetch { token, query } | Action::LocalFetch { token, query },
                 Ok(Payload::Data(data)),
-            ) => self.browser.receive(query, Ok(data)),
+            ) => {
+                self.browser.diff_source = self.diff_origin(token, &query);
+                self.browser.receive(query, Ok(data));
+            }
             (Action::Fetch { query, .. } | Action::LocalFetch { query, .. }, Err(message)) => {
                 if message == "Folder changed" {
                     self.folder_changed();
@@ -475,6 +486,7 @@ impl FileConnection {
             .remote_dock_snapshot()
             .and_then(|s| s.focused_workspace_id.clone());
         if identity != self.identity || focus != self.focus || workspace != self.workspace {
+            self.live = Default::default();
             self.stop_watch(endpoints);
             if identity == self.identity {
                 self.cancel(endpoints);
@@ -564,6 +576,16 @@ impl FileConnection {
             now,
             &mut result,
         );
+        if files {
+            self.drive_live(
+                shell,
+                endpoints,
+                now,
+                editing && flags[1],
+                diff,
+                &mut result,
+            );
+        }
         if self
             .search
             .as_ref()

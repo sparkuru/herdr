@@ -43,6 +43,7 @@ fn open(case: &str, text: &str) -> FilePreview {
         let mut preview = FilePreview {
             standalone: false,
             title: TITLE.into(),
+            origin: None,
             body: Body::Message(String::new()),
             cached: None,
         };

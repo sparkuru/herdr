@@ -76,6 +76,25 @@ impl HeadlessServer {
             return false;
         }
 
+        if let api::schema::Method::SurfaceLayoutV1(params) = &request.method {
+            let result = self.apply_surface_layout(client_id, params);
+            let message = match result {
+                Ok(()) => crate::server::client_commands::success_message_with_result(
+                    boot_id,
+                    request_id,
+                    api::schema::ResponseResult::Ok {},
+                ),
+                Err(reason) => crate::server::client_commands::error_message(
+                    boot_id,
+                    request_id,
+                    "invalid_surface_layout",
+                    reason,
+                ),
+            };
+            self.send_to_client(client_id, message);
+            return result.is_ok();
+        }
+
         // Run only after the connection, boot, surface and in-flight checks above.
         // Reply directly before the normal shutdown loop drains the client.
         if matches!(&request.method, api::schema::Method::ServerStopV1(_)) {
@@ -153,4 +172,98 @@ impl HeadlessServer {
                 },
             )
     }
+}
+
+impl HeadlessServer {
+    fn apply_surface_layout(
+        &mut self,
+        client_id: u64,
+        params: &api::schema::SurfaceLayoutParams,
+    ) -> Result<(), &'static str> {
+        let stale = "The terminal layout changed. Retry with the current Tab.";
+        let client = self.clients.get(&client_id).ok_or(stale)?;
+        let target = self.shell_target_for_client(client_id).ok_or(stale)?;
+        if client.shell_projection_revision != params.revision
+            || self.shell_tab_id_for_client(client_id).as_ref() != Some(&params.tab_id)
+            || client.terminal_size != (params.cols, params.rows)
+        {
+            return Err(stale);
+        }
+        let projection = if params.panes.is_empty() {
+            None
+        } else {
+            let bounds = Rect::new(0, 0, params.cols, params.rows);
+            let layout = crate::ui::compute_tab_surface_for(
+                &self.app.state,
+                &self.app.terminal_runtimes,
+                Some(target),
+                bounds,
+                false,
+                client.cell_size,
+            );
+            if layout.pane_infos.len() != params.panes.len() {
+                return Err(stale);
+            }
+            let mut targets = HashMap::new();
+            for pane in &params.panes {
+                let rect = Rect::new(pane.x, pane.y, pane.width, pane.height);
+                if !valid_target(bounds, rect, targets.values().copied())
+                    || targets.insert(pane.pane_id.as_str(), rect).is_some()
+                {
+                    return Err("Invalid or overlapping terminal bounds");
+                }
+            }
+            let mut panes = Vec::with_capacity(targets.len());
+            for info in layout.pane_infos {
+                let id = self
+                    .app
+                    .public_pane_id(target.workspace_index, info.id)
+                    .ok_or(stale)?;
+                let rect = targets.remove(id.as_str()).ok_or(stale)?;
+                // Editors carve space out of a terminal's own leaf. A request
+                // based on a superseded split must not cross its new divider.
+                if rect.intersection(info.rect) != rect {
+                    return Err(stale);
+                }
+                panes.push((info.id, info.rect, rect));
+            }
+            Some(crate::ui::SurfaceProjection {
+                tab_id: params.tab_id.clone(),
+                panes,
+            })
+        };
+        let client = self.clients.get_mut(&client_id).ok_or(stale)?;
+        client.surface_projection = projection;
+        client.shell_snapshot = None;
+        client.request_repaint();
+        // A passive viewer must never seize the shared PTY's resize lease.
+        self.resize_shell_tab_if_controller(client_id, false);
+        Ok(())
+    }
+}
+
+fn valid_target(bounds: Rect, rect: Rect, mut others: impl Iterator<Item = Rect>) -> bool {
+    rect.width >= 4
+        && rect.height >= 3
+        && rect
+            .x
+            .checked_add(rect.width)
+            .is_some_and(|right| right <= bounds.width)
+        && rect
+            .y
+            .checked_add(rect.height)
+            .is_some_and(|bottom| bottom <= bounds.height)
+        && !others.any(|other| other.intersects(rect))
+}
+
+#[cfg(test)]
+#[test]
+fn surface_layout_reserves_only_the_top_terminal_half() {
+    let bounds = Rect::new(0, 0, 120, 40);
+    let top = Rect::new(0, 0, 60, 20);
+    let valid = |rect| valid_target(bounds, rect, [top].into_iter());
+    assert!(valid(Rect::new(0, 20, 120, 20)));
+    assert!(!valid(Rect::new(0, 19, 120, 20)));
+    assert!(!valid(Rect::new(61, 0, 60, 20)));
+    assert!(!valid(Rect::new(60, 0, 2, 20)));
 }

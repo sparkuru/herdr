@@ -871,3 +871,80 @@ async fn two_headless_servers_drive_atomic_endpoint_handoff() {
     shutdown_test_runtimes(&mut source_server);
     shutdown_test_runtimes(&mut target_server);
 }
+
+#[tokio::test]
+async fn surface_layout_resizes_one_terminal_and_restores_the_original_tree() {
+    let mut server = test_headless_server();
+    let mut workspace = crate::workspace::Workspace::test_new("projection");
+    let first = workspace.tabs[0].root_pane;
+    let second = workspace.test_split(ratatui::layout::Direction::Vertical);
+    for id in [first, second] {
+        workspace.insert_test_runtime(
+            id,
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(120, 20, b"terminal"),
+        );
+    }
+    server.app.state.workspaces = vec![workspace];
+    server.app.state.active = Some(0);
+    server.app.state.selected = 0;
+    server.app.state.mode = crate::app::Mode::Terminal;
+    let (_control, render) = connect_test_shell(&mut server, 7, 120, 40);
+    server.render_and_stream();
+    let initial = recv_pane_surface(&render, "initial terminals");
+    let tab_id = server.shell_tab_id_for_client(7).unwrap();
+    let send = |server: &mut HeadlessServer, revision, panes| {
+        server.handle_server_event(ServerEvent::ClientShellEndpointRequest {
+            client_id: 7,
+            boot_id: server.client_shell_boot_id.clone(),
+            request: Box::new(api::schema::Request {
+                id: format!("layout-{revision}"),
+                method: api::schema::Method::SurfaceLayoutV1(api::schema::SurfaceLayoutParams {
+                    tab_id: tab_id.clone(),
+                    revision,
+                    cols: 120,
+                    rows: 40,
+                    panes,
+                }),
+            }),
+        })
+    };
+    let mut panes: Vec<_> = initial
+        .panes
+        .iter()
+        .map(|p| api::schema::SurfaceLayoutPane {
+            pane_id: p.pane_id.clone(),
+            x: p.rect.x,
+            y: p.rect.y,
+            width: p.rect.width,
+            height: p.rect.height,
+        })
+        .collect();
+    assert_eq!(panes.len(), 2);
+    let mut crossed = panes.clone();
+    crossed[0].y = panes[1].y;
+    crossed[0].height = panes[1].height;
+    crossed[1].y = panes[0].y;
+    crossed[1].height = panes[0].height;
+    assert!(!send(&mut server, initial.projection_revision, crossed));
+    assert!(server.clients[&7].surface_projection.is_none());
+    panes[0].width /= 2;
+    assert!(send(&mut server, initial.projection_revision, panes));
+    server.render_and_stream();
+    let projected = recv_pane_surface(&render, "projected terminals");
+    assert_eq!(
+        projected.panes[0].rect.width,
+        initial.panes[0].rect.width / 2
+    );
+    assert_eq!(projected.panes[1].rect, initial.panes[1].rect);
+    for pane in &projected.panes {
+        let (_, id) = server.app.parse_pane_id(&pane.pane_id).unwrap();
+        let actual = server.app.state.workspaces[0].test_runtimes[&id].current_size();
+        assert_eq!(actual, (pane.inner_rect.height, pane.inner_rect.width));
+    }
+    assert!(!send(&mut server, initial.projection_revision, vec![]));
+    assert!(send(&mut server, projected.projection_revision, vec![]));
+    server.render_and_stream();
+    let restored = recv_pane_surface(&render, "reset terminals");
+    assert_eq!(restored.panes[0].rect, initial.panes[0].rect);
+    shutdown_test_runtimes(&mut server);
+}

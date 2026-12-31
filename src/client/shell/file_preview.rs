@@ -1,6 +1,6 @@
 //! Document preview shared by the dock and terminal link activation.
 use super::*;
-use crate::client::remote_browser::DocumentTitle;
+use crate::client::remote_browser::{BrowserOrigin, DocumentTitle};
 use crate::kitty_graphics::{surface::PreviewImage, HostCellSize};
 
 mod api;
@@ -8,6 +8,7 @@ mod document;
 mod encoding;
 mod find;
 mod interaction;
+mod live;
 mod markdown;
 #[cfg(test)]
 mod reader_tests;
@@ -24,12 +25,59 @@ use find::Find;
 use interaction::{Drag, Popup};
 use preview::Content;
 use ratatui::widgets::{Block, Borders, Widget};
-pub(super) use route::ReaderRoute;
+pub(super) use route::{CopiedFilePaths, MenuTarget, ReaderRoute};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use view::{Action, Layout};
 
 const DIFF_FOOTER: &str = " [ Prev  ] Next  Esc ";
+
+/// Shared document actions for the full reader and split editor body.
+pub(super) fn document_menu_groups(
+    text: bool,
+    editable: bool,
+    has_selection: bool,
+) -> Vec<Vec<ClientContextMenuItem<'static>>> {
+    use ClientContextMenuAction as Action;
+    if !text {
+        return Vec::new();
+    }
+    let item = |label, action| ClientContextMenuItem { label, action };
+    let mut groups = vec![vec![item("Find  Ctrl+F", Action::DocumentFind)]];
+    if editable {
+        groups.push(vec![
+            item("Undo  Ctrl+Z", Action::EditorUndo),
+            item("Redo  Ctrl+Y", Action::EditorRedo),
+        ]);
+    }
+    let mut selection = Vec::new();
+    if has_selection {
+        if editable {
+            selection.push(item("Cut  Ctrl+X", Action::EditorCut));
+        }
+        selection.push(item("Copy  Ctrl+C", Action::EditorCopy));
+    }
+    if editable {
+        selection.push(item("Paste  Ctrl+V", Action::EditorPaste));
+    }
+    selection.push(item("Select all  Ctrl+A", Action::EditorSelectAll));
+    groups.push(selection);
+    groups
+}
+
+pub(super) fn document_menu_key(action: ClientContextMenuAction) -> Option<char> {
+    use ClientContextMenuAction as Action;
+    Some(match action {
+        Action::DocumentFind => 'f',
+        Action::EditorUndo => 'z',
+        Action::EditorRedo => 'y',
+        Action::EditorCut => 'x',
+        Action::EditorCopy => 'c',
+        Action::EditorPaste => 'v',
+        Action::EditorSelectAll => 'a',
+        _ => return None,
+    })
+}
 
 fn footer_start(area: Rect) -> Option<u16> {
     (area.width as usize >= DIFF_FOOTER.len() + 2 && area.height >= 2)
@@ -39,6 +87,7 @@ fn footer_start(area: Rect) -> Option<u16> {
 pub(super) struct FilePreview {
     standalone: bool,
     title: String,
+    origin: Option<BrowserOrigin>,
     body: Body,
     cached: Option<(Palette, Result<(), HostCellSize>, FrameData)>,
 }
@@ -77,14 +126,18 @@ struct Reader {
     read_only_reason: Option<String>,
     path: String,
     embedded: bool,
+    editor_tab: bool,
     panel_focused: bool,
     panel_split: bool,
     panel_title_color: Option<ratatui::style::Color>,
     note_title_width: usize,
+    note_toolbar: Option<&'static str>,
     detected: Option<&'static highlight::Syntax>,
     language: usize,
     colors: Vec<(Range<usize>, ratatui::style::Color)>,
     diff: Option<Vec<usize>>,
+    diff_source: Option<(String, bool)>,
+    live_id: live::ViewId,
     numbers: Vec<(Option<usize>, Option<usize>)>,
     digits: usize,
     target_line: Option<std::ops::RangeInclusive<usize>>,
@@ -425,6 +478,23 @@ impl FilePreview {
         palette: &Palette,
         graphics: Result<(), HostCellSize>,
     ) {
+        self.compose_in(frame, area, palette, graphics, false);
+    }
+
+    pub(super) fn compose_in(
+        &mut self,
+        frame: &mut FrameData,
+        area: Rect,
+        palette: &Palette,
+        graphics: Result<(), HostCellSize>,
+        editor_tab: bool,
+    ) {
+        if let Body::Text(reader) = &mut self.body {
+            if reader.editor_tab != editor_tab {
+                reader.editor_tab = editor_tab;
+                self.cached = None;
+            }
+        }
         if self
             .cached
             .as_ref()
@@ -443,7 +513,7 @@ impl FilePreview {
             self.cached = Some((
                 palette.clone(),
                 graphics,
-                self.render(bounds, palette, graphics),
+                self.render(bounds, palette, graphics, editor_tab),
             ));
         }
         if let Some((_, _, pixels)) = &self.cached {
@@ -458,6 +528,7 @@ impl FilePreview {
         bounds: Rect,
         palette: &Palette,
         graphics: Result<(), HostCellSize>,
+        editor_tab: bool,
     ) -> FrameData {
         let mut buffer = Buffer::empty(bounds);
         let style = Style::default().fg(palette.text).bg(palette.panel_bg);
@@ -500,6 +571,11 @@ impl FilePreview {
             .style(style)
             .title(title)
             .title_bottom(ratatui::text::Line::styled(" Esc ", muted).right_aligned());
+        let block = if editor_tab {
+            block
+        } else {
+            block.title(ratatui::text::Line::styled(" ◫ Split ", muted).right_aligned())
+        };
         let inner = block.inner(bounds);
         block.render(bounds, &mut buffer);
         if !inner.is_empty() {
@@ -548,6 +624,10 @@ impl ClientShellState {
 
     pub(crate) fn link_preview_visible(&self) -> bool {
         self.file_preview.as_ref().is_some_and(|p| p.standalone)
+            || self
+                .last_editor_id()
+                .and_then(|id| self.panel_files_preview_by_id(&self.active_endpoint_id, id))
+                .is_some_and(|p| p.standalone)
     }
 
     fn show_link_body(&mut self, title: String, body: Body) {
@@ -557,6 +637,7 @@ impl ClientShellState {
         self.replace_preview(FilePreview {
             standalone: true,
             title,
+            origin: None,
             body,
             cached: None,
         });
@@ -630,33 +711,45 @@ impl ClientShellState {
     }
 
     /// Only the native local browser may use this root-relative loader.
-    pub(crate) fn show_workspace_image(&mut self, root: &str, relative: String) {
+    pub(crate) fn show_workspace_image(&mut self, root: &str, title: DocumentTitle) {
         if self.dock_is_focused()
             && self.active_endpoint_id == ClientEndpointId::Local
-            && self.image_placeholder(relative.clone(), "Loading…".into())
+            && self.image_placeholder(title.display, title.origin, "Loading…".into())
         {
             self.preview_worker
-                .request_workspace(root.into(), relative.into());
+                .request_workspace(root.into(), title.key.into());
         }
     }
 
-    fn image_placeholder(&mut self, title: String, message: String) -> bool {
+    fn image_placeholder(
+        &mut self,
+        title: String,
+        origin: Option<BrowserOrigin>,
+        message: String,
+    ) -> bool {
         self.replace_preview(FilePreview {
             standalone: false,
             title,
+            origin,
             body: Body::Message(message),
             cached: None,
         })
     }
 
-    pub(crate) fn show_image_status(&mut self, title: String, message: String) {
+    pub(crate) fn show_image_status(&mut self, title: DocumentTitle, message: String) {
         if self.dock_is_focused() && !self.document_dirty() {
-            self.image_placeholder(title, message);
+            self.image_placeholder(title.display, title.origin, message);
         }
     }
 
-    pub(crate) fn show_remote_image(&mut self, title: String, image: super::preview::RemoteImage) {
-        if self.dock_is_focused() && self.image_placeholder(title, "Decoding image…".into()) {
+    pub(crate) fn show_remote_image(
+        &mut self,
+        title: DocumentTitle,
+        image: super::preview::RemoteImage,
+    ) {
+        if self.dock_is_focused()
+            && self.image_placeholder(title.display, title.origin, "Decoding image…".into())
+        {
             self.preview_worker.request_bytes(image);
         }
     }
@@ -675,6 +768,7 @@ impl ClientShellState {
             standalone: false,
             body: Body::Text(Box::new(reader)),
             title: title.display,
+            origin: title.origin,
             cached: None,
         };
         if line > 1 {
@@ -692,7 +786,13 @@ impl ClientShellState {
             .is_some_and(|preview| matches!(&preview.body, Body::Text(r) if r.diff.is_some()))
     }
 
-    pub(crate) fn show_git_diff(&mut self, title: String, text: String, preserve: bool) {
+    pub(crate) fn show_git_diff(
+        &mut self,
+        title: String,
+        text: String,
+        preserve: bool,
+        source: Option<(String, bool)>,
+    ) {
         if preserve && self.document_dirty() {
             return;
         }
@@ -706,10 +806,13 @@ impl ClientShellState {
             }) if preserve && r.diff.is_some() => r.starts[r.top],
             _ => 0,
         };
+        let mut reader = Reader::patch(text, &self.config.palette, anchor);
+        reader.diff_source = source;
         self.replace_preview(FilePreview {
             standalone: false,
             title,
-            body: Body::Text(Box::new(Reader::patch(text, &self.config.palette, anchor))),
+            origin: None,
+            body: Body::Text(Box::new(reader)),
             cached: None,
         });
     }
@@ -728,6 +831,26 @@ impl ClientShellState {
         now: std::time::Instant,
         active: bool,
     ) -> Option<std::time::Instant> {
+        if self.file_preview.is_none() && self.editor_active() {
+            let endpoint = self.active_endpoint_id.clone();
+            let visible = active
+                && self.overlay.is_none()
+                && !self.popup_pending
+                && self.popup_terminal_id.is_none()
+                && self.endpoint_error.is_none()
+                && self.pane_surface.is_some();
+            return self
+                .visible_editor_ids()
+                .into_iter()
+                .filter_map(|id| {
+                    let p = self.panel_files_preview_by_id_mut(&endpoint, id)?;
+                    let Body::Animation(animation) = &mut p.body else {
+                        return None;
+                    };
+                    animation.schedule(now, visible && p.cached.is_some())
+                })
+                .min();
+        }
         let preview = self.file_preview.as_mut()?;
         let Body::Animation(animation) = &mut preview.body else {
             return None;
@@ -746,6 +869,22 @@ impl ClientShellState {
     }
 
     pub(crate) fn tick_preview(&mut self, now: std::time::Instant) -> bool {
+        if self.file_preview.is_none() && self.editor_active() {
+            let endpoint = self.active_endpoint_id.clone();
+            let mut changed = false;
+            for id in self.visible_editor_ids() {
+                let Some(p) = self.panel_files_preview_by_id_mut(&endpoint, id) else {
+                    continue;
+                };
+                if let Body::Animation(animation) = &mut p.body {
+                    if animation.tick(now) {
+                        p.cached = None;
+                        changed = true;
+                    }
+                }
+            }
+            return changed;
+        }
         let Some(preview) = &mut self.file_preview else {
             return false;
         };
@@ -760,6 +899,20 @@ impl ClientShellState {
     }
 
     pub(crate) fn poll_file_preview(&mut self) -> bool {
+        if let Some((endpoint, id)) = self.editors.image.clone() {
+            if let Some(content) = self.preview_worker.poll() {
+                self.editors.image = None;
+                self.terminal_link = None;
+                if let Some(preview) = self.panel_files_preview_by_id_mut(&endpoint, id) {
+                    preview.show(content);
+                    return true;
+                }
+            } else if !self.preview_worker.loading() {
+                self.editors.image = None;
+            }
+            return false;
+        }
+
         let Some(preview) = self
             .reader_route
             .next

@@ -198,11 +198,12 @@ impl ClientShellState {
     }
 
     pub(super) fn note_close_group(&mut self, group: TabGroup, outcome: &mut ClientShellInput) {
-        let ui = &mut self.notes.ui;
-        if ui.groups.selected.len() == 1 {
+        if self.notes.ui.groups.selected.len() == 1 {
             self.note_close_panel(outcome);
             return;
         }
+        self.notes.flush_scheduled_notes();
+        let ui = &mut self.notes.ui;
         let neighbor = ui.tree.prune(group);
         let target = neighbor + usize::from(neighbor >= group);
         ui.groups.merge_into(group, target);
@@ -237,7 +238,12 @@ impl ClientShellState {
             && (self.note_tab_hit(point).is_some() || self.note_file_tab_hit(point).is_some());
         if !on_tab {
             if let Some(axis) = drop_axis(ui.hits.content, &ui.hits.bodies, point) {
-                let (_, rect) = ui.split_plan(source_group, axis)?;
+                let (_, mut rect) = ui.split_plan(source_group, axis)?;
+                if matches!(source, Slot::Note(_)) {
+                    // A new note group shares its tab row with the toolbar.
+                    rect.y = rect.y.saturating_sub(1);
+                    rect.height = rect.height.saturating_add(1);
+                }
                 return Some(DropPreview {
                     group: source_group,
                     axis: Some(axis),

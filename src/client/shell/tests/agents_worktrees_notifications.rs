@@ -37,7 +37,7 @@ fn mouse_hits_use_stable_workspace_tab_and_pane_ids() {
     let pane = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 27,
-        row: 1,
+        row: state.layout(106, 20).pane_surface.y,
         modifiers: KeyModifiers::empty(),
     })]);
     assert!(pane.requests.is_empty());
@@ -258,7 +258,8 @@ fn duplicate_repo_parents_remain_visible_and_focusable_when_collapsed() {
             let Some(ClientShellOverlay::ContextMenu(menu)) = state.overlay.as_ref() else {
                 panic!("repository workspace context menu");
             };
-            assert_eq!(menu.items()[1].label, "Close");
+            let close_index = menu.items().len() - 1;
+            assert_eq!(menu.items()[close_index].label, "Close");
             assert_eq!(
                 menu.items()
                     .iter()
@@ -274,7 +275,7 @@ fn duplicate_repo_parents_remain_visible_and_focusable_when_collapsed() {
                 state.set_snapshot(Box::new(replacement));
             }
             let mut close = ClientShellInput::default();
-            state.activate_context_menu_item(1, &mut close);
+            state.activate_context_menu_item(close_index, &mut close);
             if confirm_close {
                 assert!(close.actions.is_empty());
                 assert!(matches!(state.overlay.as_ref(),
@@ -1028,9 +1029,12 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     assert!(hovered.repaint);
     let header = title(&state.compose(106, 30).expect("sort hover").frame);
     assert!(!header.contains('▾'));
-    assert_eq!(title_column(&header), title_column(&baseline));
-    assert!(!header.contains("(1)"));
-    assert!(header.ends_with("grouped"));
+    let group = "agents (1) grouped";
+    assert_eq!(header.trim(), group);
+    assert_eq!(
+        title_column(&header),
+        Some((usize::from(heading.width) - group.len()) / 2)
+    );
 
     let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -1045,7 +1049,7 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     );
     assert!(click.actions.is_empty());
     let priority = title(&state.compose(106, 30).expect("sort toggled").frame);
-    assert!(priority.ends_with("priority"));
+    assert_eq!(priority.trim(), "agents (1) priority");
     state.handle_raw_events(vec![moved(0, 0)]);
     assert_eq!(
         title(&state.compose(106, 30).expect("sort leave").frame),
