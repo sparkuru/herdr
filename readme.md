@@ -1,18 +1,18 @@
-# Herdr
+<h1 align="center">Herdr</h1>
 
-A terminal workspace for coding with AI agents.
+<p align="center">A terminal workspace for coding with AI agents.</p>
 
-All you need is a terminal for the client and OpenSSH for remote access.
+<p align="center">All you need is a terminal for the client and OpenSSH for remote access.</p>
 
 - Run an agent in one pane and watch its Git diff update in another.
 - Open a file from the agent’s output, make a quick edit, and keep the conversation in view.
 - Use the same workflow on your machine or over SSH.
 
-[Download this fork](https://github.com/sparkuru/herdr/releases) · [Build from source](#build) · [Command reference](#commands)
+<p align="center"><a href="https://github.com/sparkuru/herdr/releases">Download this fork</a> · <a href="#build">Build from source</a> · <a href="#commands">Command reference</a></p>
 
 ![Codex reviewing SSH session discovery beside a live Git diff in Herdr](./docs/screenshots/01-overview.png)
 
-## quick start
+<h2 align="center">quick start</h2>
 
 Download the binary for your platform from [Releases](https://github.com/sparkuru/herdr/releases) and put it on your `PATH` as `herdr`. The upstream installer gives you a different build.
 
@@ -32,31 +32,21 @@ herdr --remote dev
 herdr --remote dev@192.168.1.1
 ```
 
-## workspace
+<h2 align="center">workspace</h2>
 
-### terminals & agents
+<h3 align="center">terminals &amp; agents</h3>
 
 Group projects into spaces and use tabs and split panes to keep shells, agents, and long-running commands together. The sidebar shows which agents need attention. If Codex asks a question while it continues working, the question indicator stays visible.
 
 ![The Agents sidebar tracks four Codex sessions across the backend, review, doc, and done tabs](./docs/screenshots/02-agents.png)
 
-<details>
-<summary>See how Herdr flags a pending Codex question</summary>
-
-![A question indicator in the sidebar points to a choice waiting for an answer in Codex](./docs/screenshots/03-question.png)
-
-</details>
-
 Move tabs between workspaces or open **Background** to check on work you’ve tucked away. Choose a theme in **Settings**.
 
-<details>
-<summary>Browse themes in Settings</summary>
+| Pending Codex question | Theme preview |
+| :---: | :---: |
+| [![A question indicator in the sidebar points to a choice waiting for an answer in Codex](./docs/screenshots/03-question.png)](./docs/screenshots/03-question.png) | [![Theme gallery with color palettes and a preview of the selected theme](./docs/screenshots/12-themes.png)](./docs/screenshots/12-themes.png) |
 
-![Theme gallery with color palettes and a preview of the selected theme](./docs/screenshots/12-themes.png)
-
-</details>
-
-### files & editor
+<h3 align="center">files &amp; editor</h3>
 
 Browse the file tree, search across the project, or hold **Ctrl** and click a file link in shell or agent output. Preview highlighted code, rendered Markdown, and PNG or JPEG images.
 
@@ -69,29 +59,19 @@ Once you split the reader, files opened from **Files**, **Git**, search results,
 - Drag a tab between editors to compare files side by side.
 - Press **Ctrl+S** to save a writable text file. Both the original and saved file must fit within 64 KiB.
 
-<details>
-<summary>Drag files into an editor or insert their paths into a prompt</summary>
+| Open three files in tabs | Insert paths into a prompt |
+| :---: | :---: |
+| [![Dragging three files from Files onto the Open beside target](./docs/screenshots/05-a-open-beside.png)](./docs/screenshots/05-a-open-beside.png) | [![Paths from the selected files inserted into the Codex prompt](./docs/screenshots/05-b-insert-paths.png)](./docs/screenshots/05-b-insert-paths.png) |
 
-![Dragging three files from Files onto the Open beside target](./docs/screenshots/05-a-open-beside.png)
+| Image and Markdown previews | Jump to a search result |
+| :---: | :---: |
+| [![An image and a rendered Markdown checklist open next to Codex](./docs/screenshots/06-previews.png)](./docs/screenshots/06-previews.png) | [![An EndpointProbe search result opens the matching Rust source in the editor](./docs/screenshots/07-search.png)](./docs/screenshots/07-search.png) |
 
-![Paths from the selected files inserted into the Codex prompt](./docs/screenshots/05-b-insert-paths.png)
-
-</details>
-
-![An image and a rendered Markdown checklist open next to Codex](./docs/screenshots/06-previews.png)
-
-<details>
-<summary>Jump from a search result to the matching line</summary>
-
-![An EndpointProbe search result opens the matching Rust source in the editor](./docs/screenshots/07-search.png)
-
-</details>
-
-### live Git diffs
+<h3 align="center">live Git diffs</h3>
 
 Review staged and unstaged changes alongside the command that produced them. Diffs are read-only. On supported servers, visible diffs and unmodified text refresh as files change. If you have unsaved edits, Herdr keeps your draft and warns you about conflicting changes on disk.
 
-### notes
+<h3 align="center">notes</h3>
 
 Use **Global** for reminders across projects, **Workspace** for project decisions, and **Tab** for the next steps in a particular task. Keep notes open alongside the editor and drag files into a note to insert their paths.
 
@@ -99,7 +79,7 @@ Notes save automatically after a short pause. Press **Ctrl+S** to save immediate
 
 ![Workspace notes with an SSH review checklist beside the Codex conversation](./docs/screenshots/09-notes.png)
 
-## remote
+<h2 align="center">remote</h2>
 
 Herdr uses your SSH configuration. To check a host without starting the remote Herdr server, run this from a local terminal.
 
@@ -109,18 +89,13 @@ herdr --remote dev status
 
 The native workspace uses the remote server to browse files, search, and inspect Git changes. Available actions depend on the server’s capabilities. Local plugins run on the client. If the server is stopped, connect first and check status again from another terminal to see its capabilities.
 
-### transfers & ports
+<h3 align="center">transfers &amp; ports</h3>
 
 Use **Transfers** to review the destination and upload or download files. Dragging a file into a note or editable text inserts its path and leaves the file on its original machine.
 
-<details>
-<summary>Download files from the remote workspace</summary>
-
-![The Transfers panel lists three downloaded files](./docs/screenshots/11-a-transfers.png)
-
-![A downloaded file in the local file manager](./docs/screenshots/11-b-download.png)
-
-</details>
+| Download from the remote workspace | Find the file locally |
+| :---: | :---: |
+| [![The Transfers panel lists three downloaded files](./docs/screenshots/11-a-transfers.png)](./docs/screenshots/11-a-transfers.png) | [![A downloaded file in the local file manager](./docs/screenshots/11-b-download.png)](./docs/screenshots/11-b-download.png) |
 
 To reach a development server listening on port 3000 on `dev`, forward a local port.
 
@@ -132,7 +107,7 @@ Open `http://localhost:3000` locally. Keep the forwarding command running while 
 
 ![The Ports dialog forwarding remote port 3000 to localhost on the same port](./docs/screenshots/11-c-ports.png)
 
-## sessions & workgroups
+<h2 align="center">sessions &amp; workgroups</h2>
 
 A **session** holds your running terminals. A **workgroup** saves connection details and a tab layout locally.
 
@@ -156,7 +131,7 @@ herdr --remote dev workgroup restore web --new-tab
 
 Restoring a layout creates new panes. It cannot bring back a terminated process or an unsaved editor draft. For a server upgrade, live handoff can keep running processes alive when the server and its panes support it.
 
-## commands
+<h2 align="center">commands</h2>
 
 | Command | What it does |
 | --- | --- |
@@ -170,7 +145,7 @@ Restoring a layout creates new panes. It cannot bring back a terminated process 
 | `herdr workgroup show web` | Inspect a saved workgroup |
 | `herdr workgroup open web` | Reconnect using a saved workgroup |
 
-## build
+<h2 align="center">build</h2>
 
 On Linux x86_64, install Git and Docker. The first `./hako setup` downloads the build tools.
 
@@ -187,7 +162,7 @@ cd herdr
 - [Offline bundles and remote deployment](./docs/fork-release.md#offline-full-package)
 - [Build and distribution notes](./docs/fork-release.md#build-identity-and-distribution)
 
-## about this fork
+<h2 align="center">about this fork</h2>
 
 This personal fork is based on [herdrdev/herdr](https://github.com/herdrdev/herdr) v0.9.5.
 
@@ -197,6 +172,6 @@ See the [upstream README](./herdr-README.md) for the original project.
 
 Automatic and manual application self-updates are disabled. To upgrade, replace the binary with a newer build from [this fork’s releases](https://github.com/sparkuru/herdr/releases).
 
-## license
+<h2 align="center">license</h2>
 
 [Apache License 2.0](./LICENSE)
