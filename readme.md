@@ -1,99 +1,178 @@
 # Herdr
 
-Herdr keeps your terminals and coding agents in one workspace, locally or over SSH.
+A terminal workspace for coding with AI agents.
 
-This fork adds a docked sidebar for files, search and live Git diffs. Codex questions stay visible even while the agent keeps working.
+All you need is a terminal for the client and OpenSSH for remote access.
 
-## guide
+- Run an agent in one pane and watch its Git diff update in another.
+- Open a file from the agent’s output, make a quick edit, and keep the conversation in view.
+- Use the same workflow on your machine or over SSH.
 
-Download a build from [this fork's releases](https://github.com/sparkuru/herdr/releases) or [build it from source](#build). The upstream installer gives you a different build.
+[Download this fork](https://github.com/sparkuru/herdr/releases) · [Build from source](#build) · [Command reference](#commands)
 
-With `herdr` on your PATH, run this from your project directory.
+![Codex reviewing SSH session discovery beside a live Git diff in Herdr](./docs/screenshots/01-overview.png)
+
+## quick start
+
+Download the binary for your platform from [Releases](https://github.com/sparkuru/herdr/releases) and put it on your `PATH` as `herdr`. The upstream installer gives you a different build.
+
+Start Herdr in your project directory.
 
 ```sh
 herdr
 ```
 
-For a remote project, use your SSH host instead. Here, `dev` is an SSH alias.
+Or connect to a machine in your SSH config.
 
 ```sh
+## with alias, replace `dev` with your host alias.
 herdr --remote dev
+
+## with user and host just like ssh
+herdr --remote dev@192.168.1.1
 ```
 
-To reuse the layout, save it from another local terminal while the remote session is running.
+## workspace
+
+### terminals & agents
+
+Group projects into spaces and use tabs and split panes to keep shells, agents, and long-running commands together. The sidebar shows which agents need attention. If Codex asks a question while it continues working, the question indicator stays visible.
+
+![The Agents sidebar tracks four Codex sessions across the backend, review, doc, and done tabs](./docs/screenshots/02-agents.png)
+
+<details>
+<summary>See how Herdr flags a pending Codex question</summary>
+
+![A question indicator in the sidebar points to a choice waiting for an answer in Codex](./docs/screenshots/03-question.png)
+
+</details>
+
+Move tabs between workspaces or open **Background** to check on work you’ve tucked away. Choose a theme in **Settings**.
+
+<details>
+<summary>Browse themes in Settings</summary>
+
+![Theme gallery with color palettes and a preview of the selected theme](./docs/screenshots/12-themes.png)
+
+</details>
+
+### files & editor
+
+Browse the file tree, search across the project, or hold **Ctrl** and click a file link in shell or agent output. Preview highlighted code, rendered Markdown, and PNG or JPEG images.
+
+![Rust source open in a split editor alongside the Codex explanation](./docs/screenshots/04-editor.png)
+
+Once you split the reader, files opened from **Files**, **Git**, search results, and terminal links use the most recently active editor in that tab.
+
+- Double-click an editor tab to keep it open while you preview other files.
+- Select several files and drag them onto **Open beside** to open them together.
+- Drag a tab between editors to compare files side by side.
+- Press **Ctrl+S** to save a writable text file. Both the original and saved file must fit within 64 KiB.
+
+<details>
+<summary>Drag files into an editor or insert their paths into a prompt</summary>
+
+![Dragging three files from Files onto the Open beside target](./docs/screenshots/05-a-open-beside.png)
+
+![Paths from the selected files inserted into the Codex prompt](./docs/screenshots/05-b-insert-paths.png)
+
+</details>
+
+![An image and a rendered Markdown checklist open next to Codex](./docs/screenshots/06-previews.png)
+
+<details>
+<summary>Jump from a search result to the matching line</summary>
+
+![An EndpointProbe search result opens the matching Rust source in the editor](./docs/screenshots/07-search.png)
+
+</details>
+
+### live Git diffs
+
+Review staged and unstaged changes alongside the command that produced them. Diffs are read-only. On supported servers, visible diffs and unmodified text refresh as files change. If you have unsaved edits, Herdr keeps your draft and warns you about conflicting changes on disk.
+
+### notes
+
+Use **Global** for reminders across projects, **Workspace** for project decisions, and **Tab** for the next steps in a particular task. Keep notes open alongside the editor and drag files into a note to insert their paths.
+
+Notes save automatically after a short pause. Press **Ctrl+S** to save immediately and check for **Saved** before disconnecting.
+
+![Workspace notes with an SSH review checklist beside the Codex conversation](./docs/screenshots/09-notes.png)
+
+## remote
+
+Herdr uses your SSH configuration. To check a host without starting the remote Herdr server, run this from a local terminal.
+
+```sh
+herdr --remote dev status
+```
+
+The native workspace uses the remote server to browse files, search, and inspect Git changes. Available actions depend on the server’s capabilities. Local plugins run on the client. If the server is stopped, connect first and check status again from another terminal to see its capabilities.
+
+### transfers & ports
+
+Use **Transfers** to review the destination and upload or download files. Dragging a file into a note or editable text inserts its path and leaves the file on its original machine.
+
+<details>
+<summary>Download files from the remote workspace</summary>
+
+![The Transfers panel lists three downloaded files](./docs/screenshots/11-a-transfers.png)
+
+![A downloaded file in the local file manager](./docs/screenshots/11-b-download.png)
+
+</details>
+
+To reach a development server listening on port 3000 on `dev`, forward a local port.
+
+```sh
+herdr --remote dev ports 3000:3000
+```
+
+Open `http://localhost:3000` locally. Keep the forwarding command running while you use the tunnel.
+
+![The Ports dialog forwarding remote port 3000 to localhost on the same port](./docs/screenshots/11-c-ports.png)
+
+## sessions & workgroups
+
+A **session** holds your running terminals. A **workgroup** saves connection details and a tab layout locally.
+
+With your remote session running, save a workgroup called `web` from another local terminal.
 
 ```sh
 herdr --remote dev workgroup save web
 ```
 
-Next time, run `herdr workgroup open web` to reconnect. To recreate the layout in a fresh tab, run `herdr --remote dev workgroup restore web --new-tab`.
+Next time, reconnect to the saved session.
 
-Automatic and manual self-updates are disabled. To upgrade, replace the binary with a newer build of this fork.
-
-## features
-
-The examples use the same SSH host `dev` and workgroup `web` as above.
-
-```markdown
-Herdr
-├── Sessions
-│   ├── `herdr`                                               Open the default session
-│   ├── `herdr --session <name>`                              Start or attach to a named session
-│   ├── `herdr tab list`                                      List tabs
-│   └── `herdr pane list`                                     List terminal panes
-├── SSH
-│   ├── `herdr --remote dev`                                  Connect to a remote workspace
-│   ├── `herdr --remote dev status`                           Check the host without starting Herdr
-│   └── `herdr --remote dev ports 8080:3000`                  Forward local port 8080 to remote port 3000
-└── Workgroups
-    ├── `herdr --remote dev workgroup save web`               Save the connection and layout locally
-    ├── `herdr workgroup show web`                            Inspect a saved workgroup
-    ├── `herdr workgroup open web`                            Reconnect to the saved session
-    └── `herdr --remote dev workgroup restore web --new-tab`  Recreate the layout in a new tab
+```sh
+herdr workgroup open web
 ```
 
-This fork also supports offline deployment and data migration.
+You can also recreate the saved layout in a new tab.
 
-Port forwarding needs a Unix client. Keep the command running while you use the tunnel.
+```sh
+herdr --remote dev workgroup restore web --new-tab
+```
 
-### workspace
+Restoring a layout creates new panes. It cannot bring back a terminated process or an unsaved editor draft. For a server upgrade, live handoff can keep running processes alive when the server and its panes support it.
 
-- Browse files, search and check Git status next to your terminal panes, locally or over SSH
-- Preview text, code, PNG and JPEG files. Code previews include syntax highlighting
-- Follow live Git diffs as an agent edits files
-- `Ctrl` + click a file link in agent or shell output to open it
-- Transfer files over SSH
+## commands
 
-Spaces get colors automatically. See [discussion #5426](https://github.com/herdrdev/herdr/discussions/5426) and [alstrup/herdr PR #1](https://github.com/alstrup/herdr/pull/1).
-
-## my changes
-
-- Updates
-    - [x] Disable both automatic and manual self-updates. To upgrade, replace the binary with a newer build of this fork.
-- Fixes
-    - [x] Auto-assign colors to spaces, see [discussion #5426](https://github.com/herdrdev/herdr/discussions/5426) and [alstrup/herdr PR #1](https://github.com/alstrup/herdr/pull/1)
-    - [x] Show pending Codex questions even while Codex keeps working
-- Workspace
-    - [x] Dock the sidebar next to the terminal panes, like VSCodium
-    - [x] Browse files, check Git status and search locally or over SSH
-    - [x] Preview text, PNG and JPEG files locally or over SSH
-    - [x] Syntax highlighting in code previews
-    - [x] Live Git diffs
-    - [x] `Ctrl` + click on file links in agent and shell output
-    - [ ] Live Markdown previews
-    - [ ] Trellis/Heap status plugin
-    - [ ] Workspace tips
-- SSH & deployment
-    - [x] File transfers and port forwarding over SSH
-    - [x] Offline bundles, remote deployment and data migration
-- Workgroups & sessions
-    - [x] Save and reopen SSH workgroups with their tab layouts
-    - [ ] Full session recovery for spaces and agents
-    - [ ] Multi-space profiles in `workgroup.herdr`
+| Command | What it does |
+| --- | --- |
+| `herdr` | Open the default session |
+| `herdr --session review` | Start or attach to a session named `review` |
+| `herdr tab list` | List tabs in the session |
+| `herdr pane list` | List terminal panes |
+| `herdr --remote dev` | Connect to an SSH host |
+| `herdr --remote dev status` | Check the remote server without starting it |
+| `herdr --remote dev ports 3000:3000` | Forward local port 3000 to remote port 3000 |
+| `herdr workgroup show web` | Inspect a saved workgroup |
+| `herdr workgroup open web` | Reconnect using a saved workgroup |
 
 ## build
 
-Linux x86_64 + Git + Docker. The first `./hako setup` downloads the tools.
+On Linux x86_64, install Git and Docker. The first `./hako setup` downloads the build tools.
 
 ```sh
 git clone https://github.com/sparkuru/herdr.git herdr
@@ -104,13 +183,19 @@ cd herdr
 ./target/release/herdr
 ```
 
-## more
-
 - [macOS and Windows builds](./docs/fork-release.md#native-builds)
 - [Offline bundles and remote deployment](./docs/fork-release.md#offline-full-package)
 - [Build and distribution notes](./docs/fork-release.md#build-identity-and-distribution)
 
-Herdr is a personal fork of [herdrdev/herdr](https://github.com/herdrdev/herdr) v0.9.5. See the [original README](./herdr-README.md).
+## about this fork
+
+This personal fork is based on [herdrdev/herdr](https://github.com/herdrdev/herdr) v0.9.5.
+
+It adds a docked workspace, split editors, live change review, and tools for working across SSH sessions.
+
+See the [upstream README](./herdr-README.md) for the original project.
+
+Automatic and manual application self-updates are disabled. To upgrade, replace the binary with a newer build from [this fork’s releases](https://github.com/sparkuru/herdr/releases).
 
 ## license
 
